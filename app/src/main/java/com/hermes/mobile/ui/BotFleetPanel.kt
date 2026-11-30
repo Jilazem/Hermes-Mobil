@@ -206,7 +206,7 @@ fun BotFleetPanel(bots: List<JsonObject>, api: BotApiClient?, onOpenApprovals: (
                 val unread = histories[id]?.let { sessions -> (botAssistantMessageKeys(sessions) - readMessages[id].orEmpty().split(',').toSet()).size.toString() } ?: "—"
                 Card(Modifier.width(235.dp).combinedClickable(onClick = { selectedId = id; refreshChat(id) }, onLongClick = { selectedId = id })) { Column(Modifier.padding(12.dp)) {
                     Text("${bot.text("emoji").ifBlank { "🤖" }} ${bot.text("name")}")
-                    Text(if (current == null) S.t2("Durum bilinmiyor", "Status unknown") else S.t2("Durum: ${current.state}", "Status: ${current.state}"))
+                    Text(if (current == null) "Durum bilinmiyor" else "Durum: ${com.hermes.mobile.ui.bots.BotLocalization.taskStateDisplayName(current.state)}")
                     if (current?.state == "running") LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (id == selectedId) Text(S.t2("Seçili", "Selected"), color = MaterialTheme.colorScheme.primary)
                     Text("${if (mode == BotMode.ASK) S.t2("Sor", "Ask") else S.t2("Otonom", "Autonomous")} · ${groups[id] ?: S.t2("Grupsuz", "Ungrouped")} · ${S.t2("okunmadı", "unread")}: $unread")
@@ -252,7 +252,7 @@ fun BotFleetPanel(bots: List<JsonObject>, api: BotApiClient?, onOpenApprovals: (
                 Column(Modifier.padding(10.dp)) {
                     Text(task.text)
                     Text(bots.firstOrNull { it.text("id")==task.target }?.text("name") ?: task.target,style=MaterialTheme.typography.labelMedium)
-                    Text(S.t2("Durum: ${task.state}", "State: ${task.state}"))
+                    Text("Durum: ${com.hermes.mobile.ui.bots.BotLocalization.taskStateDisplayName(task.state)}")
                     task.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     task.answer?.takeIf(String::isNotBlank)?.let { MarkdownText(it) }
                     task.steps.forEach { Text("• $it") }
@@ -295,7 +295,7 @@ fun BotFleetPanel(bots: List<JsonObject>, api: BotApiClient?, onOpenApprovals: (
                             val next = skills + (id to encodeLabels(nextLabels)); skills = next; persist("skills", next)
                         }, label = { Text(label) }, trailingIcon = { Text("×") })
                     }
-                    Text(bot["tools"]?.toString() ?: "—")
+                    Text((bot["tools"] as? kotlinx.serialization.json.JsonArray)?.joinToString(", ") { com.hermes.mobile.ui.bots.BotLocalization.toolDisplayName((it as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()) } ?: "—")
                 }
                 else -> {
                     val schedule = decodeSchedule(schedules[id].orEmpty())
@@ -305,7 +305,7 @@ fun BotFleetPanel(bots: List<JsonObject>, api: BotApiClient?, onOpenApprovals: (
                     }) }
                     SchedulePreset.entries.forEach { preset -> FilterChip(schedule.preset == preset, {
                         persistSchedule(id, schedule.copy(preset = preset))
-                    }, label={Text(preset.name)}) }
+                    }, label={Text(com.hermes.mobile.ui.bots.BotLocalization.schedulePresetDisplayName(preset))}) }
                     Text(S.t2("Hazır saat", "Ready time"))
                     scheduleTimePresets.forEach { time -> FilterChip(schedule.time == time, {
                         persistSchedule(id, schedule.copy(time = time))

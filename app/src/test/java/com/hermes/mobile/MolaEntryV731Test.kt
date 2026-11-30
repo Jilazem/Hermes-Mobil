@@ -27,7 +27,8 @@ class MolaEntryV731Test {
             parser.next()
         }
         parser.close()
-        assertEquals(setOf("service","projection"),uses)
+        assertEquals(setOf("template", "service", "projection"), uses)
+        assertFalse("notification" in uses)
         val phone=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName)
         assertTrue(app.packageManager.queryIntentActivities(phone,0).any {it.activityInfo.name==MainActivity::class.java.name})
         val parked=app.packageManager.getActivityInfo(ComponentName(app,ParkedMolaActivity::class.java),0)

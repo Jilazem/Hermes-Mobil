@@ -50,6 +50,14 @@ internal fun BotConversationPane(
     onAct: (suspend () -> Unit) -> Unit, onInspect: (ChatTextEntry) -> Unit,
     onTask: (String) -> Unit,
 ) {
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val handler=remember {android.os.Handler(android.os.Looper.getMainLooper())}
+    var voice by remember(bot.text("id")){mutableStateOf<com.hermes.mobile.assistant.JarvisVoice?>(null)}
+    var speaking by remember{mutableStateOf(false)}
+    var level by remember{mutableFloatStateOf(0f)}
+    var speechError by remember{mutableStateOf("")}
+    val answer=session?.let(::botVisibleMessages)?.lastOrNull{it.text("role")=="assistant"}?.text("content").orEmpty()
+    DisposableEffect(bot.text("id")) {onDispose{voice?.release();voice=null;handler.removeCallbacksAndMessages(null)}}
     var draft by rememberSaveable(bot.text("id")) { mutableStateOf("") }
     var historyOpen by remember { mutableStateOf(false) }
     val delivery = remember(api?.storageKey, bot.text("id")) {
@@ -58,6 +66,24 @@ internal fun BotConversationPane(
     var pending by remember(delivery) { mutableStateOf(delivery.pending()) }
     var historyChecked by remember(delivery) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().imePadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            StudioCompanionFace(bot.text("id"),Modifier.size(46.dp),state=if(speaking) CompanionState.Speaking else if(busy) CompanionState.Thinking else CompanionState.Idle,audioLevel=level,color=bot.text("avatar_color"),style=bot.text("avatar_style"))
+            Text(if(speaking) "Konuşuyor…" else if(voice!=null) "Ses hazırlanıyor…" else if(busy) "Düşünüyor…" else if(bot.text("model_binding")=="override") "Özel model" else "Hermes varsayılanı",style=MaterialTheme.typography.labelMedium,modifier=Modifier.weight(1f).padding(start=10.dp))
+            TextButton(enabled=!busy && answer.isNotBlank(),onClick={
+                if(voice!=null){val old=voice;voice=null;old?.release();speaking=false;level=0f}
+                else {
+                    speechError="";val settings=SettingsStore(context).current()
+                    val player=if(bot.text("voice_id").isBlank()) com.hermes.mobile.assistant.JarvisVoice.create(context)
+                    else com.hermes.mobile.assistant.AndroidTtsVoice(context,settings.assistantTtsPackage,bot.text("voice_id"),settings.assistantSpeechRate,settings.assistantPitch){handler.post{speaking=true}}
+                    voice=player
+                    player.onLevel={value->handler.post{if(voice===player){level=value;if(value>0f)speaking=true}}}
+                    player.onDone={handler.post{if(voice===player){voice=null;speaking=false;level=0f;player.release()}}}
+                    player.onError={message->handler.post{if(voice===player){speechError=message;voice=null;speaking=false;level=0f;player.release()}}}
+                    player.say(VoiceSpeakLogic.plainText(answer));player.finish()
+                }
+            }){Text(if(voice!=null) "Durdur" else "Dinle")}
+        }
+        if(speechError.isNotBlank())Text(speechError,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(12.dp))
         if (pending) OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("Önceki mesaj ulaşmış olabilir. Aynı mesaj otomatik veya tek dokunuşla yeniden gönderilmez.")

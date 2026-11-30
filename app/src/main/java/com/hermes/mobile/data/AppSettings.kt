@@ -88,6 +88,10 @@ data class AppSettings(
     val followServerSkin: Boolean = false,
     val fontScale: Float = 1.0f,
     val compact: Boolean = false,
+    /** Bot karakter mikro-animasyonları: "normal", "light", "off". */
+    val botAnimationMode: String = "normal",
+    /** Sistem ve alt ajan faaliyetlerini ana akışta göster: varsayılan KAPALI (v7.7.1). */
+    val showSystemAndSubagentsInFeed: Boolean = false,
 
     // ── Canlı ses ────────────────────────────────────────────────────
     /**
@@ -129,7 +133,8 @@ data class AppSettings(
      * katlanır hâle gelir (mevcut davranış).
      */
     val showLiveThinking: Boolean = true,
-    val fullChatFlow: Boolean = true,
+    val fullChatFlow: Boolean = false,
+    val compactChatVersion: Int = 1,
     val expandTools: Boolean = false,
     val renderMarkdown: Boolean = true,
     val historyLimit: Int = 150,
@@ -356,6 +361,13 @@ data class AppSettings(
      * yazdığın "ali'ye … yaz" komutu bu ayardan bağımsız (yazmak zaten rıza).
      */
     val agentMayReply: Boolean = false,
+    /**
+     * Mola tam ekran ve sürüş kipi (varsayılan AÇIK):
+     * Android Auto ve Mola ekranında YouTube, telefon yansıtma, oyun vb. diğer her şeyi
+     * gizler; Mola arayüzünü tam ekran açar ve sürüş sırasında kesintisiz çalışır.
+     * Kullanıcı isterse Mola rehberi veya Ayarlar'dan kapatabilir.
+     */
+    val molaFullScreenDriving: Boolean = true,
     /** Android Auto ekran yansıtma: araç hareket ederken görüntüyü kes (varsayılan AÇIK). */
     val mirrorPauseWhileDriving: Boolean = true,
 
@@ -511,15 +523,21 @@ fun decodeAppSettings(raw: String): AppSettings {
     val json = Json { ignoreUnknownKeys = true }
     val document = json.parseToJsonElement(raw).jsonObject
     val decoded = json.decodeFromJsonElement<AppSettings>(document)
-    return if ("chatExperienceVersion" in document) decoded else decoded.copy(chatExperienceVersion = 0)
+    return decoded.copy(
+        chatExperienceVersion = if ("chatExperienceVersion" in document) decoded.chatExperienceVersion else 0,
+        compactChatVersion = if ("compactChatVersion" in document) decoded.compactChatVersion else 0,
+    )
 }
 
 /** Upgrade the old default appearance once, preserving explicit/custom/server theme choices. */
 fun migrateChatExperience(settings: AppSettings, customThemeIds: Set<String> = emptySet()): AppSettings {
-    if (settings.chatExperienceVersion >= 2) return settings
-    val theme = if (settings.themeId in setOf("chat", "hermes") && settings.themeId !in customThemeIds)
-        MOBILE_BETA_THEME_ID else settings.themeId
-    return settings.copy(chatExperienceVersion = 2, themeId = theme)
+    val appearance = if (settings.chatExperienceVersion >= 2) settings else {
+        val theme = if (settings.themeId in setOf("chat", "hermes") && settings.themeId !in customThemeIds)
+            MOBILE_BETA_THEME_ID else settings.themeId
+        settings.copy(chatExperienceVersion = 2, themeId = theme)
+    }
+    return if (appearance.compactChatVersion >= 1) appearance
+        else appearance.copy(compactChatVersion = 1, fullChatFlow = false)
 }
 
 /**

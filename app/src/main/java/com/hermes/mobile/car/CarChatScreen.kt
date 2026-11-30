@@ -2,23 +2,22 @@ package com.hermes.mobile.car
 
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
+import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Action
-import androidx.car.app.model.CarText
+import androidx.car.app.model.CarIcon
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
-import androidx.car.app.model.LongMessageTemplate
 import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
-import androidx.car.app.model.CarIcon
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.hermes.mobile.data.CarConversation
 import com.hermes.mobile.data.CrashGuard
 import com.hermes.mobile.data.HermesClient
 import com.hermes.mobile.data.ServerProfileStore
 import com.hermes.mobile.data.SessionMessage
-import com.hermes.mobile.data.CarConversation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,12 +28,8 @@ import kotlinx.coroutines.withContext
 /**
  * Araç ekranı — bir oturumun MESAJ AKIŞI.
  *
- * V5-3 kök neden: araç ekranı yalnız durum/oturum listesi çiziyordu; oturum
- * satırları tıklanamıyordu ve hiçbir yerde mesaj içeriği yoktu. Android Auto
- * bu yüzden "yeni mesajınız yok" boş sohbet ekranından öteye geçmiyordu.
- * Bu ekran gerçek `/api/sessions/{id}/messages` dökümünü çizer; satıra
- * dokununca tam metin açılır. Oku ve durdur eylemleri bu seçili oturuma aittir;
- * genel sesli asistan oturumu burada yanlışlıkla seçili sohbet yerine kullanılmaz.
+ * Gerçek `/api/sessions/{id}/messages` dökümünü sürüş sınırlarına uygun (`CONTENT_LIMIT_TYPE_LIST`)
+ * olarak çizer; satıra dokununca sürüşe uyumlu okuma ekranı açılır.
  */
 class CarMessagesScreen(
     carContext: CarContext,
@@ -72,22 +67,27 @@ class CarMessagesScreen(
         lastAnswer = null
         invalidate()
         scope.launch {
-            val loaded = runCatching { withContext(Dispatchers.IO) {
-                val profile = store.active() ?: error("Sunucu profili yok")
-                if (expectedProfileId != null && expectedProfileId != profile.id) error("Sunucu profili değişti; araçtaki oturumu yeniden seçin.")
-                if (profile.token.isBlank()) error("Sunucu anahtarı boş")
-                val messages = CarConversation.messagesFor(profile.id, sessionId)?.map {
-                    SessionMessage(role = if (it.isUser) "user" else "assistant", content = it.text)
-                }?.takeIf { it.isNotEmpty() } ?: HermesClient(profile).sessionMessages(sessionId)
-                profile.id to messages
-            } }
+            val loaded = runCatching {
+                withContext(Dispatchers.IO) {
+                    val profile = store.active() ?: error("Sunucu profili yok")
+                    if (expectedProfileId != null && expectedProfileId != profile.id) {
+                        error("Sunucu profili değişti; araçtaki oturumu yeniden seçin.")
+                    }
+                    if (profile.token.isBlank()) error("Sunucu anahtarı boş")
+                    val messages = CarConversation.messagesFor(profile.id, sessionId)?.map {
+                        SessionMessage(role = if (it.isUser) "user" else "assistant", content = it.text)
+                    }?.takeIf { it.isNotEmpty() } ?: HermesClient(profile).sessionMessages(sessionId)
+                    profile.id to messages
+                }
+            }
             withContext(Dispatchers.Main) {
                 loaded.onSuccess { (profile, messages) ->
                     expectedProfileId = profile
                     rows = CarChatLogic.rows(messages)
                     lastAnswer = PanelContentLogic.lastAssistantMessage(messages)
+                }.onFailure {
+                    error = "Mesajlar alınamadı: ${it.message ?: "bilinmeyen hata"}"
                 }
-                    .onFailure { error = "Mesajlar alınamadı: ${it.message ?: "bilinmeyen hata"}" }
                 loading = false
                 invalidate()
             }
@@ -98,11 +98,19 @@ class CarMessagesScreen(
         actionLine?.let { line ->
             return MessageTemplate.Builder(line)
                 .setTitle("Hermes · Sesli yanıt")
-                .setHeaderAction(Action.APP_ICON)
-                .addAction(Action.Builder().setTitle(if (actions.reading) "Sustur" else "Son yanıtı oku")
-                    .setOnClickListener { actions.readLastAnswer(lastAnswer) }.build())
-                .addAction(Action.Builder().setTitle("Akışa dön")
-                    .setOnClickListener { actions.silence(); actionLine = null; refresh() }.build())
+                .setHeaderAction(Action.BACK)
+                .addAction(
+                    Action.Builder()
+                        .setTitle(if (actions.reading) "Sustur" else "Son yanıtı oku")
+                        .setOnClickListener { actions.readLastAnswer(lastAnswer) }
+                        .build()
+                )
+                .addAction(
+                    Action.Builder()
+                        .setTitle("Akışa dön")
+                        .setOnClickListener { actions.silence(); actionLine = null; refresh() }
+                        .build()
+                )
                 .build()
         }
 
@@ -110,17 +118,26 @@ class CarMessagesScreen(
             val body = CarChatLogic.emptyText(loading, error)
             val builder = MessageTemplate.Builder(body)
                 .setTitle(CarChatLogic.title(sessionTitle, sessionId))
-                .setHeaderAction(Action.APP_ICON)
+                .setHeaderAction(Action.BACK)
                 .setLoading(loading)
             if (!loading) {
-                builder.addAction(Action.Builder().setTitle("Yenile")
-                    .setOnClickListener { refresh() }.build())
+                builder.addAction(
+                    Action.Builder()
+                        .setTitle("Yenile")
+                        .setOnClickListener { refresh() }
+                        .build()
+                )
             }
             return builder.build()
         }
 
+        val listLimit = runCatching {
+            carContext.getCarService(ConstraintManager::class.java)
+                .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+        }.getOrDefault(6).coerceIn(1, CarChatLogic.MAX_ROWS)
+
         val list = ItemList.Builder().apply {
-            rows.forEach { row ->
+            rows.takeLast(listLimit).forEach { row ->
                 addItem(
                     Row.Builder()
                         .setTitle(row.sender)
@@ -138,34 +155,81 @@ class CarMessagesScreen(
         return ListTemplate.Builder()
             .setTitle(CarChatLogic.title(sessionTitle, sessionId))
             .setSingleList(list)
-            .setHeaderAction(Action.APP_ICON)
+            .setHeaderAction(Action.BACK)
             .setActionStrip(
                 androidx.car.app.model.ActionStrip.Builder()
-                    .addAction(Action.Builder()
-                        .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, android.R.drawable.ic_lock_silent_mode_off)).build())
-                        .setOnClickListener { actions.readLastAnswer(lastAnswer) }.build())
-                    .addAction(Action.Builder()
-                        .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, android.R.drawable.ic_media_pause)).build())
-                        .setOnClickListener { actions.stopSelected(expectedProfileId, sessionId) }.build())
-                    .addAction(Action.Builder().setTitle("Yenile")
-                        .setOnClickListener { refresh() }.build())
+                    .addAction(
+                        Action.Builder()
+                            .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, android.R.drawable.ic_lock_silent_mode_off)).build())
+                            .setOnClickListener { actions.readLastAnswer(lastAnswer) }
+                            .build()
+                    )
+                    .addAction(
+                        Action.Builder()
+                            .setIcon(CarIcon.Builder(IconCompat.createWithResource(carContext, android.R.drawable.ic_media_pause)).build())
+                            .setOnClickListener { actions.stopSelected(expectedProfileId, sessionId) }
+                            .build()
+                    )
+                    .addAction(
+                        Action.Builder()
+                            .setTitle("Yenile")
+                            .setOnClickListener { refresh() }
+                            .build()
+                    )
                     .build()
             )
             .build()
     }
 }
 
-/** Tek mesajın tam metni — araç host'u uzun metni kaydırılabilir çizer. */
+/**
+ * Tek mesajın sürüşe uygun özeti ve sesli okuma ekranı.
+ *
+ * `LongMessageTemplate` Android Auto tarafından sürüş sırasında engellendiği için
+ * `MessageTemplate` + sesli okuma düğmesi kullanılır.
+ */
 class CarMessageDetailScreen(
     carContext: CarContext,
     private val chatTitle: String,
     private val row: CarChatLogic.Row,
 ) : Screen(carContext) {
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CrashGuard.handler)
+    private var voiceStatus: String? = null
+    private val actions = MolaSessionActions(carContext, scope) { line -> voiceStatus = line; invalidate() }
+
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStop(owner: LifecycleOwner) { actions.silence() }
+            override fun onDestroy(owner: LifecycleOwner) {
+                actions.release()
+                scope.cancel()
+            }
+        })
+    }
+
     override fun onGetTemplate(): Template {
-        return LongMessageTemplate.Builder(row.fullText)
+        val body = voiceStatus ?: formatDrivingMessage(row.fullText)
+        return MessageTemplate.Builder(body)
             .setTitle("${row.sender} · $chatTitle")
-            .setHeaderAction(Action.APP_ICON)
+            .setHeaderAction(Action.BACK)
+            .addAction(
+                Action.Builder()
+                    .setTitle(if (actions.reading) "Sustur" else "Sesli oku")
+                    .setOnClickListener { actions.readLastAnswer(row.fullText) }
+                    .build()
+            )
             .build()
+    }
+
+    companion object {
+        internal fun formatDrivingMessage(text: String, maxChars: Int = 360): String {
+            val clean = text.replace(Regex("\\s+"), " ").trim()
+            if (clean.length <= maxChars) return clean.ifEmpty { "—" }
+            val cut = clean.take(maxChars)
+            val space = cut.lastIndexOf(' ')
+            val head = if (space > maxChars / 2) cut.take(space) else cut
+            return head.trimEnd() + "…"
+        }
     }
 }

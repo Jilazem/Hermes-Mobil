@@ -89,6 +89,7 @@ class AndroidTtsVoice(
     private val voiceName: String,
     private val rate: Float,
     private val pitch: Float,
+    private val onStarted: (() -> Unit)? = null,
 ) : JarvisVoice {
 
     override var onDone: (() -> Unit)? = null
@@ -138,7 +139,7 @@ class AndroidTtsVoice(
                 .build(),
         )
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
+            override fun onStart(utteranceId: String?) { onStarted?.invoke() }
             override fun onDone(utteranceId: String?) = utteranceEnded(utteranceId)
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) = utteranceFailed(utteranceId)

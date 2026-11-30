@@ -80,6 +80,19 @@ object Notifier {
     private const val JARVIS_LISTEN_ID = 4815
     private const val CHANNEL_JARVIS = "hermes_jarvis"
 
+    private fun canPostNotifications(context: Context): Boolean =
+        android.os.Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    private fun replyServicePendingIntent(context: Context, intent: Intent): PendingIntent {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        return if (android.os.Build.VERSION.SDK_INT >= 26) {
+            PendingIntent.getForegroundService(context, 0, intent, flags)
+        } else {
+            PendingIntent.getService(context, 0, intent, flags)
+        }
+    }
+
     /**
      * Döngü açıkken kalıcı bildirim — mikrofonun açık OLDUĞUNU kullanıcı
      * her zaman bilsin (görev maddesi 4; arka plan kaydı yok, döngü yalnız
@@ -91,9 +104,7 @@ object Notifier {
             nm.cancel(JARVIS_LISTEN_ID)
             return
         }
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!canPostNotifications(context)) return
         nm.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_JARVIS,
@@ -144,9 +155,7 @@ object Notifier {
             ),
         )
         if (kind in mutedKinds) return
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!canPostNotifications(context)) return
         val open = PendingIntent.getActivity(
             context,
             0,
@@ -211,9 +220,7 @@ object Notifier {
         sessionId: String?,
         msgs: List<CarConversation.Msg>,
     ) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!canPostNotifications(context)) return
         val conversation = "${android.net.Uri.encode(targetProfile)}/${android.net.Uri.encode(sessionId.orEmpty())}"
         val tag = "car:$conversation"
         val id = 4870
@@ -237,12 +244,7 @@ object Notifier {
             .putExtra(ReplyService.EXTRA_CAR_VOICE, true)
             .putExtra(ReplyService.EXTRA_SESSION, sessionId)
             .putExtra(ReplyService.EXTRA_PROFILE, targetProfile)
-        val replyPending = PendingIntent.getService(
-            context,
-            0,
-            replyIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-        )
+        val replyPending = replyServicePendingIntent(context, replyIntent)
         val replyAction = NotificationCompat.Action.Builder(
             android.R.drawable.ic_menu_send, "Yanıtla", replyPending,
         )
@@ -332,9 +334,7 @@ object Notifier {
         }
         if (appVisible && !force) return
         if (kind in mutedKinds) return
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!canPostNotifications(context)) return
 
         val open = PendingIntent.getActivity(
             context,
@@ -359,12 +359,7 @@ object Notifier {
             .putExtra(ReplyService.EXTRA_CAR_VOICE, carVoice)
             .putExtra(ReplyService.EXTRA_SESSION, sessionId)
             .putExtra(ReplyService.EXTRA_PROFILE, targetProfile)
-        val replyPending = PendingIntent.getService(
-            context,
-            0,
-            replyIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-        )
+        val replyPending = replyServicePendingIntent(context, replyIntent)
         // Android Auto şartları: yanıt eylemi SEMANTIC_ACTION_REPLY + arayüz
         // açmaz; ayrıca görünmez bir "okundu" eylemi; MessagingStyle. Böylece
         // araç ekranında Hermes bir mesajlaşma uygulaması gibi görünür, yanıtı

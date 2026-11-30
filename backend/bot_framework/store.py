@@ -14,7 +14,7 @@ import sqlite3
 import threading
 from typing import Any, Dict, List, Optional
 
-from .models import Bot, BotValidationError
+from .models import Bot, BotValidationError, POLICY_FIELDS
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS bots (
@@ -60,6 +60,8 @@ class BotStore:
             self._db.row_factory = sqlite3.Row
             with self._lock:
                 self._db.executescript(_SCHEMA)
+                if 'policy' not in {r[1] for r in self._db.execute('PRAGMA table_info(bots)')}:
+                    self._db.execute("ALTER TABLE bots ADD COLUMN policy TEXT NOT NULL DEFAULT '{}'")
                 self._db.commit()
         except sqlite3.Error as exc:  # pragma: no cover - ortam hatası
             raise StoreError("Veritabanı açılamadı: %s" % exc)
@@ -80,6 +82,7 @@ class BotStore:
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
                 "schema_version": row["schema_version"],
+                **json.loads(row['policy']),
             }
         )
 
@@ -95,63 +98,44 @@ class BotStore:
             row = self._db.execute("SELECT * FROM bots WHERE id = ?", (bot_id,)).fetchone()
         return self._row_to_bot(row) if row else None
 
-    def save_bot(self, bot: Bot, now: Optional[int] = None) -> Bot:
-        """Yeni bot ekler ya da var olanı günceller. Doğrulama burada da yapılır."""
+    def save_bot(self, bot: Bot, now: Optional[int] = None, *, commit: bool = True) -> Bot:
+        """Atomically persist definition and model policy with the same identity."""
         bot.validate()
         import time as _time
-
         ts = int(now if now is not None else _time.time())
-        existing = self.get_bot(bot.id)
-        bot.updated_at = ts
-        if existing is None:
-            bot.created_at = bot.created_at or ts
-            with self._lock:
+        with self._lock:
+            existing = self.get_bot(bot.id)
+            bot.updated_at = ts
+            bot.created_at = existing.created_at if existing else (bot.created_at or ts)
+            policy = json.dumps({key:getattr(bot,key) for key in POLICY_FIELDS},ensure_ascii=False)
+            try:
                 self._db.execute(
-                    "INSERT INTO bots (id,name,emoji,persona,tools,model,think_mode,welcome,"
-                    "profile,created_at,updated_at,schema_version) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        bot.id,
-                        bot.name.strip(),
-                        bot.emoji,
-                        bot.persona,
-                        json.dumps(bot.tools, ensure_ascii=False),
-                        bot.model,
-                        bot.think_mode,
-                        bot.welcome_message,
-                        bot.profile,
-                        bot.created_at,
-                        bot.updated_at,
-                        bot.schema_version,
-                    ),
-                )
-                self._db.commit()
-        else:
-            bot.created_at = existing.created_at
-            with self._lock:
-                self._db.execute(
-                    "UPDATE bots SET name=?,emoji=?,persona=?,tools=?,model=?,think_mode=?,"
-                    "welcome=?,profile=?,updated_at=?,schema_version=? WHERE id=?",
-                    (
-                        bot.name.strip(),
-                        bot.emoji,
-                        bot.persona,
-                        json.dumps(bot.tools, ensure_ascii=False),
-                        bot.model,
-                        bot.think_mode,
-                        bot.welcome_message,
-                        bot.profile,
-                        bot.updated_at,
-                        bot.schema_version,
-                        bot.id,
-                    ),
-                )
-                self._db.commit()
+                    "INSERT INTO bots(id,name,emoji,persona,tools,model,think_mode,welcome,profile,created_at,updated_at,schema_version,policy) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "name=excluded.name,emoji=excluded.emoji,persona=excluded.persona,tools=excluded.tools,"
+                    "model=excluded.model,think_mode=excluded.think_mode,welcome=excluded.welcome,profile=excluded.profile,"
+                    "updated_at=excluded.updated_at,schema_version=excluded.schema_version,policy=excluded.policy",
+                    (bot.id,bot.name.strip(),bot.emoji,bot.persona,json.dumps(bot.tools,ensure_ascii=False),
+                     bot.model,bot.think_mode,bot.welcome_message,bot.profile,bot.created_at,bot.updated_at,bot.schema_version,policy))
+                if commit:self._db.commit()
+            except Exception:
+                if commit:self._db.rollback()
+                raise
         return bot
 
     def delete_bot(self, bot_id: str) -> bool:
         """Botu ve ona bağlı oturumları siler. Yoksa False."""
         with self._lock:
+            tables={row[0] for row in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'studio_jobs' in tables:
+                self._db.execute('DELETE FROM studio_notifications WHERE run_id IN (SELECT r.id FROM studio_runs r JOIN studio_jobs j ON r.job_id=j.id WHERE j.bot_id=?)',(bot_id,))
+                self._db.execute('DELETE FROM studio_runs WHERE job_id IN (SELECT id FROM studio_jobs WHERE bot_id=?)',(bot_id,))
+                self._db.execute('DELETE FROM studio_jobs WHERE bot_id=?',(bot_id,))
+                self._db.execute('DELETE FROM studio_events WHERE name=?',('bot.reply:'+bot_id,))
+                for row in self._db.execute('SELECT id,document FROM studio_teams').fetchall():
+                    team=json.loads(row['document']);team['members']=[key for key in team['members'] if key!=bot_id]
+                    if team['members']:self._db.execute('UPDATE studio_teams SET document=? WHERE id=?',(json.dumps(team),row['id']))
+                    else:self._db.execute('DELETE FROM studio_teams WHERE id=?',(row['id'],))
             cur = self._db.execute("DELETE FROM bots WHERE id = ?", (bot_id,))
             self._db.execute("DELETE FROM sessions WHERE bot_id = ?", (bot_id,))
             self._db.commit()

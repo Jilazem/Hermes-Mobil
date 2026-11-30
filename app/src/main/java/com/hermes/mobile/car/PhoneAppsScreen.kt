@@ -48,7 +48,11 @@ class PhoneAppsScreen(carContext: CarContext) : Screen(carContext) {
                         if (launch != null) runCatching {
                             carContext.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             recent.edit().putString("packages", (listOf(pkg) + last).distinct().take(6).joinToString("|")).apply()
-                            screenManager.push(MirrorScreen(carContext))
+                            if (runCatching { screenManager.screenStack.size }.getOrDefault(0) > 1) {
+                                screenManager.pop()
+                            } else {
+                                screenManager.push(MirrorScreen(carContext))
+                            }
                         }.onFailure { CarToast.makeText(carContext, "Uygulama açılamadı; telefondan açmayı dene.", CarToast.LENGTH_LONG).show() }
                     }
                 }.build())

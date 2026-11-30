@@ -231,7 +231,7 @@ class LocalModelClient(
     /** Cevap okuma tavanı — düşünce uzun olabilir (varsayılan 120 sn). */
     private val readTimeoutMs: Long = 120_000L,
     private val httpFactory: (connectMs: Long, readMs: Long) -> OkHttpClient = { c, r ->
-        OkHttpClient.Builder()
+        SharedHttp.client.newBuilder()
             .connectTimeout(c, TimeUnit.MILLISECONDS)
             .readTimeout(r, TimeUnit.MILLISECONDS)
             .build()

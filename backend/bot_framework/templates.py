@@ -117,11 +117,17 @@ def bot_from_template(
         "think_mode": tpl["think_mode"],
         "welcome_message": tpl["welcome_message"],
     }
-    if overrides:
+    if overrides is not None:
+        if not isinstance(overrides, dict):
+            raise BotValidationError("invalid_payload", "overrides nesne (JSON object) olmalı")
         for key_name, value in overrides.items():
             if key_name in ("key", "summary"):
                 raise BotValidationError(
                     "unknown_field", "Şablon geçersiz kılması: %s" % key_name
+                )
+            if key_name in ("id", "created_at", "updated_at", "schema_version"):
+                raise BotValidationError(
+                    "readonly_field", "Salt okunur alan geçersiz kılınamaz: %s" % key_name
                 )
             data[key_name] = value
     return Bot.from_dict(data, now=now)

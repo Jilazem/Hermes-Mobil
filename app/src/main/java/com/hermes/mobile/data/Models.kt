@@ -85,6 +85,7 @@ data class HermesSession(
     val preview: String? = null,
     /** Sunucunun insan-dostu etkinlik damgası ("5 dk önce" gibi; şimdilik yedek). */
     @SerialName("last_activity_description") val lastActivityDescription: String? = null,
+    @SerialName("last_activity_at") val lastActivityAt: Double? = null,
     @SerialName("started_at") val startedAt: Double? = null,
     @SerialName("ended_at") val endedAt: Double? = null,
     @SerialName("end_reason") val endReason: String? = null,
@@ -108,11 +109,21 @@ data class HermesSession(
      * (çözümleyici: [com.hermes.mobile.data.JevBadgeLogic.parse]).
      */
     val jev: String? = null,
+    @SerialName("parent_session_id") val parentSessionId: String? = null,
+    @SerialName("parent_id") val parentId: String? = null,
 ) {
+    val effectiveParentId: String?
+        get() = parentSessionId?.takeIf { it.isNotBlank() } ?: parentId?.takeIf { it.isNotBlank() }
+
     val isActive: Boolean get() = endedAt == null
+    val activityTime: Double get() = maxOf(
+        startedAt?.takeIf { it.isFinite() && it > 0 } ?: 0.0,
+        lastActivityAt?.takeIf { it.isFinite() && it > 0 } ?: 0.0,
+    )
     val title: String get() = displayName?.takeIf { it.isNotBlank() } ?: id
 
     val messageCount: Int get() = messageCountRaw ?: 0
+    val messageCountKnown: Boolean get() = messageCountRaw != null
     val toolCallCount: Int get() = toolCallCountRaw ?: 0
     val inputTokens: Long get() = inputTokensRaw ?: 0L
     val outputTokens: Long get() = outputTokensRaw ?: 0L

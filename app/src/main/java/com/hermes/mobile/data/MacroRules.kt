@@ -30,7 +30,7 @@ object MacroRules {
     }
     val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
     val triggers = linkedMapOf("manual" to "Elle çalıştır", "charging" to "Şarja bağlanınca", "unplugged" to "Şarjdan ayrılınca", "headset" to "Kablolu kulaklık takılınca", "unlocked" to "Ekran kilidi açılınca")
-    val actions = linkedMapOf("notify" to "Yerel bildirim", "vibrate" to "Kısa titreşim", "volume" to "Medya sesi (%)", "torch" to "Fener (aç/kapat)")
+    val actions = linkedMapOf("notify" to "Yerel bildirim", "vibrate" to "Kısa titreşim", "volume" to "Medya sesi (%)", "torch" to "Fener (aç/kapat)","whatsapp_archive" to "WhatsApp arşiv asistanını aç")
     fun validate(rule: MacroRule): List<String> = buildList {
         if (rule.id.isBlank() || rule.id.length > 80) add("Geçersiz kimlik")
         if (rule.name.isBlank() || rule.name.length > 100) add("Ad 1–100 karakter olmalı")
@@ -38,6 +38,7 @@ object MacroRules {
         if (rule.cooldown !in 1..3600) add("Bekleme süresi 1–3600 saniye olmalı")
         if (rule.actions.size !in 1..20) add("1–20 eylem gerekli")
         rule.actions.forEach { action ->
+            if(action.kind=="whatsapp_archive" && (rule.trigger!="manual" || action.value.isNotEmpty())) add("WhatsApp arşivi yalnız elle, seçili dosyalarla çalışır")
             if (action.kind !in actions) add("Desteklenmeyen eylem: ${action.kind}")
             if (action.value.length > 500) add("Eylem değeri çok uzun")
             if (action.kind == "volume" && action.value.toIntOrNull() !in 0..100) add("Ses düzeyi 0–100 olmalı")
@@ -94,6 +95,7 @@ object MacroRules {
         error("Hermes JSON, MacroDroid .macro/.mdr veya OpenTasker bundle gerekli")
     }
     fun recipes(): List<MacroRule> = listOf(
+        MacroRule(name="WhatsApp sohbet arşivi",actions=listOf(MacroAction("whatsapp_archive"))),
         MacroRule(name = "Şarj arkadaşı", trigger = "charging", actions = listOf(MacroAction("notify", "Telefon şarja bağlandı."))),
         MacroRule(name = "Odak zamanı", actions = listOf(MacroAction("volume", "0"), MacroAction("vibrate"))),
         MacroRule(name = "Medya sesi %35", actions = listOf(MacroAction("volume", "35")), source = "MacroDroid FastMediaVol yaklaşımı · yerel uyarlama"),

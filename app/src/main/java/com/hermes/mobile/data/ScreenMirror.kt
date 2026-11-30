@@ -63,6 +63,7 @@ object ScreenMirror {
     val hasPermission: Boolean get() = projection != null
 
     internal fun onProjection(p: MediaProjection, context: Context) {
+        val appContext = context.applicationContext ?: context
         release()
         // Android 14+: sanal ekrandan ÖNCE geri çağrı kaydı zorunlu.
         p.registerCallback(object : MediaProjection.Callback() {
@@ -78,9 +79,7 @@ object ScreenMirror {
                 // P1: sistem paylaşımı kestiğinde ön plan servisi de dursun —
                 // aksi halde kalıcı bildirim havada kalır.
                 runCatching {
-                    context.startService(
-                        Intent(context, MirrorProjectionService::class.java).setAction(MirrorProjectionService.ACTION_STOP),
-                    )
+                    appContext.stopService(Intent(appContext, MirrorProjectionService::class.java))
                 }
             }
         }, main)
@@ -233,10 +232,12 @@ class MirrorConsentActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        launcher.launch(if (Build.VERSION.SDK_INT >= 34)
-            mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
-        else mpm.createScreenCaptureIntent())
+        if (savedInstanceState == null) {
+            val mpm = getSystemService(MediaProjectionManager::class.java)
+            launcher.launch(if (Build.VERSION.SDK_INT >= 34)
+                mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+            else mpm.createScreenCaptureIntent())
+        }
     }
 }
 
@@ -255,6 +256,7 @@ class MirrorProjectionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             ScreenMirror.release()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -268,10 +270,20 @@ class MirrorProjectionService : Service() {
         // Sıra zorunlu (Android 14+): önce mediaProjection türünde ön plan,
         // SONRA getMediaProjection.
         val n = notification()
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        } else {
-            startForeground(FG_ID, n)
+        val fgOk = runCatching {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(FG_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } else {
+                startForeground(FG_ID, n)
+            }
+            true
+        }.getOrElse { err ->
+            DiagLog.e("mirror", "mediaProjection startForeground reddedildi: ${err.javaClass.simpleName}")
+            false
+        }
+        if (!fgOk) {
+            stopSelf()
+            return START_NOT_STICKY
         }
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val p = runCatching { mpm.getMediaProjection(code, data) }.getOrNull()
@@ -333,7 +345,9 @@ class MirrorProjectionService : Service() {
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, MirrorProjectionService::class.java).setAction(ACTION_STOP))
+            runCatching {
+                context.stopService(Intent(context, MirrorProjectionService::class.java))
+            }
         }
     }
 }

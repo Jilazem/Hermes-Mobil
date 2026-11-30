@@ -3,10 +3,8 @@ package com.hermes.mobile.car
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -22,7 +20,7 @@ import com.hermes.mobile.data.MirrorProjectionService
 import com.hermes.mobile.data.SettingsStore
 import kotlinx.coroutines.*
 
-/** Original native UI on Mola's legacy host contract; no Fermata player code is imported. */
+/** Original native UI on Mola's legacy host contract; supports Full-Screen Driving Mode (default ON, toggleable). */
 class LegacyMolaActivity : CarActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var root: LinearLayout
@@ -33,57 +31,122 @@ class LegacyMolaActivity : CarActivity() {
     private var sharing = false
     private var carName: String? = null
 
+    private fun isFullScreenDriving(): Boolean =
+        runCatching { SettingsStore(this).current().molaFullScreenDriving }.getOrDefault(true)
+
+    private fun setFullScreenDriving(enabled: Boolean) {
+        runCatching { SettingsStore(this).update { it.copy(molaFullScreenDriving = enabled) } }
+        home()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setIgnoreConfigChanges(android.content.pm.ActivityInfo.CONFIG_ORIENTATION or android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE)
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20, 12, 20, 12)
+            setPadding(24, 16, 24, 16)
             setBackgroundColor(Color.rgb(9, 15, 34))
         }
         setContentView(root)
         voice = JarvisEngine(this) { home() }
-        scope.launch { voice.state.collect { state ->
-            if (voiceOpen) status.text = when (state.phase) {
-                JarvisPhase.Listening -> "Dinliyorum… ${state.heard}"
-                JarvisPhase.Thinking -> "Düşünüyorum… ${state.heard}"
-                JarvisPhase.Speaking -> state.answer.take(500)
-                JarvisPhase.Error -> state.error ?: "Sesli asistan yeniden denenebilir."
-                JarvisPhase.Idle -> "Konuşmak için mikrofon düğmesine dokun."
+        scope.launch {
+            voice.state.collect { state ->
+                if (voiceOpen || isFullScreenDriving()) {
+                    status.text = when (state.phase) {
+                        JarvisPhase.Listening -> "Dinliyorum… ${state.heard}"
+                        JarvisPhase.Thinking -> "Düşünüyorum… ${state.heard}"
+                        JarvisPhase.Speaking -> state.answer.take(600)
+                        JarvisPhase.Error -> state.error ?: "Sesli asistan yeniden denenebilir."
+                        JarvisPhase.Idle -> if (voiceOpen) "Konuşmak için mikrofon düğmesine dokun." else status.text
+                    }
+                }
             }
-        } }
+        }
         scope.launch { ScreenMirror.status.collect { bindMirror() } }
         home()
         scope.launch {
-            val profile = try { MolaCarProfiles(this@LegacyMolaActivity)
-                .resolve(MolaConnectedCars.read(this@LegacyMolaActivity), learnCarAudio = true) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { null }
+            val profile = try {
+                MolaCarProfiles(this@LegacyMolaActivity)
+                    .resolve(MolaConnectedCars.read(this@LegacyMolaActivity), learnCarAudio = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
             carName = profile?.name
-            if (!voiceOpen && !sharing && carName != null) status.text = "Araç: $carName · kayıtlı bağlantı. Park halinde kullan."
+            if (!voiceOpen && !sharing && carName != null) {
+                status.text = if (isFullScreenDriving()) {
+                    "Araç: $carName · Sade panel (video ve yansıtma gizli)"
+                } else {
+                    "Araç: $carName · kayıtlı bağlantı. Park halinde kullan."
+                }
+            }
         }
     }
 
     private fun title(text: String) = TextView(this).apply {
-        this.text = text; textSize = 22f; setTextColor(Color.WHITE); setPadding(12, 8, 12, 8)
+        this.text = text; textSize = 24f; setTextColor(Color.WHITE); setPadding(12, 8, 12, 8)
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
     }
+
     private fun button(text: String, action: () -> Unit) = Button(this).apply {
-        this.text = text; setOnClickListener { action() }; minHeight = 56
+        this.text = text; setOnClickListener { action() }; minHeight = 58
     }
+
     private fun reset(label: String) {
         root.removeAllViews(); root.addView(title(label))
-        status = title("").apply { textSize = 16f }
+        status = title("").apply { textSize = 17f; setTypeface(typeface, android.graphics.Typeface.NORMAL) }
         root.addView(status)
     }
+
     private fun home() {
         voiceOpen = false
         voice.stop()
         stopSharing()
+        val fullScreenMode = isFullScreenDriving()
+        if (fullScreenMode) {
+            reset("HERMES · MOLA SADE PANEL")
+            status.text = carName?.let { "Araç: $it · Sade panel · Android Auto izinleri geçerli" }
+                ?: "Sade panel · Sesli mesajlar için araçtaki Hermes bildirimlerini kullan"
+            val messageBox = TextView(this).apply {
+                text = "Son oturum yanıtı yükleniyor…"
+                textSize = 19f
+                setTextColor(Color.rgb(230, 237, 243))
+                maxLines = 6
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(12, 10, 12, 14)
+            }
+            root.addView(messageBox, LinearLayout.LayoutParams(-1, 0, 1f))
+            fun loadLatestMessage() {
+                scope.launch {
+                    val panel = runCatching { HermesPanelDataSource(this@LegacyMolaActivity).load() }.getOrNull()
+                    messageBox.text = panel?.lastAssistantMessage ?: panel?.lastMessage
+                        ?: "Sesle Sor düğmesine dokunarak sürüş sırasında Hermes ile konuşabilirsin."
+                }
+            }
+            loadLatestMessage()
+
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            root.addView(actions)
+            actions.addView(button("Sesle sor / Mikrofon") {
+                voiceOpen = true
+                voice.start()
+            })
+            actions.addView(button("Son Yanıtı Yenile") { loadLatestMessage() })
+            actions.addView(button("Sade panel açık · Diğer araçları göster") {
+                setFullScreenDriving(false)
+            })
+            return
+        }
+
         reset("Hermes · Mola uyumluluk")
         status.text = carName?.let { "Araç: $it · kayıtlı bağlantı. Park halinde kullan." }
             ?: "Seçili Hermes bağlantın kullanılır. Telefon yansıtma park halinde açılır."
         val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(android.widget.ScrollView(this).apply { addView(actions) }, LinearLayout.LayoutParams(-1,0,1f))
+        root.addView(android.widget.ScrollView(this).apply { addView(actions) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        actions.addView(button("Sade paneli aç · Video ve yansıtmayı gizle") {
+            setFullScreenDriving(true)
+        })
         actions.addView(button("Sesle sor") {
             voiceOpen = true; reset("Hermes · Sesli asistan")
             root.addView(button("Mikrofon / Durdur") { voice.tapMic() })
@@ -105,6 +168,10 @@ class LegacyMolaActivity : CarActivity() {
     }
 
     private fun openYouTube() {
+        if (isFullScreenDriving()) {
+            home()
+            return
+        }
         if (!ScreenMirror.hasPermission) {
             status.text = "Önce telefonda ekran paylaşımını onayla, ardından YouTube düğmesine dokun."
             return
@@ -119,6 +186,10 @@ class LegacyMolaActivity : CarActivity() {
     }
 
     private fun openMirror() {
+        if (isFullScreenDriving()) {
+            home()
+            return
+        }
         voiceOpen = false; voice.stop(); sharing = true
         reset("Hermes · Park halinde yansıtma")
         status.text = "Telefonda tüm ekran paylaşımını onayla. Dokunma için mevcut telefon kontrol izni gerekir."
@@ -134,9 +205,10 @@ class LegacyMolaActivity : CarActivity() {
             override fun surfaceDestroyed(holder: SurfaceHolder) { ScreenMirror.detach() }
         })
         var downX = 0f; var downY = 0f
-        view.setOnTouchListener { _, event ->
+        view.setOnTouchListener { v, event ->
             if (event.action == android.view.MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y }
             if (event.action == android.view.MotionEvent.ACTION_UP) {
+                v.performClick()
                 val settings = SettingsStore(this).current()
                 val swipe = kotlin.math.abs(event.x - downX) + kotlin.math.abs(event.y - downY) > 20
                 val kind = if (swipe) FullControl.SWIPE else FullControl.TAP
@@ -144,12 +216,12 @@ class LegacyMolaActivity : CarActivity() {
                 val service = HermesAccessibilityService.instanceOrNull()
                 if (reason != null || service == null) status.text = "Dokunma için telefonda telefon kontrol iznini aç."
                 else {
-                    val (w,h) = ScreenMirror.phoneSize(this)
-                    val end = MirrorLogic.carToPhone(event.x,event.y,view.width,view.height,w,h)
-                    val start = MirrorLogic.carToPhone(downX,downY,view.width,view.height,w,h)
+                    val (w, h) = ScreenMirror.phoneSize(this)
+                    val end = MirrorLogic.carToPhone(event.x, event.y, view.width, view.height, w, h)
+                    val start = MirrorLogic.carToPhone(downX, downY, view.width, view.height, w, h)
                     if (end != null && start != null) {
-                        if (swipe) service.mirrorSwipe(intArrayOf(start.first,start.second,end.first,end.second))
-                        else service.mirrorTap(end.first,end.second)
+                        if (swipe) service.mirrorSwipe(intArrayOf(start.first, start.second, end.first, end.second))
+                        else service.mirrorTap(end.first, end.second)
                     }
                 }
             }
@@ -157,13 +229,15 @@ class LegacyMolaActivity : CarActivity() {
         }
         if (!ScreenMirror.hasPermission) ScreenMirror.requestFromCar(this)
     }
+
     private fun bindMirror() {
         val view = mirror ?: return
         if (sharing && view.holder.surface.isValid && view.width > 0 && view.height > 0 && ScreenMirror.hasPermission) {
-            if (ScreenMirror.attach(view.holder.surface,view.width,view.height,resources.displayMetrics.densityDpi))
+            if (ScreenMirror.attach(view.holder.surface, view.width, view.height, resources.displayMetrics.densityDpi))
                 status.text = "Telefon ekranı paylaşılıyor. Paylaşımı Durdur düğmesiyle bitirebilirsin."
         }
     }
+
     private fun stopSharing() {
         mirror = null
         if (sharing) {
@@ -172,6 +246,7 @@ class LegacyMolaActivity : CarActivity() {
             runCatching { MirrorProjectionService.stop(this) }
         }
     }
+
     override fun onBackPressed() { home() }
     override fun onResume() {
         super.onResume()
@@ -179,4 +254,20 @@ class LegacyMolaActivity : CarActivity() {
     }
     override fun onStop() { if (::voice.isInitialized) voice.stop(); stopSharing(); super.onStop() }
     override fun onDestroy() { if (::voice.isInitialized) voice.release(); stopSharing(); scope.cancel(); super.onDestroy() }
+
+    companion object {
+        fun visibleMenuActions(fullScreenDriving: Boolean): List<String> =
+            if (fullScreenDriving) {
+                listOf("Sesle sor / Mikrofon", "Son Yanıtı Yenile", "Sade panel açık · Diğer araçları göster")
+            } else {
+                listOf(
+                    "Sade paneli aç · Video ve yansıtmayı gizle",
+                    "Sesle sor",
+                    "Park halinde telefon ekranını paylaş",
+                    "YouTube · park halinde",
+                    "Son sohbet yanıtı",
+                    "Hermes'i telefonda aç",
+                )
+            }
+    }
 }

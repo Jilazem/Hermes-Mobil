@@ -27,13 +27,19 @@ class ReplyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             scope.coroutineContext[Job]?.cancelChildren()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
             return START_NOT_STICKY
         }
         val text = intent?.let { RemoteInput.getResultsFromIntent(it) }
             ?.getCharSequence(KEY_REPLY)?.toString()?.trim()
         if (text.isNullOrBlank()) {
-            if (pendingRequests == 0) stopSelf(startId)
+            // Satisfy startForegroundService contract briefly if launched via getForegroundService before stopping.
+            if (pendingRequests == 0) {
+                runCatching { foreground(speaking = false) }
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
         val session = intent.getStringExtra(EXTRA_SESSION)
@@ -167,6 +173,13 @@ class ReplyService : Service() {
             .setContentText(if (speaking) "EMA ile okunuyor" else "Yanıt tamamlandığında haber verilecek")
             .addAction(android.R.drawable.ic_media_pause, "Durdur", stop)
             .setOngoing(true).build()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        DiagLog.w("reply", "Android dataSync foreground time budget reached; cancelling in-flight replies")
+        scope.coroutineContext[Job]?.cancelChildren()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
     }
 
     override fun onDestroy() { scope.cancel(); super.onDestroy() }

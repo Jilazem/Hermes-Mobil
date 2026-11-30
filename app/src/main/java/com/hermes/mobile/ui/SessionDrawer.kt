@@ -3,6 +3,7 @@ package com.hermes.mobile.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
@@ -232,34 +233,35 @@ fun SessionDrawerContent(
         // Sekmeler (FR-002): Oturumlar · Canlı · Arşiv (tur22 madde-4: 3.
         // sekme — boş arşiv boş-durumu artık erişilebilir; tab 2 = arşiv).
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             DrawerTab(
                 // Tur-19 FR-001: "Oturumlar" → "Tümü" — artık genel akış.
                 S.t2("Tümü", "All"),
                 selected = tab == 0,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.width(76.dp),
             ) { onTab(0) }
             DrawerTab(
                 if (liveSessions.isNotEmpty())
                     S.t2("Canlı (${liveSessions.size})", "Live (${liveSessions.size})")
                 else S.t2("Canlı", "Live"),
                 selected = tab == 1,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.width(92.dp),
             ) { onTab(1) }
             DrawerTab(
                 S.t2("Arşiv", "Archive"),
                 selected = tab == 2,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.width(76.dp),
             ) { onTab(2) }
             // Tur-1021: dördüncü sekme — takip listesi çekmecede de görünür
             // (tam ekran Takip ile aynı SessionListPane, compact).
             DrawerTab(
                 S.t2("Takip", "Following"),
                 selected = tab == 3,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.width(76.dp),
             ) { onTab(3) }
+            DrawerTab(S.t2("Terminal", "Terminal"), selected = tab == 4, modifier = Modifier.width(92.dp)) { onTab(4) }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -488,7 +490,8 @@ fun SessionDrawerContent(
             ) {
                 if (feedRows != null) {
                     lazyItems(feedRows, key = { "feed-${it.key}" }) { row ->
-                        DrawerSessionRow(
+                        Column(Modifier.fillMaxWidth()) {
+                            DrawerSessionRow(
                             row = row,
                             onPick = {
                                 if (secimModu) secimToggle(row) else {
@@ -523,6 +526,17 @@ fun SessionDrawerContent(
                             secimModu = secimModu,
                             seciliSecim = row.dbId in secili,
                         )
+                        if (row.childRows.isNotEmpty()) {
+                            SubagentTreeBranch(
+                                parentRow = row,
+                                onPickChild = { child ->
+                                    deleteArmedKey = null
+                                    onPick(child)
+                                    onDismissDrawer()
+                                },
+                            )
+                        }
+                    }
                     }
                 } else {
                     items.forEach { entry ->
@@ -537,7 +551,8 @@ fun SessionDrawerContent(
                                 )
                             }
                             is DrawerItem.RowItem -> item(key = entry.key) {
-                                DrawerSessionRow(
+                                Column(Modifier.fillMaxWidth()) {
+                                    DrawerSessionRow(
                                     row = entry.row,
                                     onPick = {
                                         if (secimModu) secimToggle(entry.row) else {
@@ -576,6 +591,17 @@ fun SessionDrawerContent(
                                     secimModu = secimModu,
                                     seciliSecim = entry.row.dbId in secili,
                                 )
+                                if (entry.row.childRows.isNotEmpty()) {
+                                    SubagentTreeBranch(
+                                        parentRow = entry.row,
+                                        onPickChild = { child ->
+                                            deleteArmedKey = null
+                                            onPick(child)
+                                            onDismissDrawer()
+                                        },
+                                    )
+                                }
+                            }
                             }
                         }
                     }
@@ -1842,5 +1868,102 @@ private fun DrawerSheetRow(
         Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(12.dp))
         Text(label, color = tint, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+
+@Composable
+private fun SubagentTreeBranch(
+    parentRow: DrawerRow,
+    onPickChild: (DrawerRow) -> Unit,
+) {
+    var expanded by remember(parentRow.key) { mutableStateOf(false) }
+    val workingCount = parentRow.childRows.count { it.working }
+    val statusText = if (workingCount > 0) " · $workingCount çalışan" else ""
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 28.dp, end = 12.dp, top = 2.dp, bottom = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                .background(HermesColors.Midground.copy(alpha = 0.08f))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.CallMerge,
+                contentDescription = null,
+                tint = HermesColors.Midground,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                "${parentRow.childRows.size} Alt Ajan$statusText",
+                color = HermesColors.Midground,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (expanded) "▴ Gizle" else "▾ Göster",
+                color = HermesColors.TextFaint,
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                parentRow.childRows.forEachIndexed { index, child ->
+                    val isLast = index == parentRow.childRows.lastIndex
+                    val branchPrefix = if (isLast) "└── " else "├── "
+                    val taskStatus = SmartSessionTitle.statusLabel(child.working, child.dot)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                            .clickable { onPickChild(child) }
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            branchPrefix,
+                            color = HermesColors.Midground.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        Text(
+                            child.title,
+                            color = HermesColors.TextSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "— $taskStatus",
+                            color = if (child.working) HermesColors.Online else HermesColors.TextMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        if (child.working) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .background(HermesColors.Online, CircleShape),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

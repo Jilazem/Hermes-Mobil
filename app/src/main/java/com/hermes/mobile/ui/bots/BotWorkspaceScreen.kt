@@ -45,18 +45,16 @@ import kotlinx.serialization.json.*
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun BotWorkspaceScreen(onOpenSettings: () -> Unit, onOpenMola: () -> Unit, profile: ServerProfile? = null, hermesProfiles: List<HermesProfile> = emptyList(), onRefreshHermes: () -> Unit = {}, onOpenHermes: (String, HermesSession?) -> Unit = { _, _ -> }) {
-    key(profile?.id, profile?.token, profile?.candidates) { BotWorkspaceContent(profile, onOpenSettings, onOpenMola, hermesProfiles, onRefreshHermes, onOpenHermes) }
+fun BotWorkspaceScreen(onOpenSettings: () -> Unit, onOpenMola: () -> Unit, profile: ServerProfile? = null, hermesProfiles: List<HermesProfile> = emptyList(), onRefreshHermes: () -> Unit = {}, onOpenHermes: (String, HermesSession?) -> Unit = { _, _ -> }, initialTab: Int = 7) {
+    key(profile?.id, profile?.token, profile?.candidates,initialTab) { BotWorkspaceContent(profile, onOpenSettings, onOpenMola, hermesProfiles, onRefreshHermes, onOpenHermes, initialTab) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> Unit, onOpenMola: () -> Unit, hermesProfiles: List<HermesProfile>, onRefreshHermes: () -> Unit, onOpenHermes: (String, HermesSession?) -> Unit) {
+private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> Unit, onOpenMola: () -> Unit, hermesProfiles: List<HermesProfile>, onRefreshHermes: () -> Unit, onOpenHermes: (String, HermesSession?) -> Unit, initialTab: Int) {
     val context = LocalContext.current
-    val prefs = remember { EncryptedSharedPreferences.create(context, "bot-framework",
-        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM) }
+    val appContext = remember(context) { context.applicationContext ?: context }
+    val prefs = remember(appContext) { PhoneCompanionStore.openSafeEncryptedPrefs(appContext, "bot-framework") }
     val phoneStore = remember { SettingsStore(context) }
     val phone by phoneStore.settings.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -65,8 +63,9 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
     var api by remember { mutableStateOf<BotApiClient?>(null) }
     var bots by remember { mutableStateOf(emptyList<JsonObject>()) }
     var templates by remember { mutableStateOf(emptyList<JsonObject>()) }
+    var studioReady by remember { mutableStateOf(false) }
     var catalog by remember { mutableStateOf(emptyList<JsonObject>()) }
-    var tab by rememberSaveable { mutableIntStateOf(3) }
+    var tab by rememberSaveable { mutableIntStateOf(initialTab) }
     var query by rememberSaveable { mutableStateOf("") }
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var groups by remember { mutableStateOf(emptyMap<String, String>()) }
@@ -85,18 +84,18 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
     var taskTarget by remember { mutableStateOf("") }
     var taskDraft by remember { mutableStateOf("") }
     var taskGroup by remember { mutableStateOf("") }
+    var studioTasks by rememberSaveable { mutableStateOf(false) }
     var dragging by remember { mutableStateOf<String?>(null) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
     var dragPoint by remember { mutableStateOf(Offset.Zero) }
     val cardBounds = remember { mutableStateMapOf<String,Rect>() }
-    var exportText by remember { mutableStateOf("") }
+    var exportText by rememberSaveable { mutableStateOf("") }
     var inspect by remember { mutableStateOf<ChatTextEntry?>(null) }
-    val fleetPrefs = remember(api?.storageKey) { api?.let { client ->
-        EncryptedSharedPreferences.create(context, "bot-fleet-${client.storageKey}",
-            MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-    } }
+    val fleetPrefs = remember(api?.storageKey, appContext) {
+        api?.let { client ->
+            PhoneCompanionStore.openSafeEncryptedPrefs(appContext, "bot-fleet-${client.storageKey}")
+        }
+    }
     fun readGroups() { groups = runCatching { Json.parseToJsonElement(fleetPrefs?.getString("groups", "{}").orEmpty()).jsonObject
         .mapValues { (_, v) -> v.jsonPrimitive.content } }.getOrDefault(emptyMap()) }
     LaunchedEffect(fleetPrefs, tab) { readGroups() }
@@ -110,8 +109,29 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
             finally { busy = false }
         }
     }
-    suspend fun refresh() { bots = requireNotNull(api).request("GET", "/api/bots").rows("bots") }
+    suspend fun refresh() {
+        bots = requireNotNull(api).request("GET", "/api/bots").rows("bots")
+        if(studioReady) {
+            val next=StudioTeamSync(requireNotNull(api)::request).groups()
+            groups=next;fleetPrefs?.edit()?.putString("groups",JsonObject(next.mapValues{JsonPrimitive(it.value)}).toString())?.apply()
+        }
+    }
+    suspend fun saveGroup(botId:String,name:String) {
+        val clean=name.trim()
+        if(studioReady) {
+            val sync=StudioTeamSync(requireNotNull(api)::request)
+            if(clean.isEmpty())sync.remove(botId)
+            else {val current=sync.groups();sync.save(clean,current.filterValues{it==clean}.keys+botId)}
+            refresh();notice="Ekip Hermes sunucusuna kaydedildi. Görev başlatılmadı."
+        } else {
+            val next=groups.toMutableMap();if(clean.isEmpty())next.remove(botId)else next[botId]=clean
+            fleetPrefs?.edit()?.putString("groups",JsonObject(next.mapValues{JsonPrimitive(it.value)}).toString())?.apply()
+            groups=next;notice="Grup yalnız bu telefonda kaydedildi. Eşitleme için Studio sunucu desteği gerekli."
+        }
+    }
     suspend fun connect() {
+        val capabilities=DashboardWorkspaceTransport(requireNotNull(profile){"Önce Hermes bağlantısını seçin."}).capabilities()
+        require(capabilities.bots){"Bu Hermes sunucusu Studio botlarını desteklemiyor."}
         val candidate = BotApiClient.fromDashboard(requireNotNull(profile) { "Önce Hermes Dashboard bağlantısını seçin." })
         val result = candidate.request("GET", "/api/bots")
         require(result["bots"] is JsonArray) { "Bu adres ajan listesini sunmuyor; Bot API adresini kontrol edin." }
@@ -119,6 +139,7 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
         catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
         val nextTemplates = optional("/api/templates", "templates")
         val nextCatalog = optional("/api/tools", "tools")
+        studioReady = optional("/api/studio/catalog", "templates").isNotEmpty()
         api = candidate; bots = result.rows("bots"); templates = nextTemplates; catalog = nextCatalog
         connectSheet = false
     }
@@ -130,7 +151,8 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
         val loaded = latest?.let { checkedBotConversation(client.request("GET", "/api/sessions/${botApiSegment(it)}"), bot.text("id"), it) }
         history = rows; selected = bot; session = loaded; editing = null
     }
-    LaunchedEffect(tab) { if (tab != 3 && api == null && endpoint.isNotBlank() && token.isNotBlank()) act { connect() } }
+    LaunchedEffect(api) { if(api!=null) act { refresh() } }
+    LaunchedEffect(tab) { if (tab != 7 && workspaceNeedsBotApi(tab) && api == null && endpoint.isNotBlank() && token.isNotBlank()) act { connect() } }
     BackHandler(enabled = !busy && (editing != null || selected != null || detail != null)) {
         when { detail != null -> detail = null; editing != null -> editing = null; else -> { selected = null; session = null; history = emptyList() } }
     }
@@ -157,9 +179,8 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, S.t2("Atölyeye dön", "Back to workspace"))
             }
             Column(Modifier.weight(1f)) {
-                Text(S.t2("Bot arkadaşlarım", "My companions"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(if (api == null) S.t2("Ekibini ve cihazlarını bir araya getir", "Bring your agents and devices together") else
-                    S.t2("${bots.size} arkadaş", "${bots.size} companions"), style = MaterialTheme.typography.labelSmall,
+                Text(when(initialTab){2->S.t2("Telefon","Phone");6->S.t2("Görevler","Tasks");else->S.t2("Botlarım","My bots")}, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(when(initialTab){2->S.t2("Bu cihazın bağlantısı ve izinleri","This device's connection and permissions");6->S.t2("Zamanlanmış işler ve rutinler","Scheduled jobs and routines");else->if(tab==3) S.t2("${hermesProfiles.size} Hermes botu","${hermesProfiles.size} Hermes bots") else if(api==null) S.t2("Botlarını ve ekiplerini düzenle","Manage bots and teams") else S.t2("${bots.size} arkadaş","${bots.size} companions")}, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onClick = { connectSheet = true }) { Icon(Icons.Default.Dns, S.t2("Ajan sunucusu", "Agent server")) }
@@ -168,13 +189,35 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (error.isNotBlank()) WorkspaceNotice(error, error = true, onClose = { error = "" })
         if (notice.isNotBlank()) WorkspaceNotice(notice, onClose = { notice = "" })
-        if (editing == null && selected == null) PrimaryTabRow(selectedTabIndex = tab) {
-            listOf(S.t2("Ajanlar", "Agents"), S.t2("Görevler", "Tasks"), S.t2("Cihazlar", "Devices"), "Hermes").forEachIndexed { i, title ->
+        val visibleTabs=if(tab==1) listOf(7,3,5,0,4,1) else listOf(7,3,5,0,4)
+        if (initialTab !in listOf(2,6) && editing == null && selected == null) PrimaryScrollableTabRow(selectedTabIndex = visibleTabs.indexOf(tab).coerceAtLeast(0),edgePadding=0.dp) {
+            visibleTabs.forEach { i ->
+                val title=when(i){7->S.t2("Bu telefonda","On this phone");0->S.t2("Özel botlar","Custom bots");1->S.t2("İş akışı","Workflow");3->S.t2("Hermes botları","Hermes bots");4->S.t2("Yeni bot","New bot");else->S.t2("Ekipler","Teams")}
                 Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title,style=MaterialTheme.typography.labelLarge) })
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
+                tab == 7 -> PhoneCompanionsScreen(profile,rememberExternalLinkOpener())
+                tab == 6 -> if(studioTasks) Column {
+                    TextButton(onClick={studioTasks=false}){Text("‹ Hermes görevleri")}
+                    Box(Modifier.weight(1f)){StudioRoutines(api,bots,busy,::act)}
+                } else HermesTasksScreen(profile,onOpenStudio={act {
+                    if(api==null)connect()
+                    require(studioReady){"Studio rutinleri bu sunucuda henüz etkin değil. Mevcut Hermes görevlerini aşağıdan takip edebilirsin."}
+                    studioTasks=true
+                }})
+                tab == 4 || tab == 5 -> StudioLibrary(busy=busy,connected=api!=null && studioReady,onConnect={if(api!=null) error="Hermes sunucusunda Studio 8.0 güncellemesi gerekli. Mevcut botların ve sohbetlerin korunuyor." else connectSheet=true},teams=tab==5,onCreate={ row -> act {
+                    if(tab==5) {
+                        val response=requireNotNull(api).request("POST","/api/studio/teams",buildJsonObject { put("template_id",row.text("id")) })
+                        selectedGroup=(response["team"] as? JsonObject)?.text("name");tab=0
+                        notice="Ekip oluşturuldu; görev başlatılmadı."
+                    } else {
+                        requireNotNull(api).request("POST","/api/bots/from-template",buildJsonObject { put("key",row.text("key")) })
+                        notice="Botun hazır. Modeli Hermes’ten devralacak.";tab=0
+                    }
+                    refresh()
+                } })
                 tab == 3 -> HermesProfileBots(profile, hermesProfiles, onRefreshHermes, onOpenHermes)
                 editing != null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(if (editing!!.text("id").isBlank()) S.t2("Yeni ajan", "New agent") else S.t2("Ajanı düzenle", "Edit agent"), style = MaterialTheme.typography.titleLarge)
@@ -192,6 +235,7 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
                 tab == 2 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     IntegratedPhoneWorkspace(profile, onOpenSettings, onOpenMola) { draft ->
                         act {
+                            if(api==null)connect()
                             var target = bots.firstOrNull { it.text("name") == "Telefon Ajanı" }
                             if (target == null) {
                                 requireNotNull(api).request("POST", "/api/bots/from-template", buildJsonObject { put("key", "telefon") })
@@ -248,9 +292,14 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
                                     onDragEnd={
                                         val target=cardBounds.entries.firstOrNull { it.key!=id && it.value.contains(dragPoint) }?.key
                                         if (target!=null && fleetPrefs!=null) {
-                                            val next=BotTeamLogic.stack(id,target,bots.map { it.text("id") }.toSet(),groups)
-                                            fleetPrefs.edit().putString("groups",JsonObject(next.mapValues { JsonPrimitive(it.value) }).toString()).apply()
-                                            groups=next; selectedGroup=next[target]; notice="Ekip kuruldu. Henüz görev gönderilmedi."
+                                            act {
+                                                val current=if(studioReady)StudioTeamSync(requireNotNull(api)::request).groups()else groups
+                                                val next=BotTeamLogic.stack(id,target,bots.map { it.text("id") }.toSet(),current)
+                                                val name=requireNotNull(next[target])
+                                                if(studioReady){StudioTeamSync(requireNotNull(api)::request).save(name,next.filterValues{it==name}.keys);refresh();notice="Ekip Hermes’le eşitlendi. Görev başlatılmadı."}
+                                                else{fleetPrefs.edit().putString("groups",JsonObject(next.mapValues{JsonPrimitive(it.value)}).toString()).apply();groups=next;notice="Ekip bu telefonda kuruldu; sunucu eşitlemesi henüz etkin değil."}
+                                                selectedGroup=name
+                                            }
                                         }
                                         dragging=null; dragDelta=Offset.Zero
                                     }, onDrag={ change,delta -> change.consume(); dragDelta+=delta; dragPoint+=delta }
@@ -318,7 +367,7 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
             templates.forEach { template -> OutlinedCard(onClick = { act {
                 requireNotNull(api).request("POST", "/api/bots/from-template", buildJsonObject { put("key", template.text("key")) }); refresh(); templateSheet = false
             } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(15.dp)) { Text(template.text("name"), style = MaterialTheme.typography.titleMedium)
-                template.text("description").takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall) } } } }
+                template.text("summary").ifBlank { template.text("description") }.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall) } } } }
             Spacer(Modifier.height(14.dp))
         }
     }
@@ -327,14 +376,21 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
             Text("${bot.text("emoji")} ${bot.text("name")}", style = MaterialTheme.typography.titleLarge)
             MarkdownText(bot.text("persona"))
             Text(bot.text("model").ifBlank { S.t2("Oturumun modeli", "Session model") }, style = MaterialTheme.typography.bodySmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { (bot["tools"] as? JsonArray)?.forEach { Text(it.jsonPrimitive.content, style = MaterialTheme.typography.labelSmall, modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.small).padding(7.dp)) } }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { (bot["tools"] as? JsonArray)?.forEach { Text(com.hermes.mobile.ui.bots.BotLocalization.toolDisplayName(it.jsonPrimitive.content), style = MaterialTheme.typography.labelSmall, modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.small).padding(7.dp)) } }
             OutlinedTextField(groupName, { groupName = it.take(40) }, Modifier.fillMaxWidth(), label = { Text(S.t2("Grup", "Group")) }, supportingText = { Text(S.t2("Bu telefondaki çalışma düzenin", "Your local workspace organization")) })
-            TextButton(onClick = { val next = groups.toMutableMap(); if (groupName.isBlank()) next.remove(bot.text("id")) else next[bot.text("id")] = groupName.trim()
-                fleetPrefs?.edit()?.putString("groups", JsonObject(next.mapValues { JsonPrimitive(it.value) }).toString())?.apply(); groups = next; notice = "Grup kaydedildi." }) { Text(S.t2("Grubu kaydet", "Save group")) }
+            TextButton(enabled=!busy,onClick = { act{saveGroup(bot.text("id"),groupName)} }) { Text(S.t2("Grubu kaydet", "Save group")) }
+            val targetStr = when (bot.text("execution_target")) {
+                "phone" -> "📱 Yalnızca Telefon"
+                "hybrid" -> "⚡ Hibrit (Telefon + Sunucu)"
+                else -> "🖥️ Hermes Sunucusu"
+            }
+            Text("Çalışma Yeri: $targetStr", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !busy, onClick = { detail = null; act { openChat(bot) } }) { Text(S.t2("Sohbet aç", "Open chat")) }
-                OutlinedButton(onClick = { detail = null; taskTarget = bot.text("id"); taskDraft = ""; tab = 1 }) { Text(S.t2("Görev ver", "Assign task")) }
-                TextButton(onClick = { detail = null; editing = bot }) { Text(S.t2("Düzenle", "Edit")) }
+                Button(enabled = !busy, onClick = { detail = null; act { openChat(bot) } }) { Text(S.t2("Sohbeti Aç", "Open chat")) }
+                OutlinedButton(onClick = { detail = null; taskTarget = bot.text("id"); taskDraft = ""; tab = 1 }) { Text(S.t2("Görev Ver", "Assign task")) }
+                TextButton(onClick = { detail = null; editing = bot }) { Text(S.t2("Botu Düzenle", "Edit bot")) }
+                TextButton(onClick = { detail = null; editing = bot }) { Text(S.t2("Çalışma Yerini Değiştir", "Change execution target")) }
+                TextButton(onClick = { detail = null; tab = 1 }) { Text(S.t2("Geçmişi Gör", "View history")) }
                 TextButton(enabled = !busy, onClick = { detail = null; act { exportText = requireNotNull(api).request("GET", "/api/bots/${botApiSegment(bot.text("id"))}/export").toString(); saveFile.launch("bot.hermes-bot.json") } }) { Text(S.t2("Dışa aktar", "Export")) }
                 TextButton(onClick = { detail = null; deleting = bot }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text(S.t2("Ajanı sil", "Delete agent")) }
             }
@@ -366,9 +422,19 @@ private fun EmptyWorkspaceCard(title: String, body: String, action: () -> Unit) 
 private fun AgentWorkspaceCard(bot: JsonObject, group: String?, onDetails: () -> Unit, onChat: () -> Unit, onTask: () -> Unit) {
     Card(onClick = onChat, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CompanionFace(bot.text("id"), Modifier.size(48.dp))
-            Column(Modifier.padding(start = 10.dp).weight(1f)) { Text(bot.text("name"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                Text(group?.takeIf(String::isNotBlank) ?: S.t2("Sohbet ve görevler", "Chat and tasks"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium) }
+            StudioCompanionFace(bot.text("id"), Modifier.size(48.dp),color=bot.text("avatar_color"),style=bot.text("avatar_style"))
+            val targetBadge = when (bot.text("execution_target")) {
+                "phone" -> "📱 Telefon"
+                "hybrid" -> "⚡ Hibrit"
+                else -> "🖥️ Sunucu"
+            }
+            Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(bot.text("name"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(targetBadge, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                Text(group?.takeIf(String::isNotBlank) ?: S.t2("Sohbet ve görevler", "Chat and tasks"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            }
             IconButton(onClick = onDetails) { Icon(Icons.Default.MoreHoriz, "Arkadaş ayarları") }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { TextButton(onClick = onChat) { Text(S.t2("Sohbet", "Chat"),style=MaterialTheme.typography.labelLarge) }

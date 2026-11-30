@@ -244,8 +244,7 @@ fun visibleSessions(
     sessions
         .filter { it.id !in flags.hidden && (showArchived || it.id !in flags.archived) }
         .sortedWith(
-            compareByDescending<HermesSession> { it.id in flags.pinned }
-                .thenByDescending { it.startedAt ?: 0.0 },
+            compareByDescending<HermesSession> { it.activityTime }.thenBy { it.id },
         )
 
 /**

@@ -112,7 +112,10 @@ fun IntegratedPhoneWorkspace(
         readOnly = settings.agentReadOnly,
     )
     val canPreparePhoneTask = stage == IntegratedPhoneStage.Ready || stage == IntegratedPhoneStage.ReadyReadOnly
-    var advanced by rememberSaveable { mutableStateOf(false) }
+    var advanced by rememberSaveable { mutableStateOf(true) }
+    val assistantRoleLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { /* RoleManager verifies calling package via startActivityForResult */ }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedCard(onClick=onOpenMola,modifier=Modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -127,9 +130,13 @@ fun IntegratedPhoneWorkspace(
                 Text("Sesle konuş · seçtiğin ekranı Özetle / Açıkla", style=MaterialTheme.typography.bodySmall,color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                 Button(onClick = {
-                    val intent = com.hermes.mobile.data.AssistantRole.requestIntent(context)
-                        ?: com.hermes.mobile.data.AssistantRole.settingsIntent()
-                    runCatching { context.startActivity(intent) }
+                    val req = com.hermes.mobile.data.AssistantRole.requestIntent(context)
+                    if (req != null) {
+                        runCatching { assistantRoleLauncher.launch(req) }
+                            .onFailure { runCatching { context.startActivity(com.hermes.mobile.data.AssistantRole.settingsIntent()) } }
+                    } else {
+                        runCatching { context.startActivity(com.hermes.mobile.data.AssistantRole.settingsIntent()) }
+                    }
                 }) { Text("Asistanı seç",style=MaterialTheme.typography.labelMedium) }
                 TextButton(onClick = {
                     if (!com.hermes.mobile.assistant.HermesVoiceInteractionService.show()) onOpenSettings()
@@ -142,14 +149,10 @@ fun IntegratedPhoneWorkspace(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Default.Hub, null, tint = MaterialTheme.colorScheme.primary)
                     Text(S.t2("Tek bağlantı · Hermes", "One connection · Hermes"),
-                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 }
                 Text(profile?.name?.takeIf(String::isNotBlank) ?: S.t2("Dashboard profili seç", "Choose a Dashboard profile"),
-                    style = MaterialTheme.typography.titleMedium)
-                Text(S.t2(
-                    "Telefon ajanı, görev filosu ve Mola, sohbette seçtiğin Dashboard bağlantısını kullanır.",
-                    "The phone agent, task fleet and Mola use the Dashboard connection selected for chat.",
-                ), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    style = MaterialTheme.typography.bodySmall)
                 if (!configured) TextButton(onClick = onOpenSettings) {
                     Text(S.t2("Hermes bağlantısını ayarla", "Set up Hermes connection"))
                 }
@@ -159,20 +162,17 @@ fun IntegratedPhoneWorkspace(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Default.PhoneAndroid, null)
-                    Text(S.t2("Telefon ajanı", "Phone agent"), style = MaterialTheme.typography.titleLarge)
+                    Text(S.t2("Telefon kontrolü", "Phone control"), style = MaterialTheme.typography.titleMedium)
                 }
-                Text(S.t2("Mika'dan esinlenen gözlem ve eylem akışı, bu telefonun Hermes servisleriyle çalışır.",
-                    "The observe-and-act workflow inspired by Mika uses this phone's Hermes services."),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Text(when (stage) {
                     IntegratedPhoneStage.EmergencyStopped -> S.t2("ACİL DURDUR açık · yeni telefon görevi aktarılamaz.", "EMERGENCY STOP on · new phone tasks are blocked.")
                     IntegratedPhoneStage.NeedsDashboard -> S.t2("İlk adım: sohbet için bir Dashboard bağlantısı seç.", "First, select a Dashboard connection for chat.")
-                    IntegratedPhoneStage.NeedsAccessibility -> S.t2("Android erişilebilirlik izni gerekiyor; izin verildiğinde durum burada yenilenir.", "Android accessibility permission is required; this status refreshes after granting it.")
+                    IntegratedPhoneStage.NeedsAccessibility -> S.t2("Erişilebilirlik → Yüklü uygulamalar listesinden Hermes’i aç.", "Enable Hermes under Accessibility → Installed apps.")
                     IntegratedPhoneStage.NeedsPhoneAuthorization -> S.t2("Telefon erişimi kapalı. Telefon ayarlarında ajana izin ver.", "Phone access is off. Authorize the agent in phone settings.")
                     IntegratedPhoneStage.NeedsBridge -> S.t2("Telefon köprüsü henüz bağlı değil.", "The phone bridge is not connected yet.")
                     IntegratedPhoneStage.ReadyReadOnly -> S.t2("Telefon bağlı · salt okunur yetkiler geçerli.", "Phone connected · read-only permissions apply.")
                     IntegratedPhoneStage.Ready -> S.t2("Telefon bağlı · eylemler mevcut telefon izinlerine göre yürütülür.", "Phone connected · actions follow the existing phone permissions.")
-                }, color = if (settings.agentEmergencyStop) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                }, style=MaterialTheme.typography.bodySmall, color = if (settings.agentEmergencyStop) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                 Text(S.t2("Köprü: ", "Bridge: ") + when (bridge) {
                     BridgeState.OFF -> S.t2("kapalı", "off")
                     BridgeState.CONNECTING -> S.t2("bağlanıyor", "connecting")

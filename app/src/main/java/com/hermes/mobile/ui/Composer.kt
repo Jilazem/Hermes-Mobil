@@ -125,7 +125,7 @@ fun ChatComposer(
     // (Composer kapsamında): gönder basılınca taslak temizlenip when-dalı
     // Gönder→Stop/Mikrofon dalına geçiyor; ActionButton İÇİNDEKİ remember bu
     // yüzden sıfırlanırdı (ilk burst kanıtında ✓ hiç görünmedi — D-02 kök neden).
-    var sentAt by remember { mutableStateOf(-1L) }
+    var sentAt by remember { androidx.compose.runtime.mutableLongStateOf(-1L) }
     var sendFlash by remember { mutableStateOf(false) }
     LaunchedEffect(sentAt) {
         while (sentAt >= 0L &&

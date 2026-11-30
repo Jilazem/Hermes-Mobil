@@ -601,7 +601,7 @@ private fun ModelRowView(
 
         row.seconds?.let { sn ->
             Text(
-                String.format("%.1f sn", sn),
+                String.format(java.util.Locale.US, "%.1f sn", sn),
                 color = when {
                     sn <= 6 -> HermesColors.Online
                     sn <= 12 -> HermesColors.Busy

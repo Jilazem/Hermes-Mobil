@@ -46,7 +46,7 @@ class DashboardWorkspaceApiException(val statusCode: Int) : IOException(when (st
     404 -> "Bu Dashboard Mobil çalışma alanı yolunu sunmuyor; sunucu entegrasyonunu kontrol edin."
     else -> "Dashboard çalışma alanı isteği reddedildi (HTTP $statusCode)."
 })
-class DashboardWorkspaceProtocolException : IOException("Dashboard beklenen Mobil çalışma alanı yanıtını doğrulamadı.")
+class DashboardWorkspaceProtocolException : IOException("Bu sunucuda Mobil çalışma alanı API’si kullanılamıyor. Telefonun yerel araçları kullanılabilir; Studio için sunucu entegrasyonu gerekli.")
 class DashboardWorkspaceOutcomeUnknownException(cause: Throwable? = null) : IOException(
     "İstek Dashboard'a ulaşmış olabilir; sonuç doğrulanamadı. Tekrar göndermeden önce geçmişi kontrol edin.", cause,
 )
@@ -57,10 +57,12 @@ class DashboardWorkspaceTransport(private val profile: ServerProfile) {
     @Volatile private var selectedBase = profile.activeUrl?.takeIf { it in config.candidates } ?: config.candidates.first()
     val activeBase: String get() = selectedBase
     private val token = profile.token.trim()
-    private val writeHttp = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    private val writeHttp = SharedHttp.client.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(130, TimeUnit.SECONDS).callTimeout(140, TimeUnit.SECONDS).build()
-    private val readHttp = writeHttp.newBuilder().connectionPool(ConnectionPool()).retryOnConnectionFailure(true).build()
+    private val readHttp = SharedHttp.client.newBuilder().followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(true).connectTimeout(8, TimeUnit.SECONDS).readTimeout(130, TimeUnit.SECONDS)
+        .callTimeout(140, TimeUnit.SECONDS).build()
 
     suspend fun capabilities(): DashboardWorkspaceCapabilities {
         val response = request("GET", "/mobile-api/capabilities")
@@ -132,7 +134,7 @@ class DashboardWorkspaceTransport(private val profile: ServerProfile) {
                                     if (output.size() > MAX_BYTES) throw DashboardWorkspaceProtocolException()
                                 }
                             }
-                            Json.parseToJsonElement(output.toString("UTF-8")) as? JsonObject ?: throw DashboardWorkspaceProtocolException()
+                            parseWorkspaceResponse(output.toString("UTF-8"))
                         }.recoverCatching { error ->
                             if (mutation && error !is DashboardWorkspaceApiException && error !is DashboardWorkspaceOutcomeUnknownException)
                                 throw DashboardWorkspaceOutcomeUnknownException(error)
@@ -147,3 +149,8 @@ class DashboardWorkspaceTransport(private val profile: ServerProfile) {
     }
     private companion object { const val MAX_BYTES = 8 * 1024 * 1024 }
 }
+
+/** Never expose an HTML document or serialization payload in a user-facing error. */
+internal fun parseWorkspaceResponse(body: String): JsonObject =
+    try { Json.parseToJsonElement(body) as? JsonObject ?: throw DashboardWorkspaceProtocolException() }
+    catch (_: kotlinx.serialization.SerializationException) { throw DashboardWorkspaceProtocolException() }

@@ -47,6 +47,8 @@ class Api:
     def __init__(self, store: BotStore, engine: Optional[ChatEngine] = None):
         self.store = store
         self.engine = engine or ChatEngine(store)
+        from .studio_jobs import StudioJobs
+        self.jobs = StudioJobs(store)
 
     # ---- botlar --------------------------------------------------------
     def create_bot(self, payload: Dict[str, Any], now: Optional[int] = None) -> Bot:
@@ -60,6 +62,21 @@ class Api:
     def create_from_template(
         self, key: str, overrides: Optional[Dict[str, Any]] = None, now: Optional[int] = None
     ) -> Bot:
+        if overrides is not None and not isinstance(overrides, dict):
+            raise BotValidationError("invalid_payload", "overrides nesne (JSON object) olmalı")
+        if key.startswith('grok:'):
+            from .studio_catalog import create_from_catalog
+            bot = create_from_catalog(key, now)
+            if overrides:
+                readonly_meta = ("id", "created_at", "updated_at", "schema_version")
+                readonly_policy = ("template_source_id", "template_version", "approval_never", "approval_ask", "tools")
+                for k in overrides:
+                    if k in readonly_meta:
+                        raise BotValidationError("readonly_field", "Salt okunur alan: %s" % k)
+                    if k in readonly_policy:
+                        raise BotValidationError("readonly_policy", "Kaynak şablonun güvenlik sözleşmesi değiştirilemez.")
+                bot = Bot.from_dict({**bot.to_dict(), **overrides}, now=now)
+            return self.store.save_bot(bot, now=now)
         bot = bot_from_template(key, overrides=overrides, now=now)
         return self.store.save_bot(bot, now=now)
 
@@ -70,13 +87,28 @@ class Api:
         if not isinstance(payload, dict):
             raise BotValidationError("invalid_payload", "Gövde nesne olmalı")
         merged = current.to_dict()
+        if payload.get("model_binding") == "inherit":
+            for clear_key, default_val in (("model", ""), ("model_override", None), ("provider_override", None), ("reasoning_override", None)):
+                if clear_key not in payload:
+                    merged[clear_key] = default_val
         for key, value in payload.items():
+            if current.template_source_id and key in ('template_source_id','template_version','approval_never','approval_ask'):
+                raise BotValidationError('readonly_policy','Kaynak şablonun güvenlik sözleşmesi değiştirilemez.')
             if key in ("id", "created_at", "updated_at", "schema_version"):
                 raise BotValidationError("readonly_field", "Salt okunur alan: %s" % key)
             merged[key] = value
         updated = Bot.from_dict(merged, now=now)
         updated.id = bot_id
         return self.store.save_bot(updated, now=now)
+
+    def ack_session(self, session_id: str) -> Dict[str, Any]:
+        session = self.store.get_session(session_id)
+        if session is None:
+            raise ChatError("session_not_found", "Oturum bulunamadı")
+        ack = getattr(self.engine, "acknowledge_session", None)
+        if callable(ack):
+            return ack(session_id)
+        return {"session_id": session_id, "state": "ready", "acknowledged": True}
 
     def export_bot(self, bot_id: str) -> Dict[str, Any]:
         bot = self.store.get_bot(bot_id)
@@ -95,6 +127,7 @@ class Api:
         message: str,
         session_id: Optional[str] = None,
         now: Optional[int] = None,
+        publish_event: bool = True,
     ) -> Dict[str, Any]:
         bot = self.store.get_bot(bot_id)
         if bot is None:
@@ -109,6 +142,10 @@ class Api:
             session = self.engine.open_session(bot, now=now)
         result = self.engine.send(session["id"], message, now=now)
         result["welcome_message"] = bot.welcome_message
+        if publish_event:
+            import uuid
+            try:self.jobs.publish_event('bot.reply:'+bot.id,result['session_id']+':'+uuid.uuid4().hex,{'bot_id':bot.id,'session_id':result['session_id'],'reply':result['reply'][:6000]})
+            except Exception:result['event_delivery']='unavailable'
         return result
 
 
@@ -120,6 +157,14 @@ class Handler(BaseHTTPRequestHandler):
     # ---- yardımcılar ---------------------------------------------------
     def log_message(self, format: str, *args: Any) -> None:  # sessiz: journal'a yazılmaz
         return
+
+    def _read_json_dict(self) -> Dict[str, Any]:
+        body = self._read_json()
+        if body is None:
+            return {}
+        if not isinstance(body, dict):
+            raise BotValidationError("invalid_payload", "JSON gövdesi nesne (object) olmalı")
+        return body
 
     def _send(self, status: int, payload: Optional[Any] = None, close: bool = False) -> None:
         body = b""
@@ -177,6 +222,28 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in path.split("/") if p]
 
         try:
+            if method == 'GET' and path == '/api/studio/catalog':
+                from .studio_catalog import catalog
+                self._send(200,catalog()); return
+            if path == '/api/studio/teams':
+                if method == 'GET':self._send(200,{'teams':self.api.jobs.teams()});return
+                if method == 'POST':
+                    body=self._read_json_dict()
+                    team=self.api.jobs.create_team(body['template_id']) if 'template_id' in body else self.api.jobs.save_team(body)
+                    self._send(201,{'team':team});return
+            if len(parts)==5 and parts[:4]==['api','studio','teams','member'] and method=='DELETE':
+                self.api.jobs.remove_member(parts[4]);self._send(204);return
+            if path == '/api/studio/jobs':
+                if method == 'GET':self._send(200,{'jobs':self.api.jobs.list(),'runs':self.api.jobs.journal()});return
+                if method == 'POST':self._send(201,{'job':self.api.jobs.create(self._read_json_dict())});return
+            if path == '/api/studio/events' and method=='POST':
+                event=self._read_json_dict()
+                self.api.jobs.publish_event(event.get('name'),event.get('key'),event.get('payload'))
+                self._send(202,{'accepted':True});return
+            if len(parts)==5 and parts[:3]==['api','studio','jobs'] and method=='POST':
+                self._send(200,{'job':self.api.jobs.control(parts[3],parts[4])});return
+            if len(parts)==5 and parts[:3]==['api','studio','notifications'] and parts[4]=='ack' and method=='POST':
+                self.api.jobs.acknowledge(parts[3]);self._send(200,{'acknowledged':True});return
             # GET /health
             if method == "GET" and path == "/health":
                 self._send(200, {"ok": True, "bots": len(self.api.store.list_bots())})
@@ -218,11 +285,13 @@ class Handler(BaseHTTPRequestHandler):
 
             # POST /api/bots/from-template
             if path == "/api/bots/from-template" and method == "POST":
-                body = self._read_json() or {}
+                body = self._read_json_dict()
                 key = body.get("key")
                 if not isinstance(key, str):
                     raise BotValidationError("template_unknown", "Şablon anahtarı gerekli")
-                overrides = body.get("overrides") or {}
+                overrides = body.get("overrides")
+                if overrides is None:
+                    overrides = {}
                 bot = self.api.create_from_template(key, overrides)
                 self._send(201, {"bot": bot.public_view()})
                 return
@@ -252,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, self.api.export_bot(bot_id))
                     return
                 if len(parts) == 4 and parts[3] == "chat" and method == "POST":
-                    body = self._read_json() or {}
+                    body = self._read_json_dict()
                     message = body.get("message")
                     session_id = body.get("session_id")
                     if not isinstance(message, str):
@@ -265,8 +334,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(405, "method_not_allowed", "Yöntem desteklenmiyor")
                 return
 
-            # /api/sessions[/{id}]
+            # /api/sessions[/{id}[/ack]]
             if len(parts) >= 2 and parts[0] == "api" and parts[1] == "sessions":
+                if len(parts) == 4 and parts[3] == "ack" and method == "POST":
+                    self._send(200, self.api.ack_session(parts[2]))
+                    return
                 if len(parts) == 2 and method == "GET":
                     bot_id = (query.get("bot_id") or [None])[0]
                     self._send(200, {"sessions": self.api.store.list_sessions(bot_id)})
@@ -330,7 +402,8 @@ def serve(
     token: Optional[str] = None,
 ) -> None:
     store = BotStore(db_path)
-    httpd = make_server(store, host=host, port=port, token=token)
+    from .chat import UnavailableResponder
+    httpd = make_server(store, host=host, port=port, token=token,engine=ChatEngine(store,UnavailableResponder()))
     print(
         "[bot-framework] %s:%d — db=%s — %d bot"
         % (host, httpd.server_address[1], db_path, len(store.list_bots()))

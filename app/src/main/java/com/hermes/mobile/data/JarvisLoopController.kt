@@ -127,7 +127,10 @@ class JarvisLoopController(
 
     /** Durdur düğmesi / geri hareketi / "kapat" komutu — güvenli kapanış. */
     fun stop(reason: String = "kullanici") {
-        turnJobs.toList().forEach { it.cancel() }
+        // Job completion can remove the sole element between Collection.size
+        // and Kotlin toList()'s iterator.next(). ConcurrentHashMap.toArray is
+        // safe when the set changes during snapshot creation.
+        turnJobs.toTypedArray().forEach { it.cancel() }
         tickJob?.cancel()
         tickJob = null
         when (_state.value.phase) {

@@ -5,18 +5,20 @@ import androidx.car.app.CarAppService
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.Session
+import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Action
-import androidx.car.app.model.CarColor
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.validation.HostValidator
+import com.hermes.mobile.R
 import com.hermes.mobile.data.CrashGuard
 import com.hermes.mobile.data.HermesClient
 import com.hermes.mobile.data.HermesSession
 import com.hermes.mobile.data.ServerProfileStore
+import com.hermes.mobile.data.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,12 +31,18 @@ class HermesCarService : CarAppService() {
 
     override fun createHostValidator(): HostValidator =
         HostValidator.Builder(this)
-            .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample)
+            .addAllowedHosts(R.array.hermes_car_hosts_allowlist)
             .build()
 
     override fun onCreateSession(): Session = object : Session() {
-        // Always render a supported template; screen projection needs a separate phone consent.
-        override fun onCreateScreen(intent: Intent): Screen = HermesCarScreen(carContext)
+        override fun onCreateScreen(intent: Intent): Screen {
+            val fullScreenDriving = runCatching { SettingsStore(carContext).current().molaFullScreenDriving }.getOrDefault(true)
+            return if (fullScreenDriving) {
+                HermesPanelScreen(carContext, fullScreenDriving = true)
+            } else {
+                HermesCarScreen(carContext)
+            }
+        }
     }
 }
 
@@ -62,8 +70,6 @@ class HermesCarScreen(carContext: CarContext) : Screen(carContext) {
     private var sessionProfileId: String? = null
 
     init {
-        // P5: Screen onDestroy override etmez; DefaultLifecycleObserver ile
-        // ekran yığından çıkarken scope iptal edilir.
         lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
             override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) {
                 voice.release()
@@ -73,8 +79,10 @@ class HermesCarScreen(carContext: CarContext) : Screen(carContext) {
         refresh()
     }
 
+    private fun isFullScreenDriving(): Boolean =
+        runCatching { SettingsStore(carContext).current().molaFullScreenDriving }.getOrDefault(true)
+
     private fun refresh() {
-        // P5: store.active() disk I/O yapabilir; ana thread'de değil scope'ta oku.
         scope.launch {
             val profile = runCatching { store.active() }.getOrNull()
             if (profile == null || profile.token.isBlank()) {
@@ -116,8 +124,14 @@ class HermesCarScreen(carContext: CarContext) : Screen(carContext) {
     }
 
     override fun onGetTemplate(): Template {
+        val fullScreenDriving = isFullScreenDriving()
+        val headerAction = if (runCatching { screenManager.screenStack.size }.getOrDefault(1) > 1) {
+            Action.BACK
+        } else {
+            Action.APP_ICON
+        }
         voiceLine?.let { line ->
-            return MessageTemplate.Builder(line).setTitle("Hermes · EMA").setHeaderAction(Action.APP_ICON)
+            return MessageTemplate.Builder(line).setTitle("Hermes · Ses").setHeaderAction(headerAction)
                 .addAction(Action.Builder().setTitle(if (voice.busy) "İptal" else "Konuş")
                     .setOnClickListener { voice.toggle() }.build())
                 .addAction(Action.Builder().setTitle("Durum")
@@ -127,17 +141,17 @@ class HermesCarScreen(carContext: CarContext) : Screen(carContext) {
         if (loading) {
             return MessageTemplate.Builder("Hermes'e bağlanılıyor…")
                 .setTitle("Hermes")
-                .setHeaderAction(Action.APP_ICON)
+                .setHeaderAction(headerAction)
                 .setLoading(true)
-                .setActionStrip(molaActions())
+                .setActionStrip(molaActions(fullScreenDriving))
                 .build()
         }
 
         error?.let { message ->
             return MessageTemplate.Builder(message)
                 .setTitle("Hermes")
-                .setHeaderAction(Action.APP_ICON)
-                .setActionStrip(molaActions())
+                .setHeaderAction(headerAction)
+                .setActionStrip(molaActions(fullScreenDriving))
                 .addAction(Action.Builder().setTitle("Konuş").setOnClickListener { startCarVoice() }.build())
                 .addAction(
                     Action.Builder()
@@ -148,56 +162,86 @@ class HermesCarScreen(carContext: CarContext) : Screen(carContext) {
                 .build()
         }
 
+        val listLimit = runCatching {
+            carContext.getCarService(ConstraintManager::class.java)
+                .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+        }.getOrDefault(6).coerceIn(3, 12)
+
+        var added = 0
         val list = ItemList.Builder().apply {
-            addItem(Row.Builder().setTitle("Telefonu Kullan · Mola")
-                .addText("Ekran paylaşımı ve telefon kontrolü")
-                .setOnClickListener { screenManager.push(MirrorScreen(carContext)) }.build())
-            addItem(Row.Builder().setTitle("Hermes Asistan")
-                .addText("Araç mikrofonuyla Hermes’e sor")
-                .setOnClickListener { startCarVoice() }.build())
-            addItem(
-                Row.Builder()
-                    .setTitle("Durum")
-                    .addText(statusLine)
-                    .addText(systemLine)
-                    .setOnClickListener { loading = true; invalidate(); refresh() }
-                    .build()
-            )
-            addItem(
-                Row.Builder()
-                    .setTitle("Hermes sohbet paneli")
-                    .addText("Telefon yansıtması yok · panel doğrudan araç ekranında")
-                    .setOnClickListener { screenManager.push(HermesPanelScreen(carContext)) }
-                    .build()
-            )
-            if (sessionLines.isEmpty()) {
-                addItem(Row.Builder().setTitle("Etkin oturum yok").build())
-            } else {
-                sessionLines.forEach { session ->
-                    addItem(
-                        Row.Builder()
-                            .setTitle(CarChatLogic.title(session.serverTitle ?: session.title, session.id))
-                            .addText(
-                                listOfNotNull(
-                                    "${session.messageCount} mesaj",
-                                    session.preview?.takeIf { it.isNotBlank() }?.let { CarChatLogic.snippet(it) },
-                                ).joinToString(" · ")
-                            )
-                            .setOnClickListener {
-                                screenManager.push(
-                                    CarMessagesScreen(carContext, session.id, session.serverTitle ?: session.title, sessionProfileId)
-                                )
+            if (!fullScreenDriving && added < listLimit) {
+                addItem(Row.Builder().setTitle("Telefonu Kullan · Mola")
+                    .addText("Ekran paylaşımı ve telefon kontrolü")
+                    .setOnClickListener { screenManager.push(MirrorScreen(carContext)) }.build())
+                added++
+            }
+            if (added < listLimit) {
+                addItem(
+                    Row.Builder()
+                        .setTitle(if (fullScreenDriving) "Mola Tam Ekran · Sürüş Kipi" else "Hermes sohbet paneli")
+                        .addText(
+                            if (fullScreenDriving) "Tam ekran Mola paneli · YouTube ve telefon gizli · sürüşte kesintisiz"
+                            else "Telefon yansıtması yok · panel doğrudan araç ekranında"
+                        )
+                        .setOnClickListener {
+                            if (fullScreenDriving && runCatching { screenManager.screenStack.size }.getOrDefault(1) > 1) {
+                                screenManager.pop()
+                            } else {
+                                screenManager.push(HermesPanelScreen(carContext, fullScreenDriving = fullScreenDriving))
                             }
-                            .build()
-                    )
+                        }
+                        .build()
+                )
+                added++
+            }
+            if (added < listLimit) {
+                addItem(Row.Builder().setTitle("Hermes Asistan")
+                    .addText("Araç mikrofonuyla Hermes’e sor")
+                    .setOnClickListener { startCarVoice() }.build())
+                added++
+            }
+            if (added < listLimit) {
+                addItem(
+                    Row.Builder()
+                        .setTitle("Durum")
+                        .addText(statusLine)
+                        .addText(systemLine)
+                        .setOnClickListener { loading = true; invalidate(); refresh() }
+                        .build()
+                )
+                added++
+            }
+            val remaining = (listLimit - added).coerceAtLeast(0)
+            if (remaining > 0) {
+                if (sessionLines.isEmpty()) {
+                    addItem(Row.Builder().setTitle("Etkin oturum yok").build())
+                } else {
+                    sessionLines.take(remaining).forEach { session ->
+                        addItem(
+                            Row.Builder()
+                                .setTitle(CarChatLogic.title(session.serverTitle ?: session.title, session.id))
+                                .addText(
+                                    listOfNotNull(
+                                        "${session.messageCount} mesaj",
+                                        session.preview?.takeIf { it.isNotBlank() }?.let { CarChatLogic.snippet(it) },
+                                    ).joinToString(" · ")
+                                )
+                                .setOnClickListener {
+                                    screenManager.push(
+                                        CarMessagesScreen(carContext, session.id, session.serverTitle ?: session.title, sessionProfileId)
+                                    )
+                                }
+                                .build()
+                        )
+                    }
                 }
             }
         }.build()
 
         return ListTemplate.Builder()
-            .setTitle("Hermes")
+            .setTitle(if (fullScreenDriving) "Hermes · Mola Sürüş" else "Hermes")
             .setSingleList(list)
-            .setHeaderAction(Action.APP_ICON)
+            .setHeaderAction(headerAction)
             .setActionStrip(
                 androidx.car.app.model.ActionStrip.Builder()
                     .addAction(
@@ -213,10 +257,15 @@ class HermesCarScreen(carContext: CarContext) : Screen(carContext) {
 
     private fun startCarVoice() { voice.toggle() }
 
-    // The local panel must remain reachable when the server is offline or unconfigured.
-    private fun molaActions() = androidx.car.app.model.ActionStrip.Builder()
-        .addAction(Action.Builder().setTitle("Telefonu kullan").setOnClickListener {
-            screenManager.push(MirrorScreen(carContext))
-        }.build())
-        .build()
+    private fun molaActions(fullScreenDriving: Boolean) = androidx.car.app.model.ActionStrip.Builder().apply {
+        if (fullScreenDriving) {
+            addAction(Action.Builder().setTitle("Mola Tam Ekran").setOnClickListener {
+                screenManager.push(HermesPanelScreen(carContext, fullScreenDriving = true))
+            }.build())
+        } else {
+            addAction(Action.Builder().setTitle("Telefonu kullan").setOnClickListener {
+                screenManager.push(MirrorScreen(carContext))
+            }.build())
+        }
+    }.build()
 }

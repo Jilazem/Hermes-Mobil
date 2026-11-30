@@ -118,6 +118,69 @@ fun MolaGuideScreen(onBack: () -> Unit, onPreview: () -> Unit, onOpenSettings: (
             }
             Icon(Icons.Default.DirectionsCar, null, tint = MolaTeal, modifier = Modifier.size(32.dp))
         }
+        val settingsStore = remember(context) { com.hermes.mobile.data.SettingsStore(context) }
+        val appSettings by settingsStore.settings.collectAsState()
+        MolaGuideCard {
+            Text(
+                S.t2("Android Auto · Tam Ekran Sürüş Paneli", "Android Auto · Full-Screen Driving Panel"),
+                color = MolaText,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        S.t2("Sürüş sırasında tam ekran Mola paneli", "Full-screen Mola panel while driving"),
+                        color = MolaText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        S.t2(
+                            "Açıkken Hermes CarAppService (NavigationTemplate) araç ekranında sürüş sırasında tam ekran açılır; sesli asistan ve son yanıt görünür. Video, oyun ve telefon yansıtma yalnız park halinde kullanılır.",
+                            "When enabled, Hermes CarAppService (NavigationTemplate) runs full-screen on Android Auto while driving, showing voice assistant and latest reply. Video, games and phone mirroring stay parked-only.",
+                        ),
+                        color = MolaMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                Switch(
+                    checked = appSettings.molaFullScreenDriving,
+                    onCheckedChange = { enabled ->
+                        settingsStore.update { it.copy(molaFullScreenDriving = enabled) }
+                    },
+                )
+            }
+            if (!appSettings.molaFullScreenDriving) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            S.t2("Sürüş sırasında telefon yansıtmayı duraklat", "Pause phone mirroring while driving"),
+                            color = MolaText,
+                            fontSize = 14.sp,
+                        )
+                        Text(
+                            S.t2("Araç hareket edince ekran paylaşımı duraklar. Sesli kullanım devam edebilir.", "Screen sharing pauses when the car moves. Voice use remains available."),
+                            color = MolaMuted,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Switch(
+                        checked = true,
+                        enabled = false,
+                        onCheckedChange = null,
+                    )
+                }
+            }
+        }
         MolaGuideCard {
             Text("Android Auto’da Hermes görünmüyor mu?", color = MolaText, fontWeight = FontWeight.SemiBold)
             Text("Android Auto: ${prerequisites.autoVersion ?: "Bulunamadı"}\nHermes kurulum kaydı: ${prerequisites.installer ?: "Elle kurulum / kaynak bildirilmedi"}", color = MolaMuted, fontSize = 13.sp)
@@ -136,8 +199,12 @@ fun MolaGuideScreen(onBack: () -> Unit, onPreview: () -> Unit, onOpenSettings: (
                 if (shizukuState == com.hermes.mobile.data.ShizukuBridge.State.NeedsPermission) shizuku.requestPermission()
                 else context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let { context.startActivity(it) }
             }) { Text(if(shizukuState == com.hermes.mobile.data.ShizukuBridge.State.NeedsPermission) "Hermes’e Shizuku izni ver" else "Shizuku’yu aç", color = MolaTeal) }
-            TextButton(onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
-                android.net.Uri.parse("https://github.com/moris545454/araba-/blob/3f45ad3557a25822c2a3a9f152f32ef82f57e005/KURULUM_REHBERI_TR.md"))) }) {
+            TextButton(onClick = {
+                runCatching {
+                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://github.com/moris545454/araba-/blob/3f45ad3557a25822c2a3a9f152f32ef82f57e005/KURULUM_REHBERI_TR.md")))
+                }
+            }) {
                 Text("Mola kurulum yöntemini incele", color = MolaTeal)
             }
             TextButton(onClick = {
@@ -201,7 +268,14 @@ fun MolaGuideScreen(onBack: () -> Unit, onPreview: () -> Unit, onOpenSettings: (
                 "These checks report current connection state. Confirm the picture and sound in the actual car separately."), color = MolaMuted, fontSize = 12.sp)
             checkedAt?.let { Text(S.t2("Son sunucu kontrolü: ", "Last server check: ") + it, color = MolaMuted, fontSize = 11.sp) }
             OutlinedButton(onClick = {
-                clipboard.setText(AnnotatedString("Hermes Mola v7\nAndroid=${android.os.Build.VERSION.RELEASE}\nAndroidAuto=${prerequisites.autoVersion ?: "missing"}\nInstaller=${prerequisites.installer ?: "unknown"}\n$serverLine\n$carLine\n$hostLine\nMicrophone=$microphone\nProjection=$projection"))
+                clipboard.setText(AnnotatedString(
+                    "Hermes Mola v${com.hermes.mobile.BuildConfig.VERSION_NAME} (${com.hermes.mobile.BuildConfig.VERSION_CODE})\n" +
+                        "Android=${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})\n" +
+                        "AndroidAuto=${prerequisites.autoVersion ?: "missing"}\n" +
+                        "Installer=${prerequisites.installer ?: "unknown"}\n" +
+                        "FullScreenDriving=${appSettings.molaFullScreenDriving}\n" +
+                        "$serverLine\n$carLine\n$hostLine\nMicrophone=$microphone\nProjection=$projection"
+                ))
                 copied = true
             }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (copied) S.t2("Tanı özeti kopyalandı", "Diagnostic summary copied") else S.t2("Tanı özetini kopyala", "Copy diagnostic summary"), color = MolaTeal)

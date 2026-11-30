@@ -587,7 +587,7 @@ class PhoneTools(
     }
 
     private fun openSettings(section: String): String {
-        val action = when (section.lowercase()) {
+        val action = when (section.lowercase().trim()) {
             "wifi", "wi-fi", "kablosuz" -> Settings.ACTION_WIFI_SETTINGS
             "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
             "ses", "sound" -> Settings.ACTION_SOUND_SETTINGS
@@ -595,6 +595,10 @@ class PhoneTools(
             "pil", "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
             "konum", "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
             "uygulama", "apps" -> Settings.ACTION_APPLICATION_SETTINGS
+            "erişilebilirlik", "accessibility", "a11y" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "depolama", "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+            "tarih", "saat", "date" -> Settings.ACTION_DATE_SETTINGS
+            "güvenlik", "security" -> Settings.ACTION_SECURITY_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         launch(Intent(action))

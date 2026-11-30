@@ -53,7 +53,7 @@ class ArtemisClient(
         enforce(base, token, strictMode)
     }
 
-    private val http = OkHttpClient.Builder()
+    private val http = SharedHttp.client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(5, TimeUnit.SECONDS)

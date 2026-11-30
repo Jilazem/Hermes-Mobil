@@ -36,6 +36,7 @@ class AudioRouter(context: Context) {
     }
 
     private val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    @Volatile private var active = false
 
     private val _route = MutableStateFlow(Route.Speaker)
     val route: StateFlow<Route> = _route.asStateFlow()
@@ -45,6 +46,7 @@ class AudioRouter(context: Context) {
 
     /** Sesli oturum başlarken çağrılır: iletişim kipine geç, cihazları tara. */
     fun begin() {
+        active = true
         am.mode = AudioManager.MODE_IN_COMMUNICATION
         refreshAvailable()
         apply(_route.value)
@@ -52,6 +54,8 @@ class AudioRouter(context: Context) {
 
     /** Oturum biterken normal kipe dön; yoksa telefonun sesi kısık kalır. */
     fun end() {
+        if (!active) return
+        active = false
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 am.clearCommunicationDevice()
@@ -61,7 +65,9 @@ class AudioRouter(context: Context) {
                 @Suppress("DEPRECATION")
                 am.stopBluetoothSco()
             }
-            am.mode = AudioManager.MODE_NORMAL
+            if (am.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_NORMAL
+            }
         }
     }
 
@@ -79,6 +85,8 @@ class AudioRouter(context: Context) {
                     AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
                     AudioDeviceInfo.TYPE_USB_HEADSET,
                     -> if (Route.Wired !in routes) routes += Route.Wired
+
+                    else -> Unit
                 }
             }
         } else {

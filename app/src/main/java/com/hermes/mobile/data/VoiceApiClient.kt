@@ -73,7 +73,7 @@ class VoiceApiClient(
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private val readHttp = client(VoiceApiEndpoints.SYNTH_TIMEOUT_MS + 30_000L, synthTimeoutMs)
+    private val readHttp = client(synthTimeoutMs + 30_000L, synthTimeoutMs)
     private val writeHttp = client(60_000L, 90_000L)
 
     /** Bu istemcide çalıştığı DOĞRULANMIŞ taban adres. */
@@ -82,7 +82,7 @@ class VoiceApiClient(
         private set
 
     private fun client(callTimeoutMs: Long, readTimeoutMs: Long): OkHttpClient =
-        OkHttpClient.Builder()
+        SharedHttp.client.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)

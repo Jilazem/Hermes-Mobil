@@ -52,7 +52,7 @@ object ServerFileDownload {
 
     /** Açılış niyeti için MIME türü — bilinmeyenler ikili akış. */
     fun mimeFor(name: String): String {
-        val ext = name.substringAfterLast('.', "").lowercase()
+        val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
         return when (ext) {
             "pdf" -> "application/pdf"
             "txt", "md" -> "text/plain"
@@ -62,6 +62,17 @@ object ServerFileDownload {
             "yaml", "yml" -> "application/yaml"
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp4", "m4v" -> "video/mp4"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "m4a" -> "audio/mp4"
+            "ogg", "opus" -> "audio/ogg"
+            "odt" -> "application/vnd.oasis.opendocument.text"
+            "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
             "zip" -> "application/zip"
             "doc" -> "application/msword"
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

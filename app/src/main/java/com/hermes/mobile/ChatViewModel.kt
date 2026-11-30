@@ -1,6 +1,7 @@
 package com.hermes.mobile
 
 import com.hermes.mobile.data.emaEnabled
+import kotlinx.coroutines.flow.collectLatest
 import com.hermes.mobile.data.modelSwitchAccepted
 import com.hermes.mobile.data.modelSwitchReply
 import com.hermes.mobile.data.modelSwitchSavedGlobally
@@ -512,6 +513,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _shareWarning.value = tr("Dosya kopyası okunamadı: ", "File copy unreadable: ") + plan.name
             return
         }
+        val maxInlineBytes = 12L * 1024L * 1024L
+        if (file.length() > maxInlineBytes) {
+            DiagLog.w("ShareUpload", "paylaşım dosyası bellek sınırını aşıyor (${file.length()} B): ${plan.name}")
+            _shareWarning.value = tr(
+                "Dosya çok büyük (en fazla 12 MB eklenebilir): ",
+                "File too large (max 12 MB inline attachment): ",
+            ) + plan.name
+            runCatching { file.delete() }
+            return
+        }
         viewModelScope.launch {
             runCatching {
                 val bytes = withContext(Dispatchers.IO) { file.readBytes() }
@@ -529,7 +540,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Dosya adından kaba MIME; sunucu içeriğe göre yine doğrular. */
-    private fun guessMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+    private fun guessMime(name: String): String = when (name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)) {
         "pdf" -> "application/pdf"
         "png" -> "image/png"
         "jpg", "jpeg" -> "image/jpeg"
@@ -767,6 +778,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        viewModelScope.launch {
+            gateway.collectLatest { gw ->
+                if (gw != null) {
+                    gw.events.collect { event ->
+                        com.hermes.mobile.data.LiveBotEventStore.processGatewayEvent(event)
+                    }
+                }
+            }
+        }
         voiceMsg.onTranscript = { text ->
             // Tur-13: asistan akışında metin doğrudan gönderilir (bas-konuş'un
             // amacı soruyu sormak). Normal sohbette karar kullanıcı ayarında.
@@ -2588,14 +2608,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val gw = client ?: return
         val queued = outbox.toList()
         outbox.clear()
-        for (body in queued) {
+        for (i in queued.indices) {
+            val body = queued[i]
             runCatching {
                 val sid = ensureConversation(gw)
                 submitConversationPrompt(gw, sid, body)
             }.onFailure { e ->
-                // Gönderemediysek geri koy; bir dahaki bağlanmada denenir.
-                DiagLog.w("chat", "queued message failed to send, re-queued: ${e.message}")
-                outbox.add(0, body)
+                // Gönderemediysek kalan TÜM mesajları sırasıyla geri koy; veri kaybı yok.
+                DiagLog.w("chat", "queued message failed to send, re-queued ${queued.size - i} item(s): ${e.message}")
+                outbox.addAll(0, queued.subList(i, queued.size))
                 return
             }
         }
@@ -2817,6 +2838,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * kullanıcıya sessiz kalmak yasak: hata notice olarak yazılır.
      */
     fun newSession() {
+        val wasBusy = _state.value.agentBusy
         modelSelectionJob?.cancel()
         reasoningChoiceJob?.cancel()
         reasoningGeneration++
@@ -2837,7 +2859,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (profile == null) return
         // Üretim sürerken soketi yeniden açmak yanıtı koparır: yeni sohbet
         // ekranı temiz kalır, gerçek oturum ilk gönderimde kurulur.
-        if (_state.value.agentBusy) return
+        if (wasBusy) return
         newSessionJob = viewModelScope.launch {
             val started = System.currentTimeMillis()
             try {
@@ -2962,13 +2984,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
             // Canlı oturumun geçmişi gateway belleğinde; REST'te görünmüyor.
             // Oturum düştüyse veritabanına düşüyoruz.
-            val fromLive =
-                if (runtimeId != null) runCatching { gw.sessionHistory(runtimeId) }.getOrDefault(emptyList())
-                else emptyList()
-            val all = fromLive.ifEmpty {
-                runCatching { HermesClient(p).sessionMessages(dbId, agentProfile ?: sessionAgent(p.id, dbId)) }
-                    .getOrDefault(emptyList())
-            }
+            val fromLive = if (runtimeId != null) runCatching { gw.sessionHistory(runtimeId) } else null
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val durableId=dbId.ifBlank { gw.storedSessionId(runtimeId ?: liveId) }
+            val fromStored=if(fromLive?.getOrNull().isNullOrEmpty())
+                runCatching { HermesClient(p).sessionMessages(durableId,agentProfile ?: sessionAgent(p.id,durableId)) } else null
+            val history=com.hermes.mobile.data.conversationHistoryLoad(fromLive,fromStored)
+            val all=history.messages
 
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             if (all.isEmpty()) {
@@ -2976,7 +2998,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // yerine temiz bir sohbetle başlat.
                 _state.update { st ->
                     st.copy(
-                        items = st.items + if (!alive) listOf(ChatItem.Notice(nextKey("n"),
+                        items = st.items + if(history.failure!=null) listOf(ChatItem.Notice(nextKey("n"),
+                            tr("Sohbet geçmişi yüklenemedi. Mesajların silindiği anlamına gelmez. Yeniden açmayı deneyin: ","Could not load this conversation. This does not mean its messages were deleted. Try opening it again: ")+
+                                (history.failure.message ?: tr("Bağlantı hatası","Connection error")),isError=true))
+                        else if (!alive) listOf(ChatItem.Notice(nextKey("n"),
                             tr("Bu oturum geri yüklenemedi: ", "Could not restore this session: ") +
                                 (attached.exceptionOrNull()?.message ?: ""), isError = true)) else emptyList(),
                         historyLoading = false,
@@ -3091,7 +3116,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // olayını `session_id` etiketiyle basar (activate aboneleri yerinden
         // etmez). Etiketi yok saymak bir sohbetin yanıtını DİĞER sohbete
         // döküyordu; etiketli olay yalnız aktif sohbetin oturumundan geçer.
-        if (ChatIsolation.foreignEvent(sessionId, _state.value.sessionId)) return
+        if (isForeignSession(sessionId, _state.value.sessionId, _state.value.storedSessionId)) return
         if (type.startsWith("subagent.")) {
             subagentRevision++
             _state.update { it.copy(subagents = com.hermes.mobile.data.mergeSubagentActivity(it.subagents, type, payload)) }
@@ -3128,33 +3153,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 thinkingKey = null
                 var spoken = ""
                 _state.update { st ->
-                    st.copy(
-                        items = st.items.map { item ->
-                            if (item is ChatItem.Assistant && item.key == key) {
-                                val finalText =
-                                    if (item.text.isBlank()) text.orEmpty() else item.text
-                                spoken = finalText
-                                item.copy(text = finalText, streaming = false)
-                            } else if (item is ChatItem.Thinking && item.live) {
-                                // Akış bitti: kalan canlı düşünce bloğu katlanır.
-                                item.copy(live = false)
-                            } else item
-                        },
-                        agentBusy = false,
-                        statusLine = null,
-                        steerQueued = false,
-                    )
+                    val settled=settleAssistantText(st.items,key,text,nextKey("a"))
+                    spoken=settled.second
+                    st.copy(items=settled.first,agentBusy=false,statusLine=null,steerQueued=false)
                 }
-                // Sesli kip açıkken yanıtı oku; TTS bitince eller-serbest döngü
-                // kendiliğinden yeniden dinlemeye geçer.
-                if (_state.value.handsFree && spoken.isNotBlank()) voice.speak(spoken)
                 // JARVIS-2 (tur24): döngü WaitReply'de ise yanıt ONA gider —
                 // okuma + altyazı + (okuma bitince) otomatik dinleme döngü
-                // içinde çözülür. Asistan şeridi otomatik-okuması bu turda
-                // ATLANIR (çift okuma yok); normal sohbet okuma kararı aşağıda.
+                // içinde çözülür. Tek ses yolu: çift eşzamanlı TTS engellenir.
                 if (jarvisLoop.state.value.phase == JarvisLoopLogic.Phase.WaitReply) {
                     addCaption(JarvisLoopLogic.Caption("agent", spoken))
                     jarvisLoop.onAgentReply(spoken)
+                } else if (_state.value.handsFree && spoken.isNotBlank()) {
+                    voice.speak(spoken)
                 } else if (
                     AssistantModeLogic.shouldAutoRead(
                         assistantMode = _state.value.assistantMode,
@@ -3185,18 +3195,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     else st.items + ChatItem.Notice(nextKey("status"), message))
             }
 
-            "tool.start" -> _state.update {
-                // Araç çalışmaya başladı: canlı düşünce bloğu kapanır.
+            "tool.start" -> {
+                // Araç çalışmaya başladı: canlı düşünce bloğu dışarıda kapatılır (iç içe _state.update CAS mutasyonu yok).
                 sealLiveThinking()
-                it.copy(
-                    items = it.items + ChatItem.Tool(
-                        nextKey("t"),
-                        toolName ?: "araç",
-                        ToolState.Running,
-                        detail = text,
-                    ),
-                    agentBusy = true,
-                )
+                _state.update {
+                    it.copy(
+                        items = it.items + ChatItem.Tool(
+                            nextKey("t"),
+                            toolName ?: "araç",
+                            ToolState.Running,
+                            detail = text,
+                        ),
+                        agentBusy = true,
+                    )
+                }
             }
 
             "tool.complete" -> updateLastTool(toolName, ToolState.Done, text)
@@ -3208,15 +3220,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 streamMeter.reset()
                 _speed.value = null
                 sealLiveThinking()
+                val errText = text ?: "Ajan hatası"
                 _state.update {
                     it.copy(
                         items = it.items + ChatItem.Notice(
                             nextKey("n"),
-                            text ?: "Ajan hatası",
+                            errText,
                             isError = true,
                         ),
                         agentBusy = false,
                     )
+                }
+                if (jarvisLoop.state.value.phase == JarvisLoopLogic.Phase.WaitReply) {
+                    jarvisLoop.onAgentReply(errText)
                 }
             }
 
@@ -3366,6 +3382,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { jarvisLoop.stop("cleared") }
+        runCatching { Notifier.jarvisListening(getApplication(), false) }
+        runCatching { voiceMsg.stopSpeaking() }
+        runCatching { voiceRecorder.cancel() }
+        runCatching { voicePlayer.stop() }
+        runCatching { localTtsEngine.release() }
+        runCatching { AwaitReplyService.stop(getApplication()) }
         voice.release()
         teardown()
         super.onCleared()

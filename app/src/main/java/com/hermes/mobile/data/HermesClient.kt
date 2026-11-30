@@ -26,7 +26,7 @@ class HermesClient(private val profile: ServerProfile) {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private val http = OkHttpClient.Builder()
+    private val http = SharedHttp.client.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
@@ -467,7 +467,7 @@ class HermesClient(private val profile: ServerProfile) {
         json.decodeFromString(getRaw("/api/maintenance/log?lines=$lines"))
 
     /** Panel'in tam cron listesi (prompt, durum, zamanlama alanlarıyla). */
-    suspend fun cronJobsFull(): List<CronJob> = json.decodeFromString(getRaw("/api/cron/jobs"))
+    suspend fun cronJobsFull(): List<CronJob> = decodeCronJobs(getRaw("/api/cron/jobs"))
 
     /**
      * Cron işlerinin kimlik+isim özü — oturum isimlendirmesi için. Sunucu

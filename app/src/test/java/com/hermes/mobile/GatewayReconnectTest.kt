@@ -238,4 +238,32 @@ class GatewayReconnectTest {
             scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }
     }
+
+    @Test
+    fun `gecici 403 yeniden baglanmayi kalici olarak oldurmez`() {
+        val fab = FakeFactory()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val client = GatewayWsClient(
+            profile().copy(remoteUrl = "https://remote.example.com"),
+            readyTimeoutMs = 300,
+            scopeOverride = scope,
+            webSocketFactory = { req, l -> fab.create(req, l) },
+        )
+        try {
+            client.connect(fresh = true)
+            val req = fab.sockets[0].request()
+            val forbidden = Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(403)
+                .message("Forbidden")
+                .build()
+            fab.listeners[0].onFailure(fab.sockets[0], java.net.ProtocolException("Expected HTTP 101 response but was '403 Forbidden'"), forbidden)
+            assertEquals("gecici 403 reconnect planlamali", 1, client.reconnectScheduleCount)
+            assertTrue(client.connection.value is ConnectionState.Reconnecting)
+        } finally {
+            client.close()
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
 }

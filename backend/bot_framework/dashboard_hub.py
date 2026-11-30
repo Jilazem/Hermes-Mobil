@@ -16,7 +16,6 @@ import urllib.parse
 from .mobile_assets import read_configured_models, serve_ema
 import urllib.request
 import urllib.error
-import urllib.parse
 import uuid
 from http.server import ThreadingHTTPServer
 from .api import Api, Handler
@@ -39,35 +38,58 @@ class DashboardRPC:
         # This connection stays on loopback; this adapter never logs the URL or headers.
         url = url + ('&' if '?' in url else '?') + urllib.parse.urlencode({'token':token})
         self.socket = websocket.create_connection(url, timeout=12, suppress_origin=True,
-            header=['X-Hermes-Session-Token: ' + token], enable_multithread=True)
+            header=['X-Hermes-Session-Token: ' + token], enable_multithread=True,
+            http_no_proxy=['127.0.0.1','localhost','::1'])
         self.events = []
+        self.stored_id: str | None = None
 
     def call(self, method, params):
         request_id = uuid.uuid4().hex
         self.socket.send(json.dumps(dict(jsonrpc='2.0', id=request_id, method=method, params=params)))
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            frame = json.loads(self.socket.recv())
+            remaining = max(1.0, deadline - time.monotonic())
+            if hasattr(self.socket, 'settimeout'):
+                self.socket.settimeout(remaining)
+            raw = self.socket.recv()
+            if not raw:
+                raise RuntimeError('Dashboard connection closed during ' + method)
+            frame = json.loads(raw)
             if frame.get('id') == request_id:
                 if frame.get('error'):
                     raise RuntimeError('Dashboard rejected ' + method)
                 return frame.get('result') or {}
-            if frame.get('method') == 'event': self.events.append(frame.get('params', {}))
+            if frame.get('method') == 'event':
+                self.events.append(frame.get('params') or {})
         raise TimeoutError('Dashboard request timeout')
 
     def answer(self, runtime):
         deadline = time.monotonic() + 120
         text = []
+        accepted_ids = {x for x in (runtime, self.stored_id) if x}
         while time.monotonic() < deadline:
-            event = self.events.pop(0) if self.events else json.loads(self.socket.recv()).get('params', {})
-            if event.get('session_id') != runtime: continue
+            if self.events:
+                event = self.events.pop(0) or {}
+            else:
+                remaining = max(1.0, deadline - time.monotonic())
+                if hasattr(self.socket, 'settimeout'):
+                    self.socket.settimeout(remaining)
+                raw = self.socket.recv()
+                if not raw:
+                    raise RuntimeError('Dashboard connection closed while waiting for answer')
+                event = (json.loads(raw).get('params') or {})
+            if event.get('session_id') not in accepted_ids:
+                continue
             payload = event.get('payload') or {}
-            if event.get('type') == 'message.delta': text.append(payload.get('text') or payload.get('delta') or '')
+            if event.get('type') == 'message.delta':
+                text.append(payload.get('text') or payload.get('delta') or '')
             if event.get('type') == 'message.complete':
                 result = payload.get('text') or payload.get('content') or ''.join(text)
-                if not isinstance(result, str) or not result.strip(): raise RuntimeError('Empty Dashboard answer')
+                if not isinstance(result, str) or not result.strip():
+                    raise RuntimeError('Empty Dashboard answer')
                 return result
-            if event.get('type') in ('error', 'turn.error'): raise RuntimeError('Dashboard generation failed')
+            if event.get('type') in ('error', 'turn.error'):
+                raise RuntimeError('Dashboard generation failed')
         raise TimeoutError('Dashboard answer timeout; the original task may still run')
 
     def close(self): self.socket.close()
@@ -75,10 +97,11 @@ class DashboardRPC:
 
 class DashboardEngine(ChatEngine):
     """Keeps the canonical gateway conversation and never replays an uncertain turn."""
-    def __init__(self, store, token_file, ws_url, rpc_factory=DashboardRPC):
+    def __init__(self, store, token_file, ws_url, rpc_factory=DashboardRPC, resolver=None):
         super().__init__(store, responder=self)
         self.token_file, self.ws_url, self.rpc_factory = token_file, ws_url, rpc_factory
         self.local = threading.local()
+        self.resolver = resolver
         self.locks = {}
         self.lock = threading.Lock()
         with store._lock:
@@ -89,7 +112,10 @@ class DashboardEngine(ChatEngine):
         with self.lock: lock = self.locks.setdefault(session_id, threading.Lock())
         with lock:
             self.local.session_id = session_id
-            return super().send(session_id, text, now)
+            self.local.effective_model = None
+            result=super().send(session_id, text, now)
+            if getattr(self.local,'effective_model',None):result['effective_model']=self.local.effective_model
+            return result
 
     def binding(self, session_id):
         with self.store._lock:
@@ -100,7 +126,22 @@ class DashboardEngine(ChatEngine):
             self.store._db.execute('INSERT OR REPLACE INTO mobile_gateway_sessions VALUES (?,?,?)', (session_id,stored,state))
             self.store._db.commit()
 
+    def acknowledge_session(self, session_id):
+        with self.lock: lock = self.locks.setdefault(session_id, threading.Lock())
+        with lock:
+            row = self.binding(session_id)
+            if row and row['state'] != 'ready':
+                self.save_binding(session_id, row['stored'], 'ready')
+            return {'session_id': session_id, 'state': 'ready', 'acknowledged': True}
+
+    def _inspect_session(self, rpc, runtime, stored):
+        try:
+            return rpc.call('session.activate', {'session_id': runtime, 'omit_messages': True})
+        except RuntimeError:
+            return rpc.call('session.resume', {'session_id': stored, 'omit_messages': True})
+
     def reply(self, bot, messages):
+        effective = self.resolver.resolve(bot) if self.resolver else None
         session_id = self.local.session_id
         binding = self.binding(session_id)
         if binding and binding['state'] != 'ready':
@@ -109,18 +150,42 @@ class DashboardEngine(ChatEngine):
         try:
             params = {'session_id': binding['stored'], 'omit_messages': True} if binding else {'title': 'Mobil · ' + bot.name}
             if bot.profile: params['profile'] = bot.profile
+            if not binding and effective:
+                params.update(model=effective.model,provider=effective.provider,follow_profile_config=bot.model_binding=='inherit')
+                if effective.reasoning:params['reasoning_effort']=effective.reasoning
             result = rpc.call('session.resume' if binding else 'session.create', params)
             runtime = result.get('session_id') or result.get('id')
             stored = result.get('session_key') or result.get('stored_session_id') or result.get('resumed') or (binding['stored'] if binding else runtime)
             if not isinstance(runtime, str) or not runtime or not isinstance(stored, str) or not stored:
                 raise RuntimeError('Dashboard session binding not confirmed')
+            if isinstance(rpc, DashboardRPC):
+                rpc.stored_id = stored
+            if binding and effective:
+                import shlex
+                # Per-session switch only. Never use /api/model/set (global).
+                rpc.call('command.dispatch',{'session_id':runtime,'name':'model',
+                    'arg':shlex.join([effective.model,'--provider',effective.provider])})
+                snapshot=self._inspect_session(rpc, runtime, stored)
+                info=snapshot.get('info') or {}
+                if info.get('model')!=effective.model or info.get('provider')!=effective.provider:
+                    raise ChatError('model_not_confirmed','Oturumun sağlayıcı/model seçimi doğrulanamadı; mesaj gönderilmedi.')
+            from .execution_policy import enforce_gateway_policy
+            enforce_gateway_policy(rpc,runtime,bot)
+            if effective:
+                snapshot=self._inspect_session(rpc, runtime, stored)
+                info=snapshot.get('info') or {}
+                if info.get('model')!=effective.model or info.get('provider')!=effective.provider:
+                    raise ChatError('model_not_confirmed','Hermes çalışma zamanının model/sağlayıcı bilgisi doğrulanamadı; görev gönderilmedi.')
+                self.local.effective_model=dict(provider=info['provider'],model=info['model'],binding=bot.model_binding)
             prompt = messages[-1]['content']
             if not binding:
                 prompt = ('Bu görüşmedeki rol ve üslup talimatları:\n' + messages[0]['content'] +
                           '\nTelefon işlemlerinde mevcut cihaz izinlerine uy. Yapmadığın eylemi yapılmış gösterme.\n\nKullanıcının isteği:\n' + prompt)
             self.save_binding(session_id, stored, 'inflight')
+            if hasattr(rpc, 'events') and isinstance(rpc.events, list):
+                rpc.events.clear()
             rpc.socket.settimeout(130)
-            rpc.call('prompt.submit', {'session_id': runtime, 'text': prompt})
+            rpc.call('prompt.submit', {'session_id': runtime, 'text': prompt, 'submission_id': uuid.uuid4().hex})
             answer = rpc.answer(runtime)
             self.save_binding(session_id, stored, 'ready')
             return answer
@@ -131,7 +196,7 @@ def verify_with_dashboard(base, supplied):
     if not supplied or any(ord(c)<32 for c in supplied): return False
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs): return None
-    opener=urllib.request.build_opener(NoRedirect)
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect)
     url=base.rstrip('/')+'/api/sessions'
     # HEAD crosses the same authentication gate without running the expensive
     # conversation-list handler. A 405 is expected after successful auth.
@@ -144,8 +209,22 @@ def verify_with_dashboard(base, supplied):
     return head({'X-Hermes-Session-Token':supplied}) in (200,204,405)
 
 
-def make_hub(store, token_file, ws_url, port=19760, rpc_factory=DashboardRPC, auth_check=None, model_dir=None, models_loader=None):
-    engine = DashboardEngine(store, token_file, ws_url, rpc_factory)
+def read_phone_status(token, base='http://127.0.0.1:9181'):
+    """Only the trusted loopback bridge receives the already verified account token."""
+    origin=urllib.parse.urlsplit(base)
+    if origin.hostname not in ('127.0.0.1','localhost','::1') or origin.username or origin.password:
+        raise ValueError('Loopback phone bridge required')
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):return None
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect)
+    request=urllib.request.Request(base.rstrip('/')+'/status',headers={'Authorization':'Bearer '+token})
+    with opener.open(request,timeout=3) as response:state=json.load(response)
+    if not isinstance(state,dict):raise ValueError('Invalid bridge status')
+    return dict(state,connected=bool(state.get('online',False)))
+
+
+def make_hub(store, token_file, ws_url, port=19760, rpc_factory=DashboardRPC, auth_check=None, model_dir=None, models_loader=None, resolver=None):
+    engine = DashboardEngine(store, token_file, ws_url, rpc_factory, resolver)
     class HubHandler(Handler):
         def _authorized(self):
             supplied = self.headers.get('X-Hermes-Session-Token', '')
@@ -161,7 +240,8 @@ def make_hub(store, token_file, ws_url, port=19760, rpc_factory=DashboardRPC, au
             if not authorized:
                 self._error(401, 'unauthorized', 'Dashboard tokenı gerekli.'); return
             self.api.engine.local.auth_token = self.headers.get('X-Hermes-Session-Token', '')
-            if method == 'GET' and self.path == '/mobile-api/models':
+            req_path = urllib.parse.urlsplit(self.path).path
+            if method == 'GET' and req_path == '/mobile-api/models':
                 try:
                     origin=urllib.parse.urlsplit(ws_url)
                     if models_loader is not None: result=models_loader()
@@ -173,24 +253,25 @@ def make_hub(store, token_file, ws_url, port=19760, rpc_factory=DashboardRPC, au
                 except Exception:self._error(503,'inventory_unavailable','Kayıtlı model listesi okunamadı.')
                 return
             prefix_ema='/mobile-api/ema/model/'
-            if method == 'GET' and self.path.startswith(prefix_ema):
-                serve_ema(self,model_dir,self.path[len(prefix_ema):]); return
-            if method == 'GET' and self.path == '/mobile-api/capabilities':
+            if method == 'GET' and req_path.startswith(prefix_ema):
+                serve_ema(self,model_dir,req_path[len(prefix_ema):]); return
+            if method == 'GET' and req_path == '/mobile-api/capabilities':
                 self._send(200, dict(api_version=1, bots=True, devices=True, phone='native', mola='local')); return
-            if method == 'GET' and self.path in ('/mobile-api/devices', '/mobile-api/phone/status'):
+            if method == 'GET' and req_path in ('/mobile-api/devices', '/mobile-api/phone/status'):
                 try:
-                    with urllib.request.urlopen('http://127.0.0.1:9181/status', timeout=3) as response:
-                        state = json.load(response)
+                    state=read_phone_status(self.api.engine.local.auth_token)
                     self._send(200, dict(devices=[], phone=state)); return
                 except Exception:
                     self._send(200, dict(devices=[], phone=dict(connected=False))); return
             prefix = '/mobile-api/bot'
-            if self.path.startswith(prefix + '/api/'):
+            if req_path.startswith(prefix + '/api/'):
                 self.path = self.path[len(prefix):]
                 return super()._route(method)
             self._error(404, 'not_found', 'Mobil çalışma alanı yolu bulunamadı.')
     HubHandler.api = Api(store, engine)
-    return ThreadingHTTPServer(('127.0.0.1', port), HubHandler)
+    server = ThreadingHTTPServer(('127.0.0.1', port), HubHandler)
+    server.daemon_threads = True
+    return server
 
 
 def main():
@@ -206,8 +287,30 @@ def main():
     if not args.dashboard_http: dashboard_token(args.token_file)
     store = BotStore(args.db)
     checker=(lambda supplied: verify_with_dashboard(args.dashboard_http,supplied)) if args.dashboard_http else None
-    try: make_hub(store, args.token_file, args.dashboard_ws, args.port, auth_check=checker, model_dir=args.ema_model_dir).serve_forever()
-    finally: store.close()
+    from .model_policy import DashboardModelPolicy
+    engine_ref = [None]
+    def resolve_token():
+        eng = engine_ref[0]
+        tok = getattr(getattr(eng, 'local', None), 'auth_token', None) if eng is not None else None
+        return tok or dashboard_token(args.token_file)
+    resolver=DashboardModelPolicy(args.dashboard_ws, resolve_token)
+    server=make_hub(store, args.token_file, args.dashboard_ws, args.port, auth_check=checker, model_dir=args.ema_model_dir,resolver=resolver)
+    engine_ref[0] = server.RequestHandlerClass.api.engine
+    server.RequestHandlerClass.api.jobs.recover()
+    stop=threading.Event()
+    def worker():
+        api=server.RequestHandlerClass.api
+        while not stop.wait(5):
+            try:
+                execute=lambda job:api.chat(job['bot_id'],job['instruction'],publish_event=False)
+                api.jobs.run_due(execute)
+                api.jobs.drain_events(execute)
+            except Exception:
+                # Never allow a transient DB/JSON/RPC error to kill the scheduler thread permanently.
+                pass
+    thread=threading.Thread(target=worker,daemon=True);thread.start()
+    try: server.serve_forever()
+    finally: stop.set();server.server_close();thread.join(timeout=155);store.close()
 
 
 if __name__ == '__main__': main()

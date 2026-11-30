@@ -53,7 +53,7 @@ fun FormsHubScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember { FormStore(context) }
     var templates by remember { mutableStateOf(store.templates()) }
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var route by remember { mutableStateOf<FormsRoute>(FormsRoute.Hub) }
     var error by remember { mutableStateOf<String?>(null) }
 

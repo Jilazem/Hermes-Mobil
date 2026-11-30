@@ -70,12 +70,15 @@ class PhoneBridgeService : Service() {
     /** Devralma sinyali görüldü: kullanıcı istemeden yeniden bağlanılmaz. */
     private var takenOver = false
     private var foregroundReady = false
+    private var candidateIndex = 0
+    private var currentUrl: String? = null
+    private val rejectedUrls = mutableSetOf<String>()
     private val handler = Handler(Looper.getMainLooper())
     private var pending: Runnable? = null
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private val http = OkHttpClient.Builder()
+    private val http = SharedHttp.client.newBuilder()
         .connectTimeout(SocketTuning.BRIDGE_CONNECT_SECONDS, TimeUnit.SECONDS)
         // Sunucu 30 sn'de bir ping atıyor; istemci de atarak ölü bağlantıyı
         // erken yakalıyor. Uzun boşluklar bu bağlantının normal hali —
@@ -111,7 +114,12 @@ class PhoneBridgeService : Service() {
         fullTools = FullControlTools(this)
         state = BridgeState.OFF
         try {
-            startForeground(NOTIF_ID, buildNotification())
+            val notif = buildNotification()
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIF_ID, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
             foregroundReady = true
         } catch (error: RuntimeException) {
             // Android can reject a background restart after the dataSync budget is exhausted.
@@ -147,11 +155,13 @@ class PhoneBridgeService : Service() {
         // Devralındı hâlinde bildirime dokunmak TEK SEFERLİK bağlanma başlatır:
         // kullanıcı "geri al" demek için Ayarlar'ı aramak zorunda kalmamalı.
         val tap = if (state == BridgeState.TAKEN_OVER) {
-            android.app.PendingIntent.getService(
-                this, 1,
-                Intent(this, PhoneBridgeService::class.java).setAction(ACTION_RECONNECT),
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
-            )
+            val reconnectIntent = Intent(this, PhoneBridgeService::class.java).setAction(ACTION_RECONNECT)
+            val piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            if (Build.VERSION.SDK_INT >= 26) {
+                android.app.PendingIntent.getForegroundService(this, 1, reconnectIntent, piFlags)
+            } else {
+                android.app.PendingIntent.getService(this, 1, reconnectIntent, piFlags)
+            }
         } else {
             open
         }
@@ -229,6 +239,8 @@ class PhoneBridgeService : Service() {
             DiagLog.i("bridge", "kullanici yeniden baglan istedi")
             takenOver = false
             attempt = 0
+            candidateIndex = 0
+            rejectedUrls.clear()
             cancelPending()
             socket?.cancel()
             socket = null
@@ -251,6 +263,8 @@ class PhoneBridgeService : Service() {
             live = false
             takenOver = false
             attempt = 0
+            candidateIndex = 0
+            rejectedUrls.clear()
             connectedProfile = null
             previous?.cancel()
             connect()
@@ -273,12 +287,17 @@ class PhoneBridgeService : Service() {
             stopSelf()
             return
         }
-        val url = bridgeUrl(p) ?: run {
-            DiagLog.e("bridge", "could not derive bridge url")
+        val candidates = bridgeCandidates(p).filterNot { it in rejectedUrls }
+        if (candidates.isEmpty()) {
+            DiagLog.w("bridge", "all bridge endpoints rejected; stopping foreground service to preserve dataSync budget")
+            closedByUser = true
             setState(BridgeState.OFF)
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
             return
         }
+        val url = candidates[candidateIndex % candidates.size]
+        currentUrl = url
         DiagLog.i("bridge", "connecting to ${DiagLog.redact(url)}")
         setState(BridgeState.CONNECTING)
         live = false
@@ -430,14 +449,35 @@ class PhoneBridgeService : Service() {
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            DiagLog.e("bridge", "failed http=${response?.code ?: "-"}", t)
-            journal(t.message ?: "bağlantı hatası", response?.code)
+            val code = response?.code
+            DiagLog.e("bridge", "failed http=${code ?: "-"}", t)
+            journal(t.message ?: "bağlantı hatası", code)
             if (webSocket !== socket) return
             live = false
             socket = null
             // Devralma sonrası ortaya çıkan ağ hatası yeniden bağlanma sebebi
             // değildir: sunucu bizi bilerek düşürdü.
             if (takenOver || closedByUser) return
+            val failedUrl = currentUrl
+            if (isTerminalBridgeHttpCode(code) && failedUrl != null) {
+                rejectedUrls.add(failedUrl)
+                val p = connectedProfile ?: profiles.active()
+                val remaining = p?.let { bridgeCandidates(it).filterNot { u -> u in rejectedUrls } }.orEmpty()
+                if (remaining.isEmpty()) {
+                    DiagLog.w("bridge", "bridge endpoint rejected (HTTP $code) and no fallback left; stopping FGS")
+                    closedByUser = true
+                    setState(BridgeState.OFF)
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    stopSelf()
+                    return
+                }
+                candidateIndex = 0
+                DiagLog.i("bridge", "HTTP $code on ${DiagLog.redact(failedUrl)}; trying fallback candidate")
+                setState(BridgeState.RETRYING)
+                handler.post { if (!closedByUser && !takenOver) connect() }
+                return
+            }
+            candidateIndex++
             setState(BridgeState.RETRYING)
             scheduleReconnect()
         }
@@ -731,6 +771,39 @@ class PhoneBridgeService : Service() {
                 .header("Authorization", "Bearer $token")
                 .build()
 
+        internal fun isTerminalBridgeHttpCode(code: Int?): Boolean =
+            code == 401 || code == 403 || code == 404 || code == 405 || code == 426
+
+        /**
+         * Ordered bridge WS candidates for a profile.
+         * Starts with [ServerProfile.effectiveBridgeUrl]; when no explicit bridgeUrl is set,
+         * adds LAN proxy (:9120/phone-bridge/phone), direct LAN phone_bridge.py (:9180/phone),
+         * and any remaining profile candidates so a 403 on a non-proxy gateway port fails over cleanly.
+         */
+        internal fun bridgeCandidates(p: ServerProfile): List<String> {
+            val out = LinkedHashSet<String>()
+            val primary = p.effectiveBridgeUrl.trim().trimEnd('/')
+            if (primary.isNotBlank()) out += primary
+            if (p.bridgeUrl.isBlank()) {
+                for (raw in p.candidates) {
+                    val base = raw.trim().trimEnd('/')
+                    if (base.isBlank()) continue
+                    val uri = runCatching { java.net.URI(base) }.getOrNull()
+                    val host = uri?.host.orEmpty()
+                    val wsBase = base
+                        .replaceFirst("https://", "wss://", ignoreCase = true)
+                        .replaceFirst("http://", "ws://", ignoreCase = true)
+                    if (host.isNotBlank() && isPrivateHost(host)) {
+                        val safeHost = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+                        out += "ws://$safeHost:9120/phone-bridge/phone"
+                        out += "ws://$safeHost:9180/phone"
+                    }
+                    out += "$wsBase/phone-bridge/phone"
+                }
+            }
+            return out.toList()
+        }
+
         fun start(context: Context) {
             val s = SettingsStore(context).current()
             if (!s.agentMayUsePhone) return
@@ -743,9 +816,7 @@ class PhoneBridgeService : Service() {
 
         fun stop(context: Context) {
             runCatching {
-                context.startService(
-                    Intent(context, PhoneBridgeService::class.java).setAction(ACTION_STOP),
-                )
+                context.stopService(Intent(context, PhoneBridgeService::class.java))
             }
         }
 

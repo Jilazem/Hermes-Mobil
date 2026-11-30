@@ -10,6 +10,23 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 class DashboardWorkspaceContractTest {
+    @Test fun htmlSuccessIsAProtocolFailureWithoutLeakingPayload() = runBlocking {
+        serve(200,"<!doctype html><html>private page</html>"){base->
+            val client=BotApiClient.fromDashboard(ServerProfile(name="test",baseUrl=base,token="unit-secret"))
+            try{client.request("GET","/api/bots");fail("HTML is not a bot list")}
+            catch(error:DashboardWorkspaceProtocolException){
+                assertFalse(error.message.orEmpty().contains("private page"))
+                assertFalse(error.message.orEmpty().contains("offset"))
+            }
+        };Unit
+    }
+    @Test fun htmlAfterWriteStillHasUnknownOutcome() = runBlocking {
+        serve(200,"<!doctype html><html>fallback</html>"){base->
+            val client=BotApiClient.fromDashboard(ServerProfile(name="test",baseUrl=base,token="unit-secret"))
+            try{client.request("POST","/api/bots",kotlinx.serialization.json.JsonObject(emptyMap()));fail()}
+            catch(_:BotWriteOutcomeUnknownException){}
+        };Unit
+    }
     private suspend fun serve(code: Int, body: String, action: suspend (String) -> Unit): String {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             val captured = CompletableFuture<String>()

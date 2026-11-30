@@ -233,7 +233,7 @@ private fun RemoteDevicePane(connection: RemoteAgentConnection, onRemove: () -> 
         tasks.take(50).forEach { task ->
             OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(task.goal.ifBlank { "Görev ${task.id.take(8)}" }, style = MaterialTheme.typography.titleMedium)
-                Text("Durum: ${task.status}", color = MaterialTheme.colorScheme.primary)
+                Text("Durum: ${com.hermes.mobile.ui.bots.BotLocalization.taskStateDisplayName(task.status)}", color = MaterialTheme.colorScheme.primary)
                 task.progress?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 task.question?.let { Text(it) }
                 task.answer?.let { MarkdownText(it) }

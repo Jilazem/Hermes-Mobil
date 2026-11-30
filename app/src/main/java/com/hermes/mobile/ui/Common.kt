@@ -69,7 +69,7 @@ fun formatBytes(bytes: Long): String {
         i++
     }
     return if (value >= 100 || i == 0) "${value.toInt()} ${units[i]}"
-    else String.format("%.1f %s", value, units[i])
+    else String.format(java.util.Locale.US, "%.1f %s", value, units[i])
 }
 
 fun formatUptime(seconds: Double): String {

@@ -62,7 +62,7 @@ class SessionDrawerTur16Test {
     // ---- 2) Satır üretimi: canlı birleşimi + sıra --------------------------
 
     @Test
-    fun `satirlarda sabit en ustte sonra yeni eskiye`() {
+    fun `satirlarda sabit rozeti siralamayi degistirmez en yeni once`() {
         val rows = drawerRows(
             sessions = listOf(
                 sess("eski", epoch(3), name = "Eski iş"),
@@ -74,8 +74,8 @@ class SessionDrawerTur16Test {
             flags = SessionFlags(pinned = setOf("sabit")),
             cronNames = emptyMap(),
         )
-        assertEquals(listOf("sabit", "yeni", "eski"), rows.map { it.dbId })
-        assertTrue(rows.first().pinned)
+        assertEquals(listOf("yeni", "eski", "sabit"), rows.map { it.dbId })
+        assertTrue(rows.last().pinned)
     }
 
     @Test
@@ -129,7 +129,7 @@ class SessionDrawerTur16Test {
     // ---- 4) Sabitleme sırası + grup başlıkları -----------------------------
 
     @Test
-    fun `grup basliklari sabitlenen-sonra-zaman tertibi cizilir`() {
+    fun `grup basliklari sabit rozetinden bagimsiz zaman sirasinda cizilir`() {
         val today = LocalDate.of(2026, 9, 19)
         fun e(d: LocalDate, hour: Int = 12): Double =
             d.atTime(hour, 0).atZone(ZoneId.systemDefault()).toEpochSecond().toDouble()
@@ -143,7 +143,7 @@ class SessionDrawerTur16Test {
         val keys = drawerListItems(rows, query = "", liveOnly = false, grouping = true, today = today)
             .map { it.key }
         assertEquals(
-            listOf("hdr-Pinned", "r-s1", "hdr-Today", "r-s2", "hdr-Yesterday", "r-s3", "hdr-Earlier", "r-s4"),
+            listOf("hdr-Today", "r-s2", "hdr-Yesterday", "r-s3", "hdr-Earlier", "r-s1", "r-s4"),
             keys,
         )
     }

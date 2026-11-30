@@ -58,22 +58,28 @@ class ShareProxyActivity : ComponentActivity() {
         var fileNote: String? = null
         var stagedPath: String? = null
         sharedFileUri?.let { uri ->
-            val (name, size) = queryMeta(uri)
-            fileNote = "$name (${formatBytes(size)})"
-            val staged = runCatching {
-                ShareStaging.stage(
-                    input = contentResolver.openInputStream(uri),
-                    dir = ShareStaging.inboxDir(cacheDir),
-                    token = stagingNonce,
-                    displayName = name,
-                )
-            }.getOrNull()
-            stagedPath = staged?.absolutePath
-            if (staged == null) {
-                // Kopyalanamadı: plan ShareUploadPlan.Unreadable üretecek —
-                // UI'da not görünür ama sessiz yükleme denemesi olmaz,
-                // MainActivity DiagLog'a yazar (sessiz kayıp yok).
-                com.hermes.mobile.data.DiagLog.w(TAG, "paylasim staging başarısız: $fileNote")
+            val safeExternal = isSafeExternalShareUri(uri, packageName)
+            if (!safeExternal) {
+                com.hermes.mobile.data.DiagLog.w(TAG, "güvensiz veya dahili paylaşım URI reddedildi: scheme=${uri.scheme} authority=${uri.authority}")
+                fileNote = "Güvenlik nedeniyle dahili dosya paylaşımı reddedildi"
+            } else {
+                val (name, size) = queryMeta(uri)
+                fileNote = "$name (${formatBytes(size)})"
+                val staged = runCatching {
+                    ShareStaging.stage(
+                        input = contentResolver.openInputStream(uri),
+                        dir = ShareStaging.inboxDir(cacheDir),
+                        token = stagingNonce,
+                        displayName = name,
+                    )
+                }.getOrNull()
+                stagedPath = staged?.absolutePath
+                if (staged == null) {
+                    // Kopyalanamadı: plan ShareUploadPlan.Unreadable üretecek —
+                    // UI'da not görünür ama sessiz yükleme denemesi olmaz,
+                    // MainActivity DiagLog'a yazar (sessiz kayıp yok).
+                    com.hermes.mobile.data.DiagLog.w(TAG, "paylasim staging başarısız: $fileNote")
+                }
             }
         }
 
@@ -122,7 +128,19 @@ class ShareProxyActivity : ComponentActivity() {
         else String.format(java.util.Locale.US, "%.1f MB", kb / 1024.0)
     }
 
-    private companion object {
-        const val TAG = "ShareProxy"
+    companion object {
+        private const val TAG = "ShareProxy"
+
+        /**
+         * Rejects file:// URIs and Hermes's own FileProvider/content authorities to prevent
+         * intent-redirection exfiltration of private app data via exported ShareProxyActivity.
+         */
+        internal fun isSafeExternalShareUri(uri: Uri, ownPackageName: String): Boolean {
+            if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT) return false
+            val authority = uri.authority?.lowercase(java.util.Locale.ROOT).orEmpty()
+            val pkg = ownPackageName.lowercase(java.util.Locale.ROOT)
+            if (authority.isBlank() || authority == pkg || authority.startsWith("$pkg.")) return false
+            return true
+        }
     }
 }

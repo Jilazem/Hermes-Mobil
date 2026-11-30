@@ -103,7 +103,7 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext), DefaultLifecycl
     }
 
     override fun onCreate(owner: LifecycleOwner) {
-        carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
+        runCatching { carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback) }
         // CAR_SPEED çalışma zamanı izni: yoksa araçtan iste (telefonda diyalog
         // çıkar). İzin yokken hız hiç gelmez → sürüş koruması sessizce kapalı
         // kalırdı (MirrorMobile'ın PermissionScreen dersi).
@@ -125,6 +125,11 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext), DefaultLifecycl
         }
     }
 
+    override fun onStart(owner: LifecycleOwner) {
+        runCatching { carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback) }
+        bind()
+    }
+
     private fun registerSpeed() {
         runCatching {
             carContext.getCarService(CarHardwareManager::class.java).carInfo
@@ -137,8 +142,10 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext), DefaultLifecycl
             carContext.getCarService(CarHardwareManager::class.java).carInfo.removeSpeedListener(speedListener)
         }
         handler.removeCallbacks(flushScroll)
-        // P4: yüzey geri çağrısı kalırsa servis yok edildikten sonra da çizim dener.
-        runCatching { carContext.getCarService(AppManager::class.java).setSurfaceCallback(null) }
+        // Only clear SurfaceCallback if this screen is still top, so popping back does not wipe the underlying screen's surface callback.
+        if (runCatching { screenManager.top === this }.getOrDefault(true)) {
+            runCatching { carContext.getCarService(AppManager::class.java).setSurfaceCallback(null) }
+        }
         ScreenMirror.detach()
     }
 
@@ -171,7 +178,10 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext), DefaultLifecycl
     }
 
     private fun updatePause() {
-        val guard = settings.settings.value.mirrorPauseWhileDriving
+        val current = settings.settings.value
+        // Ayarlar → "Sürerken yansıtmayı durdur" kapalıysa araç hareketi görüntüyü KESMEZ.
+        // Kullanıcı bu anahtarı kapatınca yolculuk boyunca yansıtma kesintisiz akar.
+        val guard = current.mirrorPauseWhileDriving
         val now = MirrorLogic.pausedForDriving(guard, speedMps)
         if (now == paused) return
         paused = now

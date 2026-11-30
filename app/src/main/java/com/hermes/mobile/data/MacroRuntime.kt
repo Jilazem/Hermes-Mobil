@@ -86,6 +86,10 @@ class MacroRunner(private val context: Context, private val stopped: () -> Boole
                 if (stopped()) error("Acil durdurma etkin")
                 if (!manual && (!store.enabled || store.rules().none { it.id == id && it.enabled })) error("Makro duraklatıldı")
                 when (action.kind) {
+                    "whatsapp_archive" -> {
+                        check(manual) { "WhatsApp arşivi kullanıcı seçimi gerektirir" }
+                        context.startActivity(Intent(context,com.hermes.mobile.WhatsAppArchiveActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
                     "volume" -> {
                         val audio = context.getSystemService(AudioManager::class.java)
                         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -147,6 +151,8 @@ internal class MacroEventQueue(
 
 class MacroMonitorService : Service() {
     private var events: MacroEventQueue? = null
+    private var receiverRegistered = false
+    private var foregroundStarted = false
     private fun handleEvent(trigger: String, workerStopped: () -> Boolean) {
         val store = MacroStore(this)
         if (workerStopped() || !store.enabled) return
@@ -187,19 +193,65 @@ class MacroMonitorService : Service() {
         manager.createNotificationChannel(NotificationChannel("hermes-macro-monitor", "Makrolar çalışıyor", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = NotificationCompat.Builder(this, "hermes-macro-monitor").setSmallIcon(android.R.drawable.ic_popup_sync).setContentTitle("Hermes · Makrolar").setContentText("Etkin kurallar cihaz olaylarını bekliyor").setOngoing(true).addAction(0, "Tümünü durdur", stop).build()
-        startForeground(8719, notification)
+        val fgOk = runCatching {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(8719, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(8719, notification)
+            }
+            true
+        }.getOrElse { err ->
+            DiagLog.w("macro", "MacroMonitorService startForeground rejected: ${err.javaClass.simpleName}")
+            false
+        }
+        foregroundStarted = fgOk
+        if (!fgOk) {
+            events?.close()
+            stopSelf()
+            return
+        }
         ContextCompat.registerReceiver(this, receiver, IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(Intent.ACTION_HEADSET_PLUG); addAction(Intent.ACTION_USER_PRESENT)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        receiverRegistered = true
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!foregroundStarted) { stopSelf(); return START_NOT_STICKY }
         if (intent?.action == "stop" || !MacroStore(this).enabled) {
             events?.close()
             MacroStore(this).enabled = false; stopSelf(); return START_NOT_STICKY
         }
         return START_STICKY
     }
-    override fun onDestroy() { events?.close(); unregisterReceiver(receiver); super.onDestroy() }
+    override fun onDestroy() {
+        events?.close()
+        if (receiverRegistered) {
+            runCatching { unregisterReceiver(receiver) }
+            receiverRegistered = false
+        }
+        super.onDestroy()
+    }
     override fun onBind(intent: Intent?) = null
+
+    companion object {
+        fun ensureRunningIfEnabled(context: Context): Boolean {
+            val appCtx = context.applicationContext ?: context
+            if (! runCatching { MacroStore(appCtx).enabled }.getOrDefault(false)) return false
+            return runCatching {
+                ContextCompat.startForegroundService(appCtx, Intent(appCtx, MacroMonitorService::class.java))
+                true
+            }.getOrDefault(false)
+        }
+    }
+}
+
+/** Cihaz yeniden başlatıldığında veya uygulama güncellendiğinde etkin makrolar varsa izleyiciyi başlatır. */
+class MacroBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            MacroMonitorService.ensureRunningIfEnabled(context)
+        }
+    }
 }

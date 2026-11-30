@@ -131,7 +131,7 @@ fun SettingsScreen(
      * Ayarlar→Profiller (KALAN-4): Hermes ajan profili seçimi.
      *
      * Tur-4'te `default/ac/android` çipleri sohbet üst şeridinden çıkarıldı ve
-     * seçim yalnız ⋯ menüsünde kaldı — Ayarlar'da görünür bir giriş yoktu.
+     * seçim yalnız ☰ menüsünde kaldı — Ayarlar'da görünür bir giriş yoktu.
      * Bu satır aynı sayfayı (ProfileSheet) Ayarlar'dan da erişilebilir yapar.
      */
     onOpenProfiles: () -> Unit = {},
@@ -250,18 +250,45 @@ fun SettingsScreen(
                     }
                 }
                 if (group == SettingsGroup.Connections) item(key = "mola-panel") {
-                    androidx.compose.material3.ListItem(
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        androidx.compose.material3.ListItem(
                         headlineContent = { Text(S.t2("Mola · araçlarım", "Mola · my cars")) },
-                        supportingContent = { Text(S.t2("Android Auto, kayıtlı araçlar ve park ekranı", "Android Auto, saved cars and parked screen")) },
-                        trailingContent = { Icon(Icons.AutoMirrored.Filled.ArrowForward, null) },
-                        modifier = Modifier.clickable(onClick = onOpenMola),
-                        colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = HermesColors.SurfaceDim),
-                    )
+                            supportingContent = { Text(S.t2("Android Auto, tam ekran sürüş kipi ve kayıtlı araçlar", "Android Auto, full-screen driving mode and saved cars")) },
+                            trailingContent = { Icon(Icons.AutoMirrored.Filled.ArrowForward, null) },
+                            modifier = Modifier.clickable(onClick = onOpenMola),
+                            colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = HermesColors.SurfaceDim),
+                        )
+                        SwitchRow(
+                            S.t2("Mola · sade araç paneli", "Mola · compact car panel"),
+                            S.t2("Video, oyun ve yansıtma menülerini gizler. Android Auto'nun sürüş izinlerini değiştirmez.", "Hides video, games and mirroring menus. Does not change Android Auto driving permissions."),
+                            settings.molaFullScreenDriving,
+                        ) { v -> onUpdate { it.copy(molaFullScreenDriving = v) } }
+                        SwitchRow(
+                            S.t2("Yansıtma — sürerken durdur", "Mirror — pause while driving"),
+                            S.t2(
+                                "Açıkken araç ~5 km/sa üstüne çıkınca telefon ekranı yansıtması kesilir. Kapatırsan hareket halinde de kesintisiz yansıtır.",
+                                "When on, mirroring stops above ~5 km/h. Turn off to keep mirroring continuously while moving.",
+                            ),
+                            settings.mirrorPauseWhileDriving,
+                        ) { v -> onUpdate { it.copy(mirrorPauseWhileDriving = v) } }
+                    }
                 }
             }
             item { TextButton(onClick = { showAdvanced = !showAdvanced }) {
                 Text(S.t2(if (showAdvanced) "Geliştirici ayarlarını gizle" else "Geliştirici ayarlarını göster", if (showAdvanced) "Hide developer settings" else "Show developer settings"))
             } }
+            item {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Hermes Mobil v${com.hermes.mobile.BuildConfig.VERSION_NAME} (${com.hermes.mobile.BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = HermesColors.TextFaint,
+                    )
+                }
+            }
             item { Spacer(Modifier.height(24.dp)) }
         }
 
@@ -280,8 +307,8 @@ fun SettingsScreen(
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SmallButton("Yeni tema") {
-                        themeEditor = (BUILTIN_THEMES.first { it.id == settings.themeId }
-                            .takeIf { true } ?: BUILTIN_THEMES.first())
+                        themeEditor = ((BUILTIN_THEMES + customThemes).firstOrNull { it.id == settings.themeId }
+                            ?: BUILTIN_THEMES.first())
                             .copy(id = "ozel-${System.currentTimeMillis() % 100000}", label = "Kendi temam")
                     }
                     SmallButton(S.t2("İçe aktar", "Import")) { importOpen = true }
@@ -303,6 +330,18 @@ fun SettingsScreen(
                     settings.fontScale,
                     0.85f..1.4f,
                 ) { v -> onUpdate { it.copy(fontScale = v) } }
+            }
+
+            item {
+                ChoiceRow(
+                    S.t2("Bot Maskot Animasyonları", "Bot Mascot Animations"),
+                    listOf(
+                        "normal" to S.t2("Normal (Canlı bakış, göz kırpma, nefes)", "Normal (Live gaze, blink, breath)"),
+                        "light" to S.t2("Hafif (Yalnızca durum değişimleri)", "Light (Status changes only)"),
+                        "off" to S.t2("Kapalı (Statik Haribo / Pil Tasarrufu)", "Off (Static Haribo / Battery Saver)"),
+                    ),
+                    settings.botAnimationMode,
+                ) { v -> onUpdate { it.copy(botAnimationMode = v) } }
             }
 
             // ── Canlı ses ────────────────────────────────────────────────
@@ -349,7 +388,7 @@ fun SettingsScreen(
             // Yerel seçiliyken durum noktası GERÇEK health-check ile dolar;
             // koparsa hata tooltip'i net — sessiz Gemini geçişi YOK (kilit).
             item {
-                var localHealthState by remember {
+                var localHealthState by remember(localHealth) {
                     mutableStateOf(localHealth)
                 }
                 val localScope = rememberCoroutineScope()
@@ -612,6 +651,13 @@ fun SettingsScreen(
                     settings.historyLimit.toFloat(),
                     50f..500f,
                 ) { v -> onUpdate { it.copy(historyLimit = v.toInt()) } }
+            }
+            item {
+                SwitchRow(
+                    S.t2("Sistem ve alt ajan faaliyetlerini ana akışta göster", "Show system and subagent activities in main feed"),
+                    S.t2("Açılırsa tüm alt ajanlar, arka plan ve sistem oturumları bağımsız konu kartı olarak listelenir (Varsayılan: Kapalı)", "If enabled, all subagents, background and system sessions appear as separate cards (Default: Off)"),
+                    settings.showSystemAndSubagentsInFeed,
+                ) { v -> onUpdate { it.copy(showSystemAndSubagentsInFeed = v) } }
             }
 
             // ── Genel ────────────────────────────────────────────────────
@@ -1102,7 +1148,7 @@ private fun VoiceStatusCard(
     var inFlight by remember { mutableStateOf(false) }
     /** "Şimdi dene" en az bir kez basıldı mı — kapalı motor ipucu için. */
     var probed by remember { mutableStateOf(false) }
-    var probes by remember { mutableStateOf(0) }
+    var probes by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
     suspend fun refresh(which: String) {
         if (inFlight) return
@@ -1488,7 +1534,12 @@ private fun ThemeEditorDialog(
                 Spacer(Modifier.height(8.dp))
                 Row(
                     Modifier
-                        .clickable { clipboard.setText(AnnotatedString(exportText)) }
+                        .clickable {
+                            val currentExport = runCatching {
+                                kotlinx.serialization.json.Json.encodeToString(HermesPalette.serializer(), draft)
+                            }.getOrDefault(exportText)
+                            clipboard.setText(AnnotatedString(currentExport))
+                        }
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1870,7 +1921,7 @@ private fun LiveModelRow(current: String, onPick: (String) -> Unit) {
  * Bakım kartı — `hermes doctor` / `hermes update` detached olarak başlatılır.
  *
  * Eylemler sonuca kadar beklemez; "Çalışıyor" rozeti ve durum yoklaması
- * (3 sn × 20, toplam ~1 dk) bitiş kodunu getirir. "Çıktıyı gör" son 200
+ * (3 sn Ö 20, toplam ~1 dk) bitiş kodunu getirir. "Çıktıyı gör" son 200
  * satırlık log ekranını açar.
  */
 @Composable
@@ -1883,9 +1934,11 @@ private fun MaintenanceCard(profile: com.hermes.mobile.data.ServerProfile) {
     var logLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var logOpen by remember { mutableStateOf(false) }
     var updatingConfirmation by remember { mutableStateOf(false) }
+    var probeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     fun probeStatus() {
-        scope.launch {
+        probeJob?.cancel()
+        probeJob = scope.launch {
             repeat(20) {
                 if (runningLabel == null) return@launch
                 try {
@@ -1894,7 +1947,9 @@ private fun MaintenanceCard(profile: com.hermes.mobile.data.ServerProfile) {
                     if (!st.running) {
                         runningLabel = null
                     }
-                } catch (e: Exception) {
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (_: Exception) {
                     // Ulaşılamıyorsa sessizce dene; kart durumu yine gösterir.
                 }
                 delay(3000)
@@ -2641,26 +2696,34 @@ private fun VoiceStudioCard(
 
     // Seçili telefon motorunun Türkçe seslerini oku (motor değişince yeniden).
     androidx.compose.runtime.DisposableEffect(settings.assistantTtsPackage) {
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val disposed = java.util.concurrent.atomic.AtomicBoolean(false)
         var tts: android.speech.tts.TextToSpeech? = null
         tts = android.speech.tts.TextToSpeech(
-            context,
+            context.applicationContext,
             { status ->
-                val t = tts ?: return@TextToSpeech
-                if (status == android.speech.tts.TextToSpeech.SUCCESS) {
-                    engines = com.hermes.mobile.assistant.TtsCatalog.engines(t)
-                    voices = com.hermes.mobile.assistant.TtsCatalog.voices(t)
-                    ttsError = if (voices.isEmpty()) tr(
-                        "Bu motorda Türkçe ses yok — motoru değiştir ya da ayarlarından Türkçe ses verisini indir.",
+                mainHandler.post {
+                    if (disposed.get()) return@post
+                    val t = tts ?: return@post
+                    if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                        engines = com.hermes.mobile.assistant.TtsCatalog.engines(t)
+                        voices = com.hermes.mobile.assistant.TtsCatalog.voices(t)
+                        ttsError = if (voices.isEmpty()) tr(
+                            "Bu motorda Türkçe ses yok — motoru değiştir ya da ayarlarından Türkçe ses verisini indir.",
                         "No Turkish voice in this engine — switch engine or install Turkish voice data.",
-                    ) else null
-                } else {
+                        ) else null
+                    } else {
                     ttsError = tr("Telefon ses motoru açılamadı.", "Could not start the phone speech engine.")
+                    }
                 }
             },
             settings.assistantTtsPackage.takeIf { it.isNotBlank() },
         )
         onDispose {
+            disposed.set(true)
+            mainHandler.removeCallbacksAndMessages(null)
             runCatching { tts?.shutdown() }
+            tts = null
             preview.stop()
         }
     }

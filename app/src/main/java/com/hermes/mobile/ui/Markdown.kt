@@ -1,17 +1,24 @@
 package com.hermes.mobile.ui
 
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.mutableFloatStateOf
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -26,6 +33,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,6 +74,8 @@ import com.hermes.mobile.data.safeExternalUrl
 import com.hermes.mobile.data.isServerMediaPath
 import com.hermes.mobile.data.serverMediaUrl
 import com.hermes.mobile.data.conversationMediaKind
+import com.hermes.mobile.data.conversationFileName
+import com.hermes.mobile.data.isConversationDocument
 import com.hermes.mobile.data.isInlineConversationImage
 import com.hermes.mobile.ui.theme.HermesColors
 import kotlinx.coroutines.Dispatchers
@@ -149,6 +159,7 @@ fun MarkdownText(
                     is MdBlock.Video -> ConversationMediaBlock(block.url, MediaKind.VIDEO, block.label, onOpenLink)
                     is MdBlock.Audio -> ConversationMediaBlock(block.url, MediaKind.AUDIO, block.label, onOpenLink)
                     is MdBlock.Html -> ConversationMediaBlock(block.url, MediaKind.HTML, block.label, onOpenLink)
+                    is MdBlock.Document -> ConversationMediaBlock(block.url, MediaKind.NONE, block.label, onOpenLink)
 
                     // FR-001: hiyerarşi KALINLIKLA, boyutla değil — başlık gövdeyle
                     // aynı punto, yalnız daha ağır (SemiBold). Eski 19/17/15.sp
@@ -276,87 +287,126 @@ private fun MdBlock.textForItem(): String = when (this) {
 @Composable
 private fun CodeBlock(
     block: MdBlock.Code,
-    // TUR-29A: akış imleci yalnız çizimde; kopyalanan içerik (block.code) ham kalır.
     cursorSuffix: String = "",
 ) {
     val clipboard = LocalClipboardManager.current
     val scroll = rememberScrollState()
+    val firstNonBlank = remember(block.code) {
+        block.code.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
+    }
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable(block.language, firstNonBlank.take(32)) {
+        mutableStateOf(false)
+    }
+    val lineCount = remember(block.code) { block.code.lineSequence().count().coerceAtLeast(1) }
+    val hasErrorHint = remember(block.code) {
+        val lower = block.code.lowercase(java.util.Locale.ROOT)
+        "traceback" in lower || "exception" in lower || "error:" in lower || "failed" in lower || "hata" in lower
+    }
+    val langLabel = block.language.lowercase(java.util.Locale.ROOT).ifBlank { "terminal" }
 
     Column(
         Modifier
             .fillMaxWidth()
-            // Tur18 FR-009 (tur17 finding #5 kapanisi): kod blogu dolgusu artik
-            // Midground (=aksan) degil — ntr Skeleton yuzey tonu. Sol 3dp cizgi
-            // Midground kalir (vurgu gorevi), dolguyu aksana cevirmek B2 ihlaliydi.
             .background(HermesColors.Skeleton, MaterialTheme.shapes.medium)
             .border(1.dp, HermesColors.Border, MaterialTheme.shapes.medium),
     ) {
-        // Sol dikey vurgu çizgisi + içerik.
-        Row(Modifier.fillMaxWidth()) {
-            Spacer(
-                Modifier
-                    .width(3.dp)
-                    .height(IntrinsicSize.Min)
-                    // FR-009 (L202, tur17 finding #5): kod blogu VURGU CIZGISI
-                    // artik Midground (=aksan) degil — ntr BorderStrong. Kod
-                    // blogu vurgu degil icerik tasiyan ntr yuzeydir; aksani
-                    // vurgu butonuna birakiriz (B2 kurali).
-                    .background(HermesColors.BorderStrong),
+        // Tıklanabilir başlık satırı — terminal ve kod çıktıları varsayılan KAPALI gelir, tıklayınca açılır
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                if (expanded) "▾" else "▸",
+                color = HermesColors.Midground,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
             )
-            Column(Modifier.weight(1f)) {
-                // Üstte yalnız dil etiketi (satır sayısı YOK — sade).
-                if (block.language.isNotBlank()) {
-                    Text(
-                        block.language.lowercase(),
-                        color = HermesColors.TextFaint,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(start = 10.dp, top = 6.dp, end = 10.dp),
-                    )
-                }
+            Text(
+                "$langLabel · $lineCount satır",
+                color = HermesColors.TextPrimary,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (!expanded && firstNonBlank.isNotBlank()) {
                 Text(
-                    // TUR-29A: akış sırasında da renklendirilir; kopyalanan
-                    // içerik hâlâ ham block.code (imleçsiz).
-                    rememberCodeHighlight(block.code, cursorSuffix),
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = HermesColors.TextSecondary,
-                    modifier = Modifier
-                        .horizontalScroll(scroll)
-                        .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
+                    firstNonBlank,
+                    color = HermesColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            if (hasErrorHint && !expanded) {
+                Text(
+                    "⚠ Hata",
+                    color = HermesColors.Danger,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
-        }
-        // Altta ayraç + ortalanmış BÜYÜK HARF "KODU KOPYALA" (ikon + metin).
-        Spacer(
-            Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(HermesColors.Border),
-        )
-        DisableSelection { Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp))
-                .clickable { clipboard.setText(AnnotatedString(block.code)) }
-                .padding(vertical = 9.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.Default.ContentCopy,
-                contentDescription = null,
-                tint = HermesColors.Midground,
-                modifier = Modifier.width(15.dp),
-            )
-            Spacer(Modifier.width(6.dp))
             Text(
-                S.t2("KODU KOPYALA", "COPY CODE"),
+                if (expanded) S.t2("Gizle", "Hide") else S.t2("Göster", "Show"),
                 color = HermesColors.Midground,
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.5.sp,
             )
-        } }
+        }
+
+        if (expanded) {
+            Spacer(Modifier.fillMaxWidth().height(1.dp).background(HermesColors.Border))
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                Spacer(
+                    Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(HermesColors.BorderStrong),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        rememberCodeHighlight(block.code, cursorSuffix),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = HermesColors.TextSecondary,
+                        modifier = Modifier
+                            .horizontalScroll(scroll)
+                            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.fillMaxWidth().height(1.dp).background(HermesColors.Border))
+            DisableSelection {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp))
+                        .clickable { clipboard.setText(AnnotatedString(block.code)) }
+                        .padding(vertical = 9.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        tint = HermesColors.Midground,
+                        modifier = Modifier.width(15.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        S.t2("KODU KOPYALA", "COPY CODE"),
+                        color = HermesColors.Midground,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.5.sp,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -438,7 +488,7 @@ private fun ConversationMediaBlock(url: String, kind: MediaKind, label: String, 
         MediaKind.VIDEO -> MarkdownVideo(url, label)
         MediaKind.AUDIO -> ConversationAudio(url, label)
         MediaKind.HTML -> androidx.compose.material3.TextButton(onClick = { onOpenLink(url) }) { Text("Web sayfasını aç · $label") }
-        else -> Unit
+        else -> TextButton(onClick = { onOpenLink(url) }) { Text("Belgeyi aç · $label") }
     }
 }
 
@@ -481,16 +531,44 @@ private fun MarkdownImage(alt: String, url: String) {
     }
 
     if (fullScreen && bitmap != null) {
+        var scale by remember { mutableFloatStateOf(1f) }
+        var offsetX by remember { mutableFloatStateOf(0f) }
+        var offsetY by remember { mutableFloatStateOf(0f) }
         Dialog(onDismissRequest = { fullScreen = false }) {
-            Image(
-                bitmap = bitmap!!,
-                contentDescription = alt.ifBlank { null },
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 640.dp)
-                    .clip(MaterialTheme.shapes.medium),
-            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { fullScreen = false },
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    bitmap = bitmap!!,
+                    contentDescription = alt.ifBlank { null },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 680.dp)
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                scale = (scale * zoom).coerceIn(1f, 4f)
+                                if (scale > 1f) {
+                                    offsetX += pan.x
+                                    offsetY += pan.y
+                                } else {
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                            }
+                        }
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offsetX,
+                            translationY = offsetY,
+                        ),
+                )
+            }
         }
     }
 }
@@ -553,7 +631,7 @@ private fun MarkdownVideo(url: String, label: String) {
 /** Görseli indirip örnekler; hata/null dönerse çağıran alt metni gösterir. */
 private fun downloadBitmap(url: String): android.graphics.Bitmap? {
     if (isInlineConversationImage(url)) return decodeConversationBitmap(java.util.Base64.getDecoder().decode(url.substringAfter(',')))
-    val client = okhttp3.OkHttpClient.Builder()
+    val client = com.hermes.mobile.data.SharedHttp.client.newBuilder()
         .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
         .callTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -622,6 +700,7 @@ sealed interface MdBlock {
     data class Video(val url: String, val label: String) : MdBlock
     data class Audio(val url: String, val label: String) : MdBlock
     data class Html(val url: String, val label: String) : MdBlock
+    data class Document(val url: String, val label: String) : MdBlock
 
     /** Liste maddesi mi? (bitişik çizim + gruplama kararı için). */
     val isListItem: Boolean get() = this is Bullet || this is Numbered
@@ -696,7 +775,8 @@ private fun startsBlock(line: String): Boolean =
         line.trimStart().startsWith("> ") ||
         // V5-2: görsel/medya satırı, açık maddenin devamına karışmaz.
         IMAGE_BLOCK.matches(line.trim()) ||
-        (BARE_URL_LINE.matches(line.trim()) && mediaKindOf(line.trim()) != MediaKind.NONE)
+        (BARE_URL_LINE.matches(line.trim()) && (conversationMediaKind(line.trim()) != MediaKind.NONE || isConversationDocument(line.trim()))) ||
+        isServerMediaPath(line.trim())
 
 internal fun parseMarkdown(source: String): List<MdBlock> {
     val blocks = mutableListOf<MdBlock>()
@@ -807,14 +887,41 @@ internal fun parseMarkdown(source: String): List<MdBlock> {
         // V5-2: `![alt](url)` görsel bloğu ve tek satır medya URL'si.
         // Yalnız güvenli URL bloğa girer; güvenli değilse satır düz metin kalır.
         val trimmed = line.trim()
+        val linkedMedia = Regex("""^\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))\)$""").matchEntire(trimmed)
+        if(linkedMedia!=null) {
+            val label=linkedMedia.groupValues[1]
+            val target=linkedMedia.groupValues[2].ifBlank{linkedMedia.groupValues[3]}
+            val api=target.substringBefore('?') in setOf("/api/media","/api/files/download","/api/files/stream")
+            if(safeExternalUrl(target)!=null || isServerMediaPath(target) || api) {
+                val block=when {
+                    isConversationDocument(target)->MdBlock.Document(target,label)
+                    conversationMediaKind(target)==MediaKind.IMAGE->MdBlock.Image(label,target)
+                    conversationMediaKind(target)==MediaKind.VIDEO->MdBlock.Video(target,label)
+                    conversationMediaKind(target)==MediaKind.AUDIO->MdBlock.Audio(target,label)
+                    conversationMediaKind(target)==MediaKind.HTML->MdBlock.Html(target,label)
+                    else->null
+                }
+                if(block!=null){flushAll();blocks+=block;i++;continue}
+            }
+        }
         val imageMatch = IMAGE_BLOCK.matchEntire(trimmed)
         if (imageMatch != null && (safeExternalUrl(imageMatch.groupValues[2]) != null || isServerMediaPath(imageMatch.groupValues[2]) || isInlineConversationImage(imageMatch.groupValues[2]))) {
             flushAll()
-            blocks += MdBlock.Image(imageMatch.groupValues[1], imageMatch.groupValues[2])
+            val media=imageMatch.groupValues[2];val label=imageMatch.groupValues[1]
+            blocks += when(conversationMediaKind(media)){
+                MediaKind.VIDEO->MdBlock.Video(media,label)
+                MediaKind.AUDIO->MdBlock.Audio(media,label)
+                MediaKind.HTML->MdBlock.Html(media,label)
+                MediaKind.NONE->if(isConversationDocument(media))MdBlock.Document(media,label)else MdBlock.Image(label,media)
+                else->MdBlock.Image(label,media)
+            }
             i++
             continue
         }
-        if ((BARE_URL_LINE.matches(trimmed) && safeExternalUrl(trimmed) != null) || isServerMediaPath(trimmed)) {
+        if ((BARE_URL_LINE.matches(trimmed) && safeExternalUrl(trimmed) != null) || isServerMediaPath(trimmed) || trimmed.substringBefore('?') in setOf("/api/media","/api/files/download","/api/files/stream")) {
+            if(isConversationDocument(trimmed)) {
+                flushAll();blocks += MdBlock.Document(trimmed,conversationFileName(trimmed));i++;continue
+            }
             when (conversationMediaKind(trimmed)) {
                 MediaKind.IMAGE -> {
                     flushAll()

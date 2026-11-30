@@ -52,7 +52,7 @@ fun ThinkingBlock(
     var expanded by remember(stateKey, live) {
         // Canlı (hâlâ akan) blok varsayılanı AÇIK: son satırları izlemek için;
         // biten blok kapanır (katlanır davranış).
-        mutableStateOf(live || defaultExpanded)
+        mutableStateOf(defaultExpanded || (live && showFullLiveText))
     }
     // Canlı kuyruk: metin uzadıkça her yeniden çizimde son dolu satırlar
     // yeniden hesaplanır — LazyColumn kaydırması değil, içerik kendini günceller
@@ -80,7 +80,7 @@ fun ThinkingBlock(
                 modifier = Modifier.width(16.dp),
             )
         }
-        if (live) {
+        if (live && expanded) {
             // Canlı görünüm: açık blok + son 3-4 dolu satır + sonda imleç.
             // Kullanıcı en alttayken LazyColumn kendiliğinden izler.
             val shown = (if (showFullLiveText) text else liveTail).ifEmpty { "…" }

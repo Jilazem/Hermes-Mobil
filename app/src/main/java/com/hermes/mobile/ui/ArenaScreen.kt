@@ -119,7 +119,7 @@ fun ArenaScreen(
     val sceneStatus = if (sceneKind == ArenaSceneKind.OUTRUN)
         arenaSceneStatusOf(outrunHolder.run.game) else workStatus
     val sceneStartedAt = if (sceneKind == ArenaSceneKind.OUTRUN) outrunHolder.loadStartedAt else workStartedAt
-    var sceneCheckedAt by remember(sceneKind) { mutableStateOf(System.currentTimeMillis()) }
+    var sceneCheckedAt by remember(sceneKind) { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(sceneKind, sceneStatus, sceneStartedAt) {
         if (sceneStatus == ArenaSceneStatus.LOADING) {
             sceneCheckedAt = System.currentTimeMillis()

@@ -41,3 +41,6 @@ outputs/
 
 # Local compatibility SDK: not distributed with this update
 app/libs/mola-aauto.aar
+
+# Private local continuation notes, never release documentation
+KALDIGIM-YER-*.md

@@ -7,10 +7,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Android Auto yansÄ±tma: araÃ§ â†” telefon koordinat eÅŸlemesi ve sÃ¼rÃ¼ÅŸ korumasÄ±. */
+/** Android Auto yansñtma: araÇõ ƒÅ" telefon koordinat eYlemesi ve sÇ¬rÇ¬Y korumasñ. */
 class MirrorLogicTest {
 
-    // Dikey telefon 1080x2400, yatay araÃ§ 1920x720 â†’ Ã¶lÃ§ek 0.3, yan bantlar 798 px.
+    // Dikey telefon 1080x2400, yatay araÇõ 1920x720 ƒÅ' ÇôlÇõek 0.3, yan bantlar 798 px.
     @Test
     fun `dikey telefon yatay aracta ortalanir ve dokunus tasinir`() {
         val f = MirrorLogic.fit(1920, 720, 1080, 2400)
@@ -29,7 +29,7 @@ class MirrorLogicTest {
 
     @Test
     fun `kaydirma parmak yonunde ve ekrana kirpilir`() {
-        // Parmak yukarÄ± (distanceY pozitif) â†’ telefonda da yukarÄ± kaydÄ±rma: y2 < y1.
+        // Parmak yukarñ (distanceY pozitif) ƒÅ' telefonda da yukarñ kaydñrma: y2 < y1.
         val s = MirrorLogic.scrollSwipe(0f, 60f, 1920, 720, 1080, 2400)!!
         assertEquals(540, s[0]); assertEquals(1200, s[1])
         assertEquals(1000, s[3])
@@ -51,5 +51,15 @@ class MirrorLogicTest {
         assertFalse(MirrorLogic.pausedForDriving(true, 0.5f))
         assertFalse(MirrorLogic.pausedForDriving(true, null))
         assertFalse(MirrorLogic.pausedForDriving(false, 30f))
+    }
+
+    /** Ayarlar'daki "sÃ¼rerken durdur" anahtarÄ± KAPALIYKEN araÃ§ hareketi gÃ¶rÃ¼ntÃ¼yÃ¼ kesmemeli. */
+    @Test
+    fun `ayar kapaliyken hareket yansitmayi kesmez`() {
+        val ayar = com.hermes.mobile.data.AppSettings()
+        assertTrue("varsayilan: durdurma acik olmali", ayar.mirrorPauseWhileDriving)
+        val kapali = ayar.copy(mirrorPauseWhileDriving = false)
+        assertFalse(MirrorLogic.pausedForDriving(kapali.mirrorPauseWhileDriving, 30f))
+        assertTrue(MirrorLogic.pausedForDriving(ayar.mirrorPauseWhileDriving, 30f))
     }
 }

@@ -53,14 +53,7 @@ class MobileReviewActivity : ComponentActivity() {
         if (mode == "bots") {
             val endpoint = intent.getStringExtra("botEndpoint") ?: "http://127.0.0.1:28765"
             require(endpoint == "http://127.0.0.1:28765")
-            val profile = com.hermes.mobile.data.ServerProfile(id = "workspace-review-only", name = "Kontrollü Dashboard", baseUrl = endpoint, token = "local-review-only")
-            com.hermes.mobile.data.ServerProfileStore(this).apply { upsert(profile); setActiveId(profile.id) }
-            val key = androidx.security.crypto.MasterKey.Builder(this)
-                .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM).build()
-            androidx.security.crypto.EncryptedSharedPreferences.create(this, "bot-framework", key,
-                androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-                .edit().putString("endpoint", endpoint).putString("token", "local-review-only").apply()
+            // Visual fixtures must not replace the user's active Dashboard or token.
         }
         setContent {
             HermesTheme {
@@ -89,7 +82,7 @@ class MobileReviewActivity : ComponentActivity() {
                         if (preview) HermesPanelPreviewScreen(onBack = { preview = false }, onOpenGuide = { preview = false })
                         else MolaGuideScreen(onBack = { finish() }, onPreview = { preview = true }, onOpenSettings = {})
                     } else if (mode == "bots") {
-                        BotFrameworkScreen(profile = com.hermes.mobile.data.ServerProfileStore(this@MobileReviewActivity).active())
+                        BotFrameworkScreen(profile = com.hermes.mobile.data.ServerProfile(id="workspace-review-only",name="Kontrollü test sunucusu",baseUrl="http://127.0.0.1:28765",token="local-review-only"))
                     } else if (mode == "default-link") {
                         MarkdownText("[Bot sohbetinden bağlantıyı aç](https://example.com/hermes-mobile-test)",
                             modifier = Modifier.padding(20.dp))

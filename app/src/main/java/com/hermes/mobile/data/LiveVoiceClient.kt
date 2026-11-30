@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -76,7 +77,7 @@ class LiveVoiceClient(
     // Tur-2 K3(a): yakalanmayan coroutine hatasi izsiz dusmesin.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CrashGuard.handler)
 
-    private val http = OkHttpClient.Builder()
+    private val http = SharedHttp.client.newBuilder()
         .connectTimeout(SocketTuning.RELAY_CONNECT_SECONDS, TimeUnit.SECONDS)
 
         // Röle zaten 20 sn'de bir ping atıyor. İstemci de 20 sn'de bir atıp
@@ -93,12 +94,13 @@ class LiveVoiceClient(
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
-    private var socket: WebSocket? = null
-    private var reconnectAttempt = 0
-    private var recorder: AudioRecord? = null
-    private var player: AudioTrack? = null
-    private var captureJob: Job? = null
-    private var closedByUser = false
+    @Volatile private var socket: WebSocket? = null
+    @Volatile private var reconnectAttempt = 0
+    @Volatile private var recorder: AudioRecord? = null
+    @Volatile private var player: AudioTrack? = null
+    @Volatile private var captureJob: Job? = null
+    @Volatile private var reconnectJob: Job? = null
+    @Volatile private var closedByUser = false
     private var emaSplitter = com.hermes.mobile.assistant.JarvisLogic.SentenceSplitter()
     private var emaSpoke = false
 
@@ -170,7 +172,7 @@ class LiveVoiceClient(
         // Sorgu parametreleri (kimlik YOK — token artık başlıkta, iş #1021 B2).
         val params = ArrayList<String>(6)
         apiKeyOverride?.takeIf { it.isNotBlank() }?.let {
-            params += "api_key=$it"
+            params += "api_key=" + java.net.URLEncoder.encode(it, "UTF-8")
         }
         // Ayarlardan gelenler; boşsa röle kendi varsayılanını kullanır.
         liveModel.takeIf { it.isNotBlank() }?.let {
@@ -195,10 +197,11 @@ class LiveVoiceClient(
 
     fun stop() {
         closedByUser = true
+        reconnectJob?.cancel()
+        reconnectJob = null
         emaVoice?.stop()
         emaSplitter = com.hermes.mobile.assistant.JarvisLogic.SentenceSplitter()
         emaSpoke = false
-        captureJob?.cancel()
         stopCapture()
         stopPlayback()
         socket?.close(1000, "user stopped")
@@ -333,11 +336,13 @@ class LiveVoiceClient(
         rec.startRecording()
         _state.value = State.Listening
 
+        captureJob?.cancel()
         captureJob = scope.launch {
             val buf = ByteArray(CHUNK_BYTES)
-            while (!closedByUser) {
-                val read = rec.read(buf, 0, buf.size)
-                if (read <= 0) continue
+            while (isActive && !closedByUser && recorder === rec) {
+                val read = runCatching { rec.read(buf, 0, buf.size) }.getOrDefault(-1)
+                if (read < 0) break
+                if (read == 0) continue
                 val chunk = if (read == buf.size) buf else buf.copyOf(read)
                 _level.value = rms(chunk)
                 val ws = socket ?: break
@@ -355,11 +360,14 @@ class LiveVoiceClient(
     }
 
     private fun stopCapture() {
-        runCatching {
-            recorder?.stop()
-            recorder?.release()
-        }
+        captureJob?.cancel()
+        captureJob = null
+        val rec = recorder
         recorder = null
+        runCatching {
+            rec?.stop()
+            rec?.release()
+        }
     }
 
     /** Kaba ses seviyesi — dalga çubukları için yeterli. */
@@ -398,7 +406,7 @@ class LiveVoiceClient(
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf * 4)
+            .setBufferSizeInBytes(minBuf.coerceAtLeast(OUTPUT_RATE / 5) * 4)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         track.play()
@@ -435,17 +443,20 @@ class LiveVoiceClient(
         }
 
         // Telefon araçları: röle bunları yürütmüyor, çerçeve bize kadar geliyor.
+        // OkHttp WS okuma iş parçacığını bloke etmemek için scope.launch içinde yürütülür.
         root["toolCall"]?.jsonObject?.get("functionCalls")?.let { calls ->
-            runCatching {
-                calls.jsonArray.forEach { call ->
-                    val obj = call.jsonObject
-                    val name = obj["name"]?.jsonPrimitive?.contentOrNull().orEmpty()
-                    if (!PhoneTools.isPhoneTool(name)) return@forEach
-                    val tools = phoneTools ?: return@forEach
-                    val id = obj["id"]?.jsonPrimitive?.contentOrNull().orEmpty()
-                    val args = obj["args"]?.jsonObject ?: JsonObject(emptyMap())
-                    val result = tools.execute(name, args)
-                    sendToolResponse(id, name, result)
+            scope.launch {
+                runCatching {
+                    calls.jsonArray.forEach { call ->
+                        val obj = call.jsonObject
+                        val name = obj["name"]?.jsonPrimitive?.contentOrNull().orEmpty()
+                        if (!PhoneTools.isPhoneTool(name)) return@forEach
+                        val tools = phoneTools ?: return@forEach
+                        val id = obj["id"]?.jsonPrimitive?.contentOrNull().orEmpty()
+                        val args = obj["args"]?.jsonObject ?: JsonObject(emptyMap())
+                        val result = tools.execute(name, args)
+                        sendToolResponse(id, name, result)
+                    }
                 }
             }
             return
@@ -512,12 +523,19 @@ class LiveVoiceClient(
             DiagLog.i("live", "relay connected (http ${response.code})")
         }
 
-        override fun onMessage(webSocket: WebSocket, text: String) = handleFrame(text)
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            if (webSocket !== socket) return
+            handleFrame(text)
+        }
 
-        override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) =
+        override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+            if (webSocket !== socket) return
             handleFrame(bytes.utf8())
+        }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (webSocket !== socket) return
+            socket = null
             stopCapture()
             stopPlayback()
             if (closedByUser) {
@@ -527,6 +545,7 @@ class LiveVoiceClient(
             // Token/anahtar hataları yeniden denemekle düzelmez — kullanıcıya söyle.
             if (code in FATAL_CODES) {
                 DiagLog.e("live", "fatal close code=$code reason=$reason")
+                router?.end()
                 _error.value = describeClose(code, reason)
                 _state.value = State.Error
                 return
@@ -537,6 +556,8 @@ class LiveVoiceClient(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (webSocket !== socket) return
+            socket = null
             stopCapture()
             stopPlayback()
             if (closedByUser) return
@@ -571,6 +592,7 @@ class LiveVoiceClient(
         if (closedByUser) return
         reconnectAttempt++
         if (reconnectAttempt > MAX_RECONNECT) {
+            router?.end()
             _error.value = "$reason — yeniden bağlanılamadı"
             _state.value = State.Error
             return
@@ -581,7 +603,8 @@ class LiveVoiceClient(
             "reconnecting (attempt $reconnectAttempt)",
         )
         _state.value = State.Connecting
-        scope.launch {
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
             kotlinx.coroutines.delay(delayMs)
             if (closedByUser) return@launch
             socket = http.newWebSocket(openRequest(), Listener())

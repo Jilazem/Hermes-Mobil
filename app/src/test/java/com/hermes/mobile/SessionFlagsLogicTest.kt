@@ -74,7 +74,7 @@ class SessionFlagsLogicTest {
     }
 
     @Test
-    fun `sabitlenen en ustte, sonra yeniden eskiye`() {
+    fun `sabit rozetinden bagimsiz en yeni once`() {
         val sessions = listOf(
             sess("eski", epoch(5)),
             sess("yeni", epoch(0)),
@@ -82,7 +82,7 @@ class SessionFlagsLogicTest {
         )
         val flags = SessionFlags(pinned = setOf("sabit"))
         val sonuc = visibleSessions(sessions, flags, showArchived = false)
-        assertEquals(listOf("sabit", "yeni", "eski"), sonuc.map { it.id })
+        assertEquals(listOf("yeni", "eski", "sabit"), sonuc.map { it.id })
     }
 
     @Test

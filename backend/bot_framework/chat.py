@@ -50,17 +50,25 @@ class LocalResponder:
             )
         )
 
+class UnavailableResponder:
+    def reply(self, bot, messages):
+        raise ChatError('runtime_unavailable','Canlı Hermes çalışma zamanı bağlı değil; örnek yanıt üretilmedi.')
+
 
 class OpenAIResponder:
     """OpenAI uyumlu yerel uç (ör. http://127.0.0.1:8888/v1/chat/completions)."""
 
-    def __init__(self, base_url: str, api_key: str = "", timeout: float = 120.0):
+    def __init__(self, base_url: str, api_key: str = "", timeout: float = 120.0, resolver=None):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key  # yalnız bellekte; bot tanımına/diske yazılmaz
         self.timeout = timeout
+        self.resolver = resolver
 
     def reply(self, bot: Bot, messages: List[Dict[str, str]]) -> str:
-        model = bot.model or "local"
+        if self.resolver is None:
+            raise ChatError('model_unavailable','Hermes model çözümleyicisi yapılandırılmadı.')
+        effective = self.resolver.resolve(bot)
+        model = effective.model
         body = json.dumps(
             {
                 "model": model,

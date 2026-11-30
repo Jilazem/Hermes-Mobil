@@ -41,7 +41,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material3.Surface
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ExpandLess
@@ -90,6 +92,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -234,11 +240,14 @@ fun ChatScreen(
     onToggleAssistantAutoRead: (Boolean) -> Unit = {},
     /** Asistan modundan çık — normal sohbet davranışına dön. */
     onExitAssistantMode: () -> Unit = {},
-    fullChatFlow: Boolean = true,
+    fullChatFlow: Boolean = false,
     onFullChatFlow: (Boolean) -> Unit = {},
     conversationNamespace: String = "local",
     readingEnabled: Boolean = true,
     onRefreshSubagents: () -> Unit = {},
+    onOpenChildSession: (String) -> Unit = {},
+    onBackToFeed: (() -> Unit)? = null,
+    onOpenWebDashboard: (() -> Unit)? = null,
 ) {
     // Sheet burada açılıyor: taslak `draft` bu kompozablda, "satıra dokun →
     // taslağı doldur" akışı (onUsePrompt) ancak burada çalışabilir.
@@ -347,7 +356,7 @@ fun ChatScreen(
     // satır sayısı hatırlanır; takip kapalıyken gelen yeni satırlar
     // okunmamış sayacıdır. Buton en altta değilken HER ZAMAN erişilebilir.
     val scrollScope = rememberCoroutineScope()
-    var seenRows by remember(messageScope) { mutableStateOf(0) }
+    var seenRows by remember(messageScope) { androidx.compose.runtime.mutableIntStateOf(0) }
     LaunchedEffect(followBottom, rows.size) {
         if (followBottom) seenRows = rows.size
     }
@@ -451,27 +460,94 @@ fun ChatScreen(
         }
     }
 
+    var chromeVisible by rememberSaveable(messageScope) { mutableStateOf(false) }
+    var chromeMenuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(chromeVisible, chromeMenuOpen) {
+        if (chromeVisible && !chromeMenuOpen) { kotlinx.coroutines.delay(7_000); chromeVisible = false }
+    }
+    val chromeActionLabel = S.t2("Sohbet araçlarını aç", "Show chat tools")
+    Box(Modifier.fillMaxSize().semantics {
+        customActions = listOf(CustomAccessibilityAction(chromeActionLabel) { chromeVisible = true; true })
+    }.pointerInput(messageScope) {
+        // Observe only the right-edge reveal; leave scrolling, text selection and the left drawer intact.
+        awaitPointerEventScope {
+            var start: androidx.compose.ui.geometry.Offset? = null
+            while (true) {
+                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                val point = event.changes.firstOrNull()
+                if (point == null || event.changes.size != 1) { start = null; continue }
+                if (point.pressed && !point.previousPressed) start = point.position.takeIf { it.x > size.width - 32.dp.toPx() }
+                val origin = start
+                if (origin != null && point.pressed) {
+                    val dx = point.position.x - origin.x
+                    if (dx < -72.dp.toPx() && kotlin.math.abs(point.position.y - origin.y) < -dx * .5f) {
+                        chromeVisible = true; start = null
+                    }
+                }
+                if (!point.pressed) start = null
+            }
+        }
+    }) {
     Column(Modifier.fillMaxSize().imePadding()) {
-        ChatHeader(
-            state,
-            onNewSession,
-            onToggleHandsFree,
-            onOpenModelPicker,
-            onOpenCommands,
-            onOpenProfiles,
-            onOpenReasoning = { reasoningSheet = true },
-            onIntervene = { interventionOpen = true },
-            onFork = onFork,
-            onStop = onStop,
-            activeProfileName,
-            onOpenDrawer = onOpenDrawer,
-            fullChatFlow = fullChatFlow,
-            onFullChatFlow = onFullChatFlow,
-            onContinueInCar = onContinueInCar,
-            onOpenTextTools = { conversationToolsOpen = true },
-        )
 
-        SubagentActivityPanel(state.subagents)
+        val a11yRunning = remember(textContext) {
+            com.hermes.mobile.data.HermesAccessibilityService.isRunning()
+        }
+        if (!a11yRunning) {
+            Surface(
+                color = HermesColors.Surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        com.hermes.mobile.data.HermesAccessibilityService.openPermissionSettings(textContext)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            Icons.Default.Bolt,
+                            contentDescription = null,
+                            tint = HermesColors.Midground,
+                            modifier = Modifier.requiredSize(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = S.t2(
+                                "Asistanın ekrana dokunabilmesi için Erişilebilirlik iznini aç",
+                                "Enable Accessibility for full assistant phone control",
+                            ),
+                            color = HermesColors.TextPrimary,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = S.t2("Aç ↗", "Open ↗"),
+                        color = HermesColors.Midground,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        SubagentActivityPanel(state.subagents, onOpenChildSession = onOpenChildSession)
+        if(onOpenWebDashboard!=null && state.items.filterIsInstance<ChatItem.Notice>().any{it.isError && com.hermes.mobile.unsupportedConversationProtocol(it.text)}) {
+            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                Text(S.t2("Bu sunucu yerel sohbetin bazı komutlarını desteklemiyor. Güncel web arayüzünden devam edebilirsin.","This server does not support some native chat commands. Continue in its current web interface."),style=MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.FilledTonalButton(onClick=onOpenWebDashboard,modifier=Modifier.fillMaxWidth()){Text("Hermes Web’i aç")}
+            }
+        }
         Box(Modifier.weight(1f)) {
             // KALAN-1: geçmiş yüklenirken boş ekran yerine iskelet balonlar
             // (boş-sohbet öneri ekranı ile "henüz gelmedi" karışmasın).
@@ -711,6 +787,25 @@ fun ChatScreen(
             onRemoveAttachment = onRemoveAttachment,
         )
     }
+    if (!chromeVisible) IconButton(
+        onClick = { chromeVisible = true },
+        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(40.dp)
+            .background(HermesColors.Surface, androidx.compose.foundation.shape.CircleShape),
+    ) { Icon(Icons.Default.MoreVert, contentDescription = chromeActionLabel, tint = HermesColors.Midground) }
+    AnimatedVisibility(visible = chromeVisible, modifier = Modifier.align(Alignment.TopCenter)) {
+        Surface(color = HermesColors.Background, shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {
+            ChatHeader(
+                state, onNewSession, onToggleHandsFree, onOpenModelPicker, onOpenCommands, onOpenProfiles,
+                onOpenReasoning = { onOpenReasoning(); reasoningSheet = true }, onIntervene = { interventionOpen = true },
+                onFork = onFork, onStop = onStop, activeProfileName = activeProfileName,
+                onOpenDrawer = onOpenDrawer, fullChatFlow = fullChatFlow, onFullChatFlow = onFullChatFlow,
+                onContinueInCar = onContinueInCar, onOpenTextTools = { conversationToolsOpen = true },
+                onBackToFeed = onBackToFeed, onOpenWebDashboard = onOpenWebDashboard,
+                onMenuVisibility = { chromeMenuOpen = it },
+            )
+        }
+    }
+    }
 
     if (promptsSheet) {
         PromptsSheet(
@@ -836,8 +931,12 @@ private fun ChatHeader(
     onFullChatFlow: (Boolean) -> Unit = {},
     onContinueInCar: () -> Unit = {},
     onOpenTextTools: () -> Unit = {},
+    onBackToFeed: (() -> Unit)? = null,
+    onOpenWebDashboard: (() -> Unit)? = null,
+    onMenuVisibility: (Boolean) -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(menuOpen) { onMenuVisibility(menuOpen) }
     // Tur-4 (P2 #7): model etiketi ve "bağlı" rozeti üst şeritten ÇIKTI.
     // Bağlantı yalnız KOPUNCA görünür (kırmızı "bağlantı yok"); sağlıklı
     // durumda sessiz — Telegram da "bağlıyım" demez.
@@ -851,13 +950,28 @@ private fun ChatHeader(
         ConnectionState.Idle -> S.t2("bağlantı yok", "no connection")
     }
 
+    Column(Modifier.fillMaxWidth()) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
+            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onBackToFeed != null) {
+            IconButton(
+                onClick = onBackToFeed,
+                modifier = Modifier
+                    .testTag("btn_back_to_feed")
+                    .requiredSize(48.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = S.t2("Tüm Akış", "All Feeds"),
+                    tint = HermesColors.Midground,
+                )
+            }
+        }
         // Tur-16: ☰ — oturum çekmecesi (Claude/Grok/Gemini: menü solda).
         // tur22-r1 düzeltme: 48dp KESİN kutu (requiredSize) + testTag — kanıt
         // dökümü artık tıklanabilir düğüm üzerinden deterministik çekilir.
@@ -917,6 +1031,10 @@ private fun ChatHeader(
                 onDismissRequest = { menuOpen = false },
                 containerColor = HermesColors.Surface,
             ) {
+                DropdownMenuItem(
+                    text = { Text(S.t2("Web Konsolu (9120) ↗", "Web Console (9120) ↗")) },
+                    onClick = { menuOpen = false; onOpenWebDashboard?.invoke() },
+                )
                 DropdownMenuItem(
                     text = { Text(S.t2("Ara, sabitlenenler ve dışa aktar", "Search, pins and export")) },
                     onClick = { menuOpen = false; onOpenTextTools() },
@@ -998,6 +1116,7 @@ private fun ChatHeader(
     }
 
     if (state.handsFree) VoiceBanner(state.voiceMode)
+    }
 }
 
 /** Sesli kip açıkken ne yapıldığını gösteren şerit. */
@@ -1357,6 +1476,24 @@ private fun ChatItemView(
     onBubbleAction: (BubbleAction, String) -> Unit = { _, _ -> },
     fullFlow: Boolean = false,
 ) {
+    val noteText = when (item) { is ChatItem.User -> item.text; is ChatItem.Assistant -> item.text; else -> null }
+    val noteKind = noteText?.let(::conversationNoteKind)
+    if (noteKind != null && noteText != null && !fullFlow) {
+        var expanded by rememberSaveable(item.key) { mutableStateOf(false) }
+        val label = when (noteKind) {
+            ConversationNoteKind.Context -> S.t2("Bağlam notu", "Context note")
+            ConversationNoteKind.BackgroundTask -> S.t2("Arka plan görevi", "Background task")
+        }
+        Column(Modifier.fillMaxWidth().background(HermesColors.SurfaceDim, MaterialTheme.shapes.medium).padding(8.dp)) {
+            TextButton(onClick = { expanded = !expanded }) { Text((if (expanded) "▾ " else "▸ ") + label) }
+            if (expanded) {
+                MarkdownText(noteText, color = HermesColors.TextMuted, fontSize = MaterialTheme.typography.bodySmall.fontSize, onOpenLink = onOpenLink)
+                val entry = ChatTextEntry(item.key, if (item is ChatItem.User) "user" else "assistant", noteText)
+                MessageTextActions(noteText, onInspect = { onInspect(entry) }, pinned = pinned, onPin = onPin?.let { { it(entry) } })
+            }
+        }
+        return
+    }
     when (item) {
         is ChatItem.User -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Box(

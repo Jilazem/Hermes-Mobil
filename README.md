@@ -4,7 +4,11 @@
 
 An Android companion for a self-hosted [Hermes Agent](https://github.com/NousResearch/hermes-agent). Continue desktop conversations, open your agents, follow delegated work, preview documents, talk to your assistant and run small phone automations from one app.
 
-**7.6.1 preview · Kotlin / Jetpack Compose · Android 8.0+**
+**8.0 preview · Kotlin / Jetpack Compose · Android 8.0+**
+
+The current feature branch adds an in-app **Hermes Web** entry for the gateway's 9150 web interface, while retaining native phone tools, macros and Android integrations. This is especially useful when a newer gateway no longer exposes the legacy RPC methods used by the native chat. The web interface uses its own server sign-in; native tokens are not injected into page scripts. See [web integration and verification limits](docs/studio/WEBAPP-9150.md).
+
+The mobile web workspace has its own compact header, themed action sheets and four original dark appearances: Hermes, Sade, Sıcak and Gece. Pull from the left edge for conversations and bots, or from the right for the side panel; reverse the gesture to close it. Menu alternatives remain available. Appearance choices stay on the phone and do not alter the desktop account's theme.
 
 [Features](#features) · [Get started](#get-started) · [Build](#build-from-source) · [Credits](CREDITS.md) · [English introduction](docs/ANNOUNCEMENT.en.md) · [Türkçe](README.tr.md)
 

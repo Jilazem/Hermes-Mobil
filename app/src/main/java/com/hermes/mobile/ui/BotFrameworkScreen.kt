@@ -1,5 +1,7 @@
 package com.hermes.mobile.ui
 
+import com.hermes.mobile.ui.theme.HermesColors
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -186,13 +188,13 @@ internal fun LegacyBotFrameworkScreen(onOpenSettings: () -> Unit = {}) {
                     Row {
                         TextButton(enabled = !busy, onClick = { selected = null; session = null }) { Text(S.t2("Liste", "List")) }
                         TextButton(enabled = !busy, onClick = { session = null }) { Text(S.t2("Yeni sohbet", "New chat")) }
-                        TextButton(onClick = { personaInfo = true }) { Text("Persona") }
+                        TextButton(onClick = { personaInfo = true }) { Text(S.t2("Kişilik", "Persona")) }
                     }
                     history.forEach { old -> TextButton(enabled = !busy, onClick = { act {
                         session = botChatSession(requireNotNull(api).request("GET", "/api/sessions/${botApiSegment(botSessionId(old))}"))
                     } }) { Text(S.t2("Oturum · ${old.text("created_at")}", "Session · ${old.text("created_at")}")) } }
                     session?.let { botVisibleMessages(it).forEach { msg ->
-                        Text(msg.text("role"), style = MaterialTheme.typography.labelMedium)
+                        Text(com.hermes.mobile.ui.bots.BotLocalization.roleDisplayName(msg.text("role")), style = MaterialTheme.typography.labelMedium)
                         MarkdownText(msg.text("content").ifBlank { msg.text("text") })
                     } }
                     var message by remember(selected) { mutableStateOf("") }
@@ -231,7 +233,7 @@ internal fun LegacyBotFrameworkScreen(onOpenSettings: () -> Unit = {}) {
                     bots.forEach { bot -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                         Text("${bot.text("emoji")} ${bot.text("name")}")
                         Text(bot.text("persona").take(80))
-                        Text((bot["tools"] as? JsonArray)?.joinToString { it.jsonPrimitive.content }.orEmpty())
+                        Text((bot["tools"] as? JsonArray)?.joinToString(", ") { com.hermes.mobile.ui.bots.BotLocalization.toolDisplayName(it.jsonPrimitive.content) }.orEmpty())
                         Row {
                             TextButton(enabled = !busy, onClick = { act {
                                 history = requireNotNull(api).request("GET", "/api/sessions?bot_id=${botApiSegment(bot.text("id"))}").rows("sessions")
@@ -281,14 +283,20 @@ internal fun BotDefinitionEditor(bot: JsonObject, catalog: List<JsonObject>, bus
     var name by remember(bot) { mutableStateOf(bot.text("name")) }
     var emoji by remember(bot) { mutableStateOf(bot.text("emoji").ifBlank { "🤖" }) }
     var persona by remember(bot) { mutableStateOf(bot.text("persona")) }
-    var model by remember(bot) { mutableStateOf(bot.text("model")) }
+    var model by remember(bot) { mutableStateOf(bot.text("model_override").ifBlank { bot.text("model") }) }
+    var provider by remember(bot) { mutableStateOf(bot.text("provider_override")) }
+    var inherit by remember(bot) { mutableStateOf(bot.text("model_binding") != "override" && model.isBlank()) }
     var think by remember(bot) { mutableStateOf(bot.text("think_mode").ifBlank { "off" }) }
     var welcome by remember(bot) { mutableStateOf(bot.text("welcome_message")) }
+    var voiceId by remember(bot) { mutableStateOf(bot.text("voice_id")) }
+    var avatarColor by remember(bot) { mutableStateOf(bot.text("avatar_color").ifBlank{"theme"}) }
+    var avatarStyle by remember(bot) { mutableStateOf(bot.text("avatar_style").ifBlank{"auto"}) }
+    var executionTarget by remember(bot) { mutableStateOf(bot.text("execution_target").ifBlank { "server" }) }
     var tools by remember(bot) { mutableStateOf((bot["tools"] as? JsonArray)?.map { it.jsonPrimitive.content }?.toSet().orEmpty()) }
     var validation by remember { mutableStateOf("") }
     OutlinedTextField(name, { name = it }, label = { Text(S.t2("Ad · 1–48", "Name · 1–48")) }, enabled = !busy)
     OutlinedTextField(emoji, { emoji = it }, label = { Text(S.t2("Emoji · en çok 8", "Emoji · up to 8")) }, enabled = !busy)
-    OutlinedTextField(persona, { persona = it }, label = { Text(S.t2("Persona · ${persona.codePointCount(0, persona.length)}/8000", "Persona · ${persona.codePointCount(0, persona.length)}/8000")) }, enabled = !busy)
+    OutlinedTextField(persona, { persona = it }, label = { Text(S.t2("Kişilik / Rol · ${persona.codePointCount(0, persona.length)}/8000", "Persona · ${persona.codePointCount(0, persona.length)}/8000")) }, enabled = !busy)
     if (serverError.isNotBlank() || validation.isNotBlank()) Text(validation.ifBlank { serverError }, color = MaterialTheme.colorScheme.error)
     Text(S.t2("Yetenekler · ${tools.size}/12", "Skills · ${tools.size}/12"))
     catalog.forEach { tool -> Row {
@@ -296,12 +304,60 @@ internal fun BotDefinitionEditor(bot: JsonObject, catalog: List<JsonObject>, bus
             tools = if (checked) tools + tool.text("key") else tools - tool.text("key")
         }); Text(tool.text("label"))
     } }
-    OutlinedTextField(model, { model = it }, label = { Text(S.t2("Model · boş = oturum modeli · en çok 120", "Model · blank = session model · up to 120")) }, enabled = !busy)
-    Row { listOf("off", "low", "medium", "high").forEach { mode -> FilterChip(selected = think == mode, enabled = !busy, onClick = { think = mode }, label = { Text(mode) }) } }
+    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+        Switch(inherit,{inherit=it},enabled=!busy)
+        Text("Hermes varsayılanını kullan",Modifier.padding(start=8.dp))
+    }
+    Text(if(inherit) "Sağlayıcı, model ve düşünme düzeyi her çağrıda Hermes’ten alınır." else "Bu botun modeli global değişiklikleri izlemez.",style=MaterialTheme.typography.bodySmall)
+    if(!inherit) {
+        OutlinedTextField(provider,{provider=it},label={Text("Sağlayıcı")},enabled=!busy,singleLine=true)
+        OutlinedTextField(model, { model = it }, label = { Text("Model") }, enabled = !busy,singleLine=true)
+        Row { listOf("off", "low", "medium", "high").forEach { mode -> FilterChip(selected = think == mode, enabled = !busy, onClick = { think = mode }, label = { Text(mode) }) } }
+        TextButton(onClick={inherit=true;provider="";model=""}) { Text("Sıfırla → Hermes varsayılanı") }
+    }
+    Spacer(Modifier.height(4.dp))
+    Text(S.t2("Çalışma Yeri", "Execution Target"), style = MaterialTheme.typography.labelSmall, color = HermesColors.TextSecondary)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(
+            "server" to S.t2("Sunucu", "Server"),
+            "phone" to S.t2("Yalnızca Telefon", "Phone Only"),
+            "hybrid" to S.t2("Hibrit", "Hybrid"),
+        ).forEach { (tKey, tLabel) ->
+            FilterChip(
+                selected = executionTarget == tKey,
+                enabled = !busy,
+                onClick = { executionTarget = tKey },
+                label = { Text(tLabel) }
+            )
+        }
+    }
+    if (executionTarget == "phone") {
+        Text(
+            S.t2(
+                "Telefonda yerel dosya, bildirim, kamera, ses ve otomasyon araçları çalışır. Cihazda yerel LLM yoksa metin üretimi için hibrit/sunucu önerilir.",
+                "Local files, notifications, camera and tools run on phone. If no local LLM is present, hybrid/server is recommended.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = HermesColors.TextMuted,
+        )
+    }
     OutlinedTextField(welcome, { welcome = it }, label = { Text(S.t2("Karşılama · en çok 500", "Welcome · up to 500")) }, enabled = !busy)
+    com.hermes.mobile.ui.bots.BotVoiceFaceSettings(voiceId,avatarColor,avatarStyle,{voiceId=it},{avatarColor=it},{avatarStyle=it})
     Row {
         Button(enabled = !busy, onClick = {
-            try { onSave(botDefinition(name, emoji, persona, model, think, welcome, tools)) }
+            try {
+                require(inherit || (provider.isNotBlank() && model.isNotBlank())) { "Özel seçim için sağlayıcı ve model gerekli." }
+                val definition=botDefinition(name, emoji, persona, if(inherit) "" else model, think, welcome, tools, executionTarget)
+                onSave(buildJsonObject {
+                    definition.forEach { (key,value)->put(key,value) }
+                    put("model_binding",if(inherit) "inherit" else "override")
+                    put("provider_override",if(inherit) JsonNull else JsonPrimitive(provider))
+                    put("model_override",if(inherit) JsonNull else JsonPrimitive(model))
+                    put("reasoning_override",if(inherit) JsonNull else JsonPrimitive(think))
+                    put("fallback_policy","none")
+                    put("voice_id",voiceId);put("avatar_color",avatarColor);put("avatar_style",avatarStyle)
+                })
+            }
             catch (e: IllegalArgumentException) { validation = e.message.orEmpty() }
         }) { Text(S.t2("Kaydet", "Save")) }
         TextButton(enabled = !busy, onClick = onCancel) { Text(S.t2("Vazgeç", "Cancel")) }

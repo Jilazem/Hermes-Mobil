@@ -8,6 +8,7 @@ import androidx.car.app.HostInfo
 import androidx.car.app.validation.HostValidator
 import com.google.android.apps.auto.sdk.CarActivity
 import com.google.android.apps.auto.sdk.CarActivityService
+import com.hermes.mobile.R
 
 /** The same legacy discovery contract as the selected Mola source, with a caller gate. */
 class LegacyMolaCarService : CarActivityService() {
@@ -15,7 +16,7 @@ class LegacyMolaCarService : CarActivityService() {
     override fun onBind(intent: Intent): IBinder? {
         val delegate = super.onBind(intent) ?: return null
         val validator = HostValidator.Builder(this)
-            .addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample).build()
+            .addAllowedHosts(R.array.hermes_car_hosts_allowlist).build()
         return CheckedCarBinder(delegate) { uid ->
             uid == android.os.Process.myUid() || packageManager.getPackagesForUid(uid).orEmpty().any { pkg ->
                 runCatching { validator.isValidHost(HostInfo(pkg, uid)) }.getOrDefault(false)

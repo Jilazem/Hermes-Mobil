@@ -63,3 +63,8 @@ The following acknowledgements are retained from the earlier implementation reco
 Credits do not replace source-distribution, model or SDK obligations. Do not describe a combined binary containing these components as exclusively MIT-licensed. All trademarks belong to their respective owners; no affiliation or endorsement is implied.
 
 Publication adaptation: nineteen private IPv4 address occurrences in IntruderCam, Remote_Filemanager and Wake_PC were replaced with the documentation address `192.0.2.1`. Configure your own network targets before use. Remote file-management templates are source examples, are imported paused, and are not executed by publication.
+# Bots Studio 8.0 additions
+
+The offline Studio catalog is adapted from [cobusgreyling/grok-bot-templates](https://github.com/cobusgreyling/grok-bot-templates), pinned at `4f3f28b4e6578cd227ff7f4b78ec91d15fd091b5`, under MIT. The original license is retained in `third_party/grok-bot-templates/LICENSE` and in Android assets. Original YAML contracts and source hashes are preserved as inert reference data. This does not bundle Grok's runtime, authorize external plugins, or imply affiliation with xAI. Candy companions are original Canvas drawings. See `docs/studio/IMPLEMENTATION.md` for feature and acceptance limits.
+
+The November 10 mobile-client comparison used [Kyllene](https://github.com/Giton22/kyllene) (MIT) as an architecture and usability reference for canonical Hermes conversations and bot discovery. No Kyllene source was copied into the session/UI changes. Additional comparisons and license boundaries are recorded in `docs/studio/MOBILE-RESEARCH-2026-11-10.md`.

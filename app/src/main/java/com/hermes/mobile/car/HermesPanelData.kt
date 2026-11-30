@@ -1,6 +1,7 @@
 package com.hermes.mobile.car
 
 import android.content.Context
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import com.hermes.mobile.data.HermesClient
 import com.hermes.mobile.data.HermesSession
@@ -12,11 +13,79 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** Pixel safe-area insets computed from Android Auto's stableArea / visibleArea callbacks. */
+data class PanelSafeInsets(
+    val leftPx: Int = 0,
+    val topPx: Int = 0,
+    val rightPx: Int = 0,
+    val bottomPx: Int = 0,
+)
+
+/** NavigationTemplate action kinds built for HermesPanelScreen (strictly <= 4 actions). */
+enum class PanelActionKind { BACK, SPEAK, SESSIONS, READ_ANSWER, STOP_SESSION, REFRESH }
+
 /** A private presentation renders only Hermes content, without screen capture. */
 internal object PanelContentLogic {
     // Mola's flags=10 means PRESENTATION (2) | OWN_CONTENT_ONLY (8), not PUBLIC (1).
     const val DISPLAY_FLAGS = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
         DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+
+    /** Car App Library hard limit for NavigationTemplate ActionStrip. */
+    const val MAX_NAVIGATION_ACTIONS = 4
+
+    /**
+     * Computes safe-area padding in pixels from Android Auto's [stableArea] (preferred)
+     * or [visibleArea], clamped to at most 1/3 of each surface dimension so a malformed
+     * host rect can never collapse readable driving content.
+     */
+    fun computeSafeInsets(
+        surfaceWidth: Int,
+        surfaceHeight: Int,
+        visibleArea: Rect?,
+        stableArea: Rect?,
+    ): PanelSafeInsets {
+        if (surfaceWidth <= 0 || surfaceHeight <= 0) return PanelSafeInsets()
+        val rect = stableArea?.takeIf { it.width() > 0 && it.height() > 0 }
+            ?: visibleArea?.takeIf { it.width() > 0 && it.height() > 0 }
+            ?: return PanelSafeInsets()
+        val maxH = surfaceWidth / 3
+        val maxV = surfaceHeight / 3
+        return PanelSafeInsets(
+            leftPx = rect.left.coerceIn(0, maxH),
+            topPx = rect.top.coerceIn(0, maxV),
+            rightPx = (surfaceWidth - rect.right).coerceIn(0, maxH),
+            bottomPx = (surfaceHeight - rect.bottom).coerceIn(0, maxV),
+        )
+    }
+
+    /**
+     * Returns the ordered actions for [HermesPanelScreen]'s NavigationTemplate ActionStrip.
+     * Always bounded to at most [MAX_NAVIGATION_ACTIONS] (4) to satisfy CAL driving constraints.
+     */
+    fun navigationActions(
+        fullScreenDriving: Boolean,
+        stackDepth: Int,
+        hasAssistantAnswer: Boolean,
+        hasActiveSession: Boolean,
+    ): List<PanelActionKind> {
+        val list = mutableListOf<PanelActionKind>()
+        if (fullScreenDriving && stackDepth <= 1) {
+            list += PanelActionKind.SPEAK
+            list += PanelActionKind.SESSIONS
+            if (hasAssistantAnswer) list += PanelActionKind.READ_ANSWER
+            list += PanelActionKind.REFRESH
+        } else {
+            list += PanelActionKind.BACK
+            list += PanelActionKind.SPEAK
+            if (hasAssistantAnswer) {
+                list += PanelActionKind.READ_ANSWER
+            } else if (hasActiveSession && !fullScreenDriving) {
+                list += PanelActionKind.STOP_SESSION
+            }
+            list += PanelActionKind.REFRESH
+        }
+        return list.take(MAX_NAVIGATION_ACTIONS)
+    }
 
     fun session(sessions: List<HermesSession>, selectedId: String?): HermesSession? =
         if (selectedId != null) sessions.firstOrNull { it.id == selectedId }

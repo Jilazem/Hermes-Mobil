@@ -26,6 +26,33 @@ class FakeRPC:
 
 
 class DashboardHubTest(unittest.TestCase):
+    def test_loopback_rpc_does_not_use_system_proxy(self):
+        import sys
+        from unittest.mock import patch
+        from bot_framework.dashboard_hub import DashboardRPC
+        captured={}
+        def connect(url,**options):captured.update(url=url,**options);return SimpleNamespace(close=lambda:None)
+        with patch.dict(sys.modules,{'websocket':SimpleNamespace(create_connection=connect)}):
+            DashboardRPC('ws://127.0.0.1:9120/api/ws','unit-token').close()
+        self.assertIn('127.0.0.1',captured['http_no_proxy'])
+        self.assertTrue(captured['suppress_origin'])
+    def test_phone_status_uses_bearer_on_loopback_and_normalizes_connected(self):
+        from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+        from bot_framework.dashboard_hub import read_phone_status
+        captured=[]
+        class PhoneHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                captured.append(self.headers.get('Authorization'))
+                body=b'{"online":true,"device":"fixture"}'
+                self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+            def log_message(self,*args):pass
+        server=ThreadingHTTPServer(('127.0.0.1',0),PhoneHandler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            result=read_phone_status('unit-token','http://127.0.0.1:'+str(server.server_port))
+            self.assertTrue(result['connected']);self.assertEqual(['Bearer unit-token'],captured)
+            with self.assertRaises(ValueError):read_phone_status('unit-token','https://example.org')
+        finally:server.shutdown();server.server_close();thread.join(3)
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.token = Path(self.temp.name)/'env'

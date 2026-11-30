@@ -79,8 +79,15 @@ class GatewayWsClient(
     private val nextId = AtomicLong(0)
     private val pending = mutableMapOf<String, CompletableDeferred<JsonElement?>>()
     private val pendingLock = Any()
+    internal val pendingRequestCount: Int get() = synchronized(pendingLock) { pending.size }
     private val sessionBindings = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val executionGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile private var canonicalBackend = false
+
+    private fun rememberProtocol(value:JsonElement?) {
+        val info=(value as? JsonObject)?.get("info") as? JsonObject
+        if((info?.get("desktop_protocol") as? JsonPrimitive)?.content=="hermes-gateway-v1")canonicalBackend=true
+    }
 
     /** Only server-issued generations may fence Stop; never guess or advance a rejected fence. */
     private fun rememberExecutionGeneration(value: JsonObject?, fallbackSessionId: String? = null) {
@@ -99,6 +106,7 @@ class GatewayWsClient(
     fun storedSessionId(runtimeId: String): String = sessionBindings[runtimeId] ?: runtimeId
 
     private fun bindSession(result: JsonElement?, requestedId: String): String {
+        rememberProtocol(result)
         val binding = SessionBinding.parse(result, requestedId)
         sessionBindings[binding.runtimeId] = binding.storedId
         // M1c: bağlandıktan sonra bu soket artık bu oturumun — yeniden bağlanma
@@ -125,6 +133,7 @@ class GatewayWsClient(
             if (closeOnDisconnect) put("close_on_disconnect", JsonPrimitive(true))
         }
         val result = request("session.create", params)
+        rememberProtocol(result)
         val binding = SessionBinding.parse(result, "")
         sessionBindings[binding.runtimeId] = binding.storedId
         freshWanted.set(false)
@@ -133,6 +142,7 @@ class GatewayWsClient(
     }
 
     suspend fun attachSession(runtimeId: String, storedId: String = storedSessionId(runtimeId), agentProfile: String? = null): String {
+        check(awaitOpen()) { "Hermes bağlantısı henüz kurulamadı. Aynı sohbeti yeniden deneyin." }
         return restoreConversation(runtimeId, storedId, ::activateSession) { durable ->
             // A new WebSocket has no runtime binding. Locate the existing live conversation across
             // profiles before asking the default profile's database to restore a durable key.
@@ -141,7 +151,7 @@ class GatewayWsClient(
         }
     }
 
-    private val http = OkHttpClient.Builder()
+    private val http = SharedHttp.client.newBuilder()
         .connectTimeout(SocketTuning.GATEWAY_CONNECT_SECONDS, TimeUnit.SECONDS)
         // Aynı zamanda "pong bütçesi": OkHttp, pong pingInterval içinde gelmezse
         // bağlantıyı ölü sayar. Tur-10'da 20→15 sn: algılama gecikmesi ~5 sn
@@ -149,6 +159,9 @@ class GatewayWsClient(
         .pingInterval(SocketTuning.GATEWAY_PING_SECONDS, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
+
+    @Volatile private var candidateIndex = 0
+    @Volatile private var currentHttpBase: String = profile.activeUrl ?: profile.normalizedUrl
 
     private var socket: WebSocket? = null
     private var closedByUser = false
@@ -173,6 +186,10 @@ class GatewayWsClient(
 
     /** v6.4 test gözlemi: güncel deneme sayısı (onOpen sıfırlamamalı). */
     internal val reconnectAttempts: Int get() = reconnectAttempt
+
+    /** v6.4 tanılama: başlangıçtan beri en az bir kez açıldı mı + ardışık 401/403 sayısı. */
+    @Volatile private var everOpened = false
+    private var consecutiveAuthRejects = 0
 
     /** v6.4 tanılama: son açılıştan bu yana geçen süre (lifetimeMs hesabı). */
     private val openedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -282,16 +299,37 @@ class GatewayWsClient(
      * HEM de başlıkta gönderilir; başlık HTTP/REST kanalları ve ileride
      * sorguyu bırakacak sunucu sürümleri için korunur.
      */
+    private fun wsCandidateBases(): List<String> {
+        val active = profile.activeUrl
+        val all = profile.candidates
+        if (all.isEmpty()) return listOf(profile.normalizedUrl).filter { it.isNotBlank() }
+        return if (active != null && active in all) listOf(active) + all.filterNot { it == active } else all
+    }
+
+    private fun selectedWsUrl(): String {
+        val bases = wsCandidateBases()
+        if (bases.isEmpty()) return profile.apiWsUrl
+        val chosen = bases[candidateIndex % bases.size]
+        currentHttpBase = chosen
+        return EndpointNormalizer.normalize(chosen)?.apiWsUrl
+            ?: (chosen.replaceFirst("https://", "wss://", ignoreCase = true)
+                .replaceFirst("http://", "ws://", ignoreCase = true) + EndpointNormalizer.API_WS_PATH)
+    }
+
     fun openRequest(): Request {
-        // B3 (v6.3): adres kararı TEK yerde — ServerProfile.apiWsUrl
-        // (EndpointNormalizer). OkHttp `HttpUrl` yalnız http/https kabul eder;
-        // ws/wss → http/https çevrilir. `/api/ws` yolu burada EKLENMEZ, çünkü
-        // normalizer zaten ekliyor (çift `/api/ws/api/ws` 404'ü kapandı).
-        val httpUrl = profile.apiWsUrl
+        // B3 (v6.3): adres kararı TEK yerde — EndpointNormalizer.
+        // OkHttp `HttpUrl` yalnız http/https kabul eder; ws/wss → http/https çevrilir.
+        val wsUrl = if (candidateIndex == 0) {
+            currentHttpBase = profile.activeUrl ?: profile.normalizedUrl
+            profile.apiWsUrl
+        } else {
+            selectedWsUrl()
+        }
+        val httpUrl = wsUrl
             .replaceFirst("wss://", "https://", ignoreCase = true)
             .replaceFirst("ws://", "http://", ignoreCase = true)
         val base = httpUrl.toHttpUrlOrNull()
-            ?: throw IllegalArgumentException("geçersiz ws adresi: ${profile.apiWsUrl}")
+            ?: throw IllegalArgumentException("geçersiz ws adresi: $wsUrl")
         val url = base.newBuilder()
             .addQueryParameter("token", profile.token)
             .apply {
@@ -392,16 +430,15 @@ class GatewayWsClient(
             put("params", params)
         }
 
-        if (!sock.send(frame.toString())) {
+        val result = try {
+            check(sock.send(frame.toString())) { "çerçeve gönderilemedi: $method" }
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: throw IllegalStateException("$method — ${timeoutMs / 1000}s içinde yanıt yok")
+        } finally {
+            // A chat switch cancels its awaiting coroutine too. Always release
+            // the request so a late reply cannot retain an abandoned waiter.
             synchronized(pendingLock) { pending.remove(id) }
-            throw IllegalStateException("çerçeve gönderilemedi: $method")
         }
-
-        val result = withTimeoutOrNull(timeoutMs) { deferred.await() }
-            ?: run {
-                synchronized(pendingLock) { pending.remove(id) }
-                throw IllegalStateException("$method — ${timeoutMs / 1000}s içinde yanıt yok")
-            }
         if (requestSocketGeneration == socketGeneration) {
             rememberExecutionGeneration(result as? JsonObject, (params["session_id"] as? JsonPrimitive)?.content)
         }
@@ -429,6 +466,8 @@ class GatewayWsClient(
             buildJsonObject {
                 put("session_id", JsonPrimitive(sessionId))
                 put("text", JsonPrimitive(text))
+                // Canonical authority requires a distinct admission id. Never retry the user turn.
+                if(canonicalBackend)put("submission_id",JsonPrimitive(java.util.UUID.randomUUID().toString()))
             },
         )
     }
@@ -653,20 +692,30 @@ class GatewayWsClient(
                 .decodeFromJsonElement(SessionHistoryResponse.serializer(), result)
                 .messages
                 .map { it.toSessionMessage() }
-        }.onFailure {
-            DiagLog.w("ws", "session.history cozulemedi (sid=$sessionId): ${it.message}")
-        }.getOrDefault(emptyList())
+        }.getOrElse { error ->
+            DiagLog.w("ws", "session.history biçimi çözülemedi: ${error.javaClass.simpleName}")
+            throw java.io.IOException("Hermes sohbet geçmişini tanınmayan bir biçimde gönderdi.",error)
+        }
     }
 
     /** Canlı bir oturuma bağlanır — öncekini kapatmaz. */
     suspend fun activateSession(sessionId: String): String {
-        val result = request(
+        val result = try { request(
             "session.activate",
             buildJsonObject {
                 put("session_id", JsonPrimitive(sessionId))
                 put("omit_messages", JsonPrimitive(true))
             },
-        )
+        ) } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            // Canonical hermes-gateway-v1 attaches by durable resume; it does not serve
+            // the standalone TUI's activate verb. Never retry a submitted user prompt.
+            if (error.message.orEmpty().contains("unknown method: session.activate", ignoreCase = true)) {
+                canonicalBackend=true
+                return resumeSession(storedSessionId(sessionId))
+            }
+            throw error
+        }
         return bindSession(result, storedSessionId(sessionId))
     }
 
@@ -828,7 +877,7 @@ class GatewayWsClient(
      * yeni bir `scope.launch` açıyordu; çift plan → çift açılış → çift iptal →
      * yeni onFailure… kendini besleyen döngü (teşhis madde 3).
      */
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(minDelayMs: Long = 0L) {
         if (closedByUser) return
         if (reconnectJob?.isActive == true) {
             wsDiag("WS reconnect zaten planlı → ikinci plan yok (attempt=$reconnectAttempt)")
@@ -838,7 +887,7 @@ class GatewayWsClient(
         // değiştiyse (araya başka bir açılış girdiyse) açılış iptal edilir.
         val gen = socketGeneration
         reconnectAttempt++
-        val backoffMs = WsBackoff.delayMs(reconnectAttempt)
+        val backoffMs = maxOf(WsBackoff.delayMs(reconnectAttempt), minDelayMs)
         _connection.value = ConnectionState.Reconnecting(reconnectAttempt, backoffMs)
         wsDiag("WS reconnect #$reconnectAttempt in ${backoffMs}ms (gen=$gen)")
         reconnectScheduleCount++
@@ -867,11 +916,17 @@ class GatewayWsClient(
                 return
             }
             val wasReconnect = reconnectAttempt > 0
+            everOpened = true
+            consecutiveAuthRejects = 0
             // v6.4 madde C: burada reconnectAttempt SIFIRLANMAZ — sıfırlamak
             // backoff'u (1→2→4→8→15) hiç devreye sokmuyordu (teşhis madde 4).
             // Sıfırlama yalnız 30 sn kararlı açık kaldıktan sonra (stabilityJob).
             openedAtMs.set(System.currentTimeMillis())
             lastOpenAt = System.currentTimeMillis()
+            if (currentHttpBase.isNotBlank()) {
+                ServerProfile.remember(profile.id, currentHttpBase)
+                AddressHealth.noteSuccess(profile.id, currentHttpBase)
+            }
             readySeen.set(false)
             startKeepalive()
             // J1 KÖK NEDEN: 101 = taşıma hazır. `gateway.ready` yalnız bir BİLGİ
@@ -990,12 +1045,27 @@ class GatewayWsClient(
             journal(reason, response?.code)
             failAllPending(reason)
             if (response?.code == 401 || response?.code == 403) {
-                // Kimlik reddi (yanlış token): aynı bilgiyle yeniden denemek
-                // boşuna — 4401/1008 kapanış kodlarıyla aynı sınıf (bkz.
-                // WsCloseCodes.isFatalForRetry). Durum Error olarak kalır,
-                // kullanıcı Ayarlar'dan tokenı düzeltir.
-                DiagLog.w("ws", "kimlik reddi http=${response.code}; otomatik yeniden deneme yok")
+                consecutiveAuthRejects++
+                val transientAuth = (response.code == 403 || everOpened) && consecutiveAuthRejects <= 6
+                if (transientAuth) {
+                    val bases = wsCandidateBases()
+                    if (bases.size > 1) {
+                        candidateIndex = (candidateIndex + 1) % bases.size
+                    }
+                    DiagLog.w("ws", "kimlik/kapı reddi http=${response.code} (${consecutiveAuthRejects}/6) — yeniden denenecek")
+                    scheduleReconnect(minDelayMs = 10_000L)
+                } else {
+                    // Kimlik reddi (yanlış token): aynı bilgiyle yeniden denemek
+                    // boşuna — 4401/1008 kapanış kodlarıyla aynı sınıf (bkz.
+                    // WsCloseCodes.isFatalForRetry). Durum Error olarak kalır,
+                    // kullanıcı Ayarlar'dan tokenı düzeltir.
+                    DiagLog.w("ws", "kimlik reddi http=${response.code}; otomatik yeniden deneme yok")
+                }
             } else {
+                val bases = wsCandidateBases()
+                if (bases.size > 1) {
+                    candidateIndex = (candidateIndex + 1) % bases.size
+                }
                 scheduleReconnect()
             }
         }

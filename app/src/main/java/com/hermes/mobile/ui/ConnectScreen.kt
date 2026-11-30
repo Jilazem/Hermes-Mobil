@@ -279,6 +279,7 @@ fun ProfileEditorDialog(
     var token by remember { mutableStateOf(initial.token) }
     var note by remember { mutableStateOf(initial.note) }
     var remote by remember { mutableStateOf(initial.remoteUrl) }
+    var webAddress by remember { mutableStateOf(initial.webappUrlConfig) }
     var tokenVisible by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -304,7 +305,7 @@ fun ProfileEditorDialog(
                     value = url,
                     onValueChange = { url = it },
                     label = { Text(S.t2("Adres", "Address")) },
-                    placeholder = { Text("http://192.168.140.20:9150") },
+                    placeholder = { Text("http://192.168.1.101:9120") },
                     singleLine = true,
                 )
                 // B3 (v6.3): "Örnek profil" uyarısı yalnız profil gerçekten
@@ -342,7 +343,7 @@ fun ProfileEditorDialog(
                     value = remote,
                     onValueChange = { remote = it },
                     label = { Text(S.t2("Uzak adres (ev dışı)", "Remote address (off-network)")) },
-                    placeholder = { Text("https://hermes.example.com") },
+                    placeholder = { Text("https://hermes.winterfell07.keenetic.pro") },
                     singleLine = true,
                 )
                 Text(
@@ -356,12 +357,21 @@ fun ProfileEditorDialog(
                     color = HermesColors.TextFaint,
                     style = MaterialTheme.typography.labelSmall,
                 )
+                OutlinedTextField(
+                    value=webAddress,onValueChange={webAddress=it},
+                    label={Text(S.t2("Web arayüzü adresi (isteğe bağlı)","Web interface address (optional)"))},
+                    singleLine=true,
+                    isError=!com.hermes.mobile.data.webEntrySettingIsValid(webAddress),
+                    supportingText={Text(if(com.hermes.mobile.data.webEntrySettingIsValid(webAddress))
+                        S.t2("Boşsa seçili bağlantı kullanılır. Web için ayrı HTTPS adresi girebilirsin.","Leave blank to follow the selected connection, or set a dedicated HTTPS web address.")
+                        else S.t2("Geçerli HTTPS veya yerel ağ adresi gir. Anahtar, şifre ve sorgu ekleme.","Enter HTTPS or a private-network URL without credentials or query parameters."))},
+                )
                 // Tur-10 (F3): "adres düzenleme netliği" — kullanıcı hangi
                 // adresin denendiğini, hangisinin art arda başarısız olduğu için
                 // KISA SÜRE devre dışı bırakıldığını ve ne zaman yeniden
                 // deneneceğini burada görür. Adresler SİLİNMEZ; "şimdi dene"
                 // düğmesi bekleyen süreyi sıfırlar.
-                var healthTick by remember { mutableStateOf(0) }
+                var healthTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 Text(
                     S.t2("Adres deneme durumu", "Address attempt status"),
                     color = HermesColors.TextSecondary,
@@ -413,7 +423,7 @@ fun ProfileEditorDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotBlank() && url.length > 8,
+                enabled = name.isNotBlank() && url.length > 8 && com.hermes.mobile.data.webEntrySettingIsValid(webAddress),
                 onClick = {
                     onConfirm(
                         initial.copy(
@@ -422,6 +432,7 @@ fun ProfileEditorDialog(
                             token = token.trim(),
                             note = note.trim(),
                             remoteUrl = remote.trim(),
+                            webappUrlConfig=webAddress.trim(),
                         )
                     )
                 },

@@ -55,7 +55,14 @@ class AwaitReplyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // 1) SİSTEM SÖZLEŞMESİ: startForegroundService'ten sonra 5 sn içinde
         //    startForeground ZORUNLU. İlk ifade bu; koşullu değil.
-        val started = runCatching { startForeground(FG_ID, notification()) }
+        val started = runCatching {
+            val n = notification()
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                startForeground(FG_ID, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(FG_ID, n)
+            }
+        }
         if (started.isFailure) {
             // Bildirim/kanal kurulamadıysa servisi ayakta tutmanın anlamı yok;
             // sistemin zamanlayıcısı da hemen düşsün (tur-5 kararı korundu).
@@ -72,6 +79,14 @@ class AwaitReplyService : Service() {
             runCatching { stopSelf() }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        DiagLog.w("await", "Android dataSync foreground time budget reached; stopping cleanly")
+        lifecycle.onServiceDestroyed()
+        watchdog.removeCallbacksAndMessages(null)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
     }
 
     override fun onDestroy() {

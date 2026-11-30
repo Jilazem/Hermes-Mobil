@@ -17,7 +17,11 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+POLICY_FIELDS = ('model_binding', 'provider_override', 'model_override', 'reasoning_override',
+                 'fallback_policy', 'template_source_id', 'template_version', 'approval_never', 'approval_ask',
+                 'voice_id', 'avatar_color', 'avatar_style', 'execution_target')
 
 MAX_NAME = 48
 MAX_EMOJI = 8
@@ -71,6 +75,7 @@ ALLOWED_FIELDS = {
     "updated_at",
     "schema_version",
 }
+ALLOWED_FIELDS.update(POLICY_FIELDS)
 
 
 class BotValidationError(Exception):
@@ -120,10 +125,49 @@ class Bot:
     created_at: int = 0
     updated_at: int = 0
     schema_version: int = SCHEMA_VERSION
+    model_binding: str = 'inherit'
+    provider_override: Optional[str] = None
+    model_override: Optional[str] = None
+    reasoning_override: Optional[str] = None
+    fallback_policy: str = 'none'
+    template_source_id: str = ''
+    template_version: str = ''
+    approval_never: List[str] = field(default_factory=list)
+    approval_ask: List[str] = field(default_factory=list)
+    voice_id: str = ''
+    avatar_color: str = 'theme'
+    avatar_style: str = 'auto'
+    execution_target: str = 'server'
+
+    def __post_init__(self):
+        # Legacy named models remain unresolved overrides, never silently rebound.
+        if self.model.strip() and self.model_binding == 'inherit' and self.model_override is None:
+            self.model_binding = 'override'
+            self.model_override = self.model.strip()
 
     # ---- doğrulama -----------------------------------------------------
     def validate(self) -> None:
         """Geçersizse BotValidationError fırlatır; geçerliyse None."""
+        if self.model_binding not in ('inherit', 'override'):
+            raise BotValidationError('model_binding_invalid', 'Model politikası geçersiz.')
+        if self.execution_target not in ('server', 'phone', 'hybrid'):
+            raise BotValidationError('execution_target_invalid', 'Çalışma hedefi geçersiz.')
+        if self.avatar_color not in ('theme','lavender','mint','pink','blue','peach') or self.avatar_style not in ('auto','bunny','bear','cat','sprout'):
+            raise BotValidationError('avatar_invalid','Karakter seçimi geçersiz.')
+        if not isinstance(self.voice_id,str) or len(self.voice_id)>240:
+            raise BotValidationError('voice_invalid','Ses seçimi geçersiz.')
+        for value in (self.provider_override, self.model_override, self.reasoning_override):
+            if value is not None and (not isinstance(value,str) or len(value)>MAX_MODEL):
+                raise BotValidationError('model_policy_invalid', 'Model seçimi geçersiz.')
+        if self.model_binding == 'inherit' and any((self.provider_override,self.model_override,self.reasoning_override,self.model)):
+            raise BotValidationError('inherit_override_conflict','Devralınan botta özel model seçimi olamaz.')
+        if self.fallback_policy not in ('none','hermes_default'):
+            raise BotValidationError('fallback_invalid','Geçersiz geri dönüş politikası.')
+        for values in (self.approval_never,self.approval_ask):
+            if not isinstance(values,list) or len(values)>100 or any(not isinstance(v,str) or len(v)>2000 for v in values):
+                raise BotValidationError('approval_invalid','İzin sözleşmesi geçersiz.')
+        if any(not isinstance(v,str) or len(v)>120 for v in (self.template_source_id,self.template_version)):
+            raise BotValidationError('provenance_invalid','Şablon kaynağı geçersiz.')
         name = self.name.strip()
         if not name:
             raise BotValidationError("name_blank", "Bot adı boş olamaz")
@@ -233,6 +277,7 @@ class Bot:
             created_at=_as_int(data.get("created_at", ts), "created_at"),
             updated_at=_as_int(data.get("updated_at", ts), "updated_at"),
             schema_version=_as_int(data.get("schema_version", SCHEMA_VERSION), "schema_version"),
+            **{key:data[key] for key in POLICY_FIELDS if key in data},
         )
         if bot.schema_version > SCHEMA_VERSION:
             raise BotValidationError(
@@ -258,6 +303,7 @@ class Bot:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "schema_version": self.schema_version,
+            **{key:getattr(self,key) for key in POLICY_FIELDS},
         }
 
     def to_export(self) -> Dict[str, Any]:

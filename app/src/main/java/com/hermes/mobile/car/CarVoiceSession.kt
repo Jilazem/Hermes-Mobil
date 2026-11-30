@@ -47,8 +47,12 @@ class CarVoiceSession(private val context: CarContext, private val changed: (Str
 
     private fun begin() {
         if (released) return
+        val currentSettings = SettingsStore(context).settings.value
         val config = EmaConfig.from(context)
-        if (config == null) { changed("Telefonda Ayarlar → Ses bölümünden EMA bağlantısını tamamla", false); return }
+        if (currentSettings.assistantVoiceEngine == "ema" && config == null) {
+            changed("Telefonda Ayarlar → Ses bölümünden EMA bağlantısını tamamla", false)
+            return
+        }
         val profile = ServerProfileStore(context).active()
         if (profile == null || profile.token.isBlank()) { changed("Hermes sunucu profili ve anahtarı gerekli", false); return }
         cancel()
@@ -72,7 +76,7 @@ class CarVoiceSession(private val context: CarContext, private val changed: (Str
                     throw IllegalStateException("Araç ses odağı alınamadı")
                 }
                 focus = req
-                PhoneBridgeService.start(context)
+                if (currentSettings.agentMayUsePhone) PhoneBridgeService.start(context)
                 changed("Dinliyorum — tekrar dokunarak iptal et", true)
                 val carRecord = CarAudioRecord.create(context)
                 record = carRecord
@@ -104,7 +108,14 @@ class CarVoiceSession(private val context: CarContext, private val changed: (Str
                 check(question.isNotBlank()) { "Konuşma anlaşılamadı" }
                 if (JarvisLoopLogic.isStopCommand(question)) { cancel(); return@launch }
                 changed("Düşünüyorum…", true)
-                val speaker = com.hermes.mobile.assistant.EmaVoice(context, config.client())
+                val useEma = s.assistantVoiceEngine == "ema" ||
+                    (config != null && EmaSpeechChoice.route(s.emaPlayback, true) == EmaSpeechChoice.Route.EMA)
+                val speaker: JarvisVoice = if (useEma && config != null) {
+                    com.hermes.mobile.assistant.EmaVoice(context, config.client())
+                } else {
+                    JarvisVoice.create(context)
+                }
+                val speakingLabel = if (speaker is com.hermes.mobile.assistant.EmaVoice) "EMA konuşuyor…" else "Hermes konuşuyor…"
                 voice = speaker
                 speaker.onError = { message -> scope.launch { if (generation == token) { cancel(); changed(message, false) } } }
                 speaker.onDone = { scope.launch {
@@ -115,7 +126,7 @@ class CarVoiceSession(private val context: CarContext, private val changed: (Str
                     override fun onDelta(text: String) {
                         if (generation != token) return
                         splitter.push(text).forEach { speaker.say(it) }
-                        changed("EMA konuşuyor…", true)
+                        changed(speakingLabel, true)
                     }
                     override fun onTool(name: String) { if (generation == token) changed("İşlem yapıyorum…", true) }
                     override fun onNeedsApproval(text: String) {

@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- V3 Android Auto ekran yansıtma -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES" />
@@ -110,6 +112,7 @@
                  "Paylaş" menüsünde Hermes İKİ KEZ görünür — vekil ekstrapları
                  akışı zaten MainActivity'e taşıyor, buradaki filtre gereksiz. -->
         </activity>
+        <activity android:name=".HermesWebAppActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".car.ParkedMolaActivity" android:exported="false"
             android:label="Hermes Mola Park" android:resizeableActivity="true"
             android:launchMode="singleTask" android:taskAffinity="${applicationId}.parked" />
@@ -314,8 +317,9 @@
 
         <service
             android:name=".car.HermesCarService"
-            android:enabled="false"
-            android:exported="true">
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/app_name">
             <intent-filter>
                 <action android:name="androidx.car.app.CarAppService" />
                 <!-- V3: NAVIGATION — serbest çizim yüzeyi (ekran yansıtma) yalnız
@@ -350,9 +354,24 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".WhatsAppArchiveActivity" android:exported="true" android:label="Hermes Arşiv">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <service android:name=".data.MacroMonitorService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User enabled local device-event automation with visible stop notification" />
         </service>
+
+        <receiver android:name=".data.MacroBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

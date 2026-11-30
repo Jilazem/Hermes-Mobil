@@ -1,5 +1,6 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <automotiveApp xmlns:tools="http://schemas.android.com/tools">
+    <uses name="template" />
     <!-- Mola projection entry. A notification declaration creates Android Auto's
          separate empty-message inbox instead of launching the parked Hermes UI. -->
     <uses name="service" tools:ignore="InvalidUsesTagAttribute" />

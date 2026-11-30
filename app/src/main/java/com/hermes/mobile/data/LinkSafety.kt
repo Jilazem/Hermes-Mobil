@@ -29,7 +29,7 @@ private val FORBIDDEN_PREFIXES = listOf(
 fun safeExternalUrl(raw: String?): String? {
     val url = raw?.trim().orEmpty()
     if (url.isEmpty()) return null
-    val lower = url.lowercase()
+    val lower = url.lowercase(java.util.Locale.ROOT)
     if (FORBIDDEN_PREFIXES.any { lower.startsWith(it) }) return null
     // "ja\nvascript:" gibi şema karıştırma denemeleri.
     if (url.any { it.isWhitespace() || it.isISOControl() }) return null
@@ -50,7 +50,7 @@ private val VIDEO_EXT = setOf("mp4", "webm", "mov", "m4v", "m3u8")
 /** URL'nin taşıdığı medya türü (uzantıdan; sorgu/çapa soyulur). */
 fun mediaKindOf(url: String?): MediaKind {
     val clean = url?.trim()?.substringBefore('?')?.substringBefore('#') ?: return MediaKind.NONE
-    val ext = clean.substringAfterLast('.', "").lowercase()
+    val ext = clean.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
     return when {
         ext in IMAGE_EXT -> MediaKind.IMAGE
         ext in VIDEO_EXT -> MediaKind.VIDEO

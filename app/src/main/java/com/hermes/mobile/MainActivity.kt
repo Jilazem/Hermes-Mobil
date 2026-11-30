@@ -54,8 +54,13 @@ import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -125,7 +130,9 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun openCarEntry(incoming: Intent?, finishRouter: Boolean): Boolean {
         if (incoming?.hasCategory("android.intent.category.CAR_LAUNCHER") != true) return false
-        com.hermes.mobile.car.MolaCarMode.select(this,true)
+        com.hermes.mobile.car.MolaCarMode.enableBoth(this)
+        // AA girişinde de istenir: süreç AA oturumu boyunca ayakta kalmalı.
+        requestBatteryExemptionOnce()
         val displayId = runCatching {
             if (android.os.Build.VERSION.SDK_INT >= 30) display?.displayId else windowManager.defaultDisplay.displayId
         }.getOrNull()
@@ -366,7 +373,7 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 val target = File(File(cacheDir, "server-files"), ref.name)
                 com.hermes.mobile.data.ServerFileDownload.downloadToFile(
-                    okhttp3.OkHttpClient(), base, p.token, ref.path, target,
+                    com.hermes.mobile.data.SharedHttp.client, base, p.token, ref.path, target,
                 )
                 val uri = androidx.core.content.FileProvider.getUriForFile(
                     this@MainActivity, "$packageName.fileprovider", target,
@@ -488,10 +495,30 @@ class MainActivity : ComponentActivity() {
         handleActionIntent(intent)
     }
 
+    /**
+     * Android Auto oturumunda ekran kilitliyken süreç Doze'a düşmesin: bir kez pil
+     * optimizasyonu muafiyeti istenir. Kullanıcı reddederse bir daha sorulmaz (tekrar
+     * soran diyalog sürüş başlangıcını kesintiye uğratıyordu).
+     */
+    private fun requestBatteryExemptionOnce() {
+        val power = getSystemService(android.os.PowerManager::class.java) ?: return
+        if (power.isIgnoringBatteryOptimizations(packageName)) return
+        val prefs = getSharedPreferences("hermes_battery", MODE_PRIVATE)
+        if (prefs.getBoolean("asked", false)) return
+        prefs.edit().putBoolean("asked", true).apply()
+        runCatching {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    .setData(android.net.Uri.parse("package:$packageName"))
+            )
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (openCarEntry(intent,true)) return
-        com.hermes.mobile.car.MolaCarMode.select(this,true)
+        com.hermes.mobile.car.MolaCarMode.enableBoth(this)
+        requestBatteryExemptionOnce()
         enableEdgeToEdge()
         handleShareIntent(intent)
         handleActionIntent(intent)
@@ -517,10 +544,12 @@ class MainActivity : ComponentActivity() {
             // bağlantı kapanıyor. Kullanıcı anahtarı kapattığında kanalın
             // gerçekten kapanması gerekiyor, yalnız araç listesinin boşalması
             // yetmez.
-            if (settings.agentMayUsePhone) {
-                com.hermes.mobile.data.PhoneBridgeService.start(this)
-            } else {
-                com.hermes.mobile.data.PhoneBridgeService.stop(this)
+            LaunchedEffect(settings.agentMayUsePhone) {
+                if (settings.agentMayUsePhone) {
+                    com.hermes.mobile.data.PhoneBridgeService.start(this@MainActivity)
+                } else {
+                    com.hermes.mobile.data.PhoneBridgeService.stop(this@MainActivity)
+                }
             }
             // "Tam kontrol" kalıcı bildirimi ayara bağlı: açıkken durur,
             // kapanınca kalkar. Ayarlar dışında her karede yeniden
@@ -725,18 +754,24 @@ class MainActivity : ComponentActivity() {
  */
 private enum class Tab(val icon: ImageVector) {
     Chat(Icons.AutoMirrored.Filled.Message),
+    Web(Icons.Default.Language),
     Notifications(Icons.Default.NotificationsNone),
     Following(Icons.Default.StarOutline),
     Panel(Icons.Default.GridView),
     Settings(Icons.Default.Tune),
     Bots(Icons.Default.GridView),
     Modules(Icons.Default.Extension),
+    Tasks(Icons.Default.TaskAlt),
+    Phone(Icons.Default.PhoneAndroid),
 }
 
 /** Etiketler dile göre çözülüyor, o yüzden enum sabiti olamaz. */
 @Composable
 private fun Tab.label(): String = when (this) {
-    Tab.Chat -> S.tabChat
+    Tab.Chat -> S.t2("Sohbetler", "Chats")
+    Tab.Web -> "Web"
+    Tab.Tasks -> S.t2("Görevler", "Tasks")
+    Tab.Phone -> S.t2("Telefon", "Phone")
     Tab.Notifications -> S.t2("Bildirimler", "Notifications")
     Tab.Following -> S.t2("Takip", "Following")
     Tab.Panel -> S.tabPanel
@@ -787,7 +822,8 @@ private fun HermesApp(
     var tab by rememberSaveable { mutableStateOf(Tab.Chat) }
     val chatSavedState = rememberSaveableStateHolder()
     // Sohbet açılış ekranıdır; oturumlar ☰ çekmecesinde yer alır.
-    var showHome by rememberSaveable { mutableStateOf(false) }
+    var showHome by rememberSaveable { mutableStateOf(true) }
+    var phoneMacrosOpen by rememberSaveable { mutableStateOf(false) }
     // Tur-11: sesli mesaj durumu (kayıt sayacı + seslendirme fazı) ve sesle
     // yazılan metin. HermesApp gövdesinde toplanıyor: ChatScreen çağrısı bu
     // kapsamda (setContent lambda'sındaki val'lar burada görünmez).
@@ -823,7 +859,7 @@ private fun HermesApp(
     // ÖNCE tanımlanır (ileri referans derleme hatası verirdi).
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var drawerQuery by rememberSaveable { mutableStateOf("") }
-    var drawerTab by rememberSaveable { mutableStateOf(0) }
+    var drawerTab by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     val drawerScope = rememberCoroutineScope()
     // Tur-16: çekmece satırları — karar mantığı SessionDrawerLogic'te (testli).
     // Tur22 madde-4: 3. sekme (tab==2) = arşiv görünümü — showArchived sekmeden
@@ -871,10 +907,13 @@ private fun HermesApp(
         detail != null -> "Oturum detayı"
         else -> when (tab) {
             Tab.Chat -> "Sohbet"
+            Tab.Web -> "Web sohbet"
             Tab.Notifications -> "Bildirimler"
             Tab.Following -> "Takip"
             Tab.Panel -> "Pano"
             Tab.Bots -> "Botlar"
+            Tab.Tasks -> "Görevler"
+            Tab.Phone -> "Telefon"
             Tab.Modules -> "Modüller"
             Tab.Settings -> "Ayarlar"
         }
@@ -960,6 +999,7 @@ private fun HermesApp(
     // Uygulamadaki ses düğmeleri artık Gemini Live'a (Google) değil buraya gelir.
     var jarvisOpen by remember { mutableStateOf(false) }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val screenActivity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
     val inbox = remember(appContext) { ActivityInbox.get(appContext) }
     val allNotices by inbox.items.collectAsStateWithLifecycle()
     val notices = remember(allNotices, state.active?.id) { noticesForProfile(allNotices, state.active?.id) }
@@ -1018,6 +1058,13 @@ private fun HermesApp(
     var profileSheet by remember { mutableStateOf(false) }
     /** Ayarlar→Sunucular / boş-sohbet CTA: ConnectScreen tam ekranı. */
     var serversScreen by rememberSaveable { mutableStateOf(false) }
+    val immersiveChat = tab == Tab.Chat && !showHome && !serversScreen && detail == null && !cameraFullScreen && !shareTargetVisible
+    androidx.compose.runtime.DisposableEffect(screenActivity, immersiveChat) {
+        val controller = screenActivity?.window?.let { androidx.core.view.WindowInsetsControllerCompat(it, it.decorView) }
+        controller?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        onDispose { controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+    }
     var molaPreview by rememberSaveable { mutableStateOf(false) }
     var molaGuide by rememberSaveable { mutableStateOf(false) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -1069,17 +1116,23 @@ private fun HermesApp(
     val inChatOverHome = tab == Tab.Chat && !showHome && !serversScreen && !shareTargetVisible
     BackHandler(
         enabled = settings.confirmExit && detail == null && !cameraFullScreen &&
-            panel.section == null && !voice.driving && !drawerState.isOpen && !inChatOverHome
+            panel.section == null && !voice.driving && !drawerState.isOpen && !inChatOverHome &&
+            tab == Tab.Chat && !serversScreen && !molaGuide && !molaPreview && !shareTargetVisible
     ) { exitDialog = true }
-    // V3: sohbetteyken geri = ana duvara dön (çıkış sorusu duvardayken gelir).
+    // Sohbetteyken geri = tüm akış ana ekranına dön (showHome = true)
     BackHandler(
         enabled = inChatOverHome && detail == null && !cameraFullScreen &&
             panel.section == null && !voice.driving && !drawerState.isOpen
-    ) { drawerScope.launch { drawerState.open() } }
+    ) { showHome = true }
 
     BackHandler(enabled = tab != Tab.Chat && detail == null && !serversScreen && !cameraFullScreen && panel.section == null) {
-        tab = Tab.Chat; showHome = false
+        tab = Tab.Chat; showHome = true
     }
+    BackHandler(enabled = serversScreen && detail == null && !cameraFullScreen) { serversScreen=false }
+    BackHandler(enabled = tab == Tab.Phone && phoneMacrosOpen && !serversScreen && !cameraFullScreen && panel.section == null) {
+        phoneMacrosOpen = false
+    }
+    BackHandler(enabled = (molaGuide || molaPreview) && !cameraFullScreen) { molaGuide=false;molaPreview=false }
 
     if (exitDialog) {
         androidx.compose.material3.AlertDialog(
@@ -1108,20 +1161,31 @@ private fun HermesApp(
     // (camera/panel handler'ları yukarıda kök-çıkıştan önce kayıtlı; burada
     // tekrar kaydedilmemeli — son kaydeden kazanır kuralı çıkışı öne alırdı.)
 
+    val studioWide=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp>=840
+    val mainTabs=listOf(Tab.Chat,Tab.Web,Tab.Bots,Tab.Tasks,Tab.Phone,Tab.Settings)
+    Row(Modifier.fillMaxSize()) {
+    if(studioWide && detail==null && !voice.driving && !cameraFullScreen && !serversScreen && !shareTargetVisible) {
+        androidx.compose.material3.NavigationRail {
+            mainTabs.forEach { entry -> androidx.compose.material3.NavigationRailItem(
+                selected=tab==entry,onClick={tab=entry;if(entry==Tab.Chat)showHome=true},
+                icon={Icon(entry.icon,entry.label())},label={Text(entry.label())}) }
+        }
+    }
     Scaffold(
+        modifier=Modifier.weight(1f),
         containerColor = HermesColors.Background,
         bottomBar = {
             // Sürüş kipinde sekme çubuğu da gizlenir — ekranda yalnız
             // büyük durum göstergesi kalmalı.
-            if (detail == null && !voice.driving && !cameraFullScreen && !serversScreen && !shareTargetVisible && !WindowInsets.isImeVisible) {
+            if (!studioWide && (tab != Tab.Chat || showHome) && detail == null && !voice.driving && !cameraFullScreen && !serversScreen && !shareTargetVisible && !WindowInsets.isImeVisible) {
                 NavigationBar(containerColor = HermesColors.Surface) {
                     // Ana gezinme: sohbet akışı, bildirim kutusu ve takip edilen oturumlar.
-                    listOf(Tab.Chat, Tab.Notifications, Tab.Following, Tab.Modules, Tab.Bots).forEach { entry ->
+                    mainTabs.forEach { entry ->
                         NavigationBarItem(
                             selected = tab == entry,
                             onClick = {
                                 // Sohbetteyken "Sohbet" sekmesine tekrar dokunmak duvara döndürür.
-                                if (entry == Tab.Chat) showHome = false
+                                if (entry == Tab.Chat) showHome = true
                                 tab = entry
                             },
                             icon = {
@@ -1235,9 +1299,9 @@ private fun HermesApp(
                             viewModel.setArchived(row.dbId.ifBlank { row.liveId }, false)
                         },
                         onDelete = { row -> viewModel.deleteSession(row.dbId.ifBlank { row.liveId }) },
-                        // K21: sağa çek iki aşamalı sil — yerel gizleme + geri al.
+                        // K21: sağa çek iki aşamalı sil — yerel gizleme + geri al (sunucu kaydı silinmez).
                         onDeleteSwipe = { row ->
-                            viewModel.deleteSession(row.dbId.ifBlank { row.liveId })
+                            viewModel.hideSessionLocally(row.dbId.ifBlank { row.liveId })
                         },
                         onUndoDelete = { row ->
                             viewModel.restoreSession(row.dbId.ifBlank { row.liveId })
@@ -1374,9 +1438,19 @@ private fun HermesApp(
                 )
             } else {
                 when (tab) {
+                    Tab.Web -> {
+                        LaunchedEffect(Unit) {
+                            appContext.startActivity(HermesWebAppActivity.intent(appContext))
+                            tab=Tab.Chat
+                            showHome=true
+                        }
+                        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { Text("Web sohbet açılıyor…") }
+                    }
                     Tab.Chat -> if (showHome) {
                         HomeFeedScreen(
-                            rows = drawerRowList,
+                            loadError=state.error ?: live.error,
+                            // Each home category must receive the full set before applying its own filter.
+                            rows = drawerAllRows,
                             loading = state.loading && state.sessions.isEmpty(),
                             refreshing = state.loading && state.sessions.isNotEmpty(),
                             connection = chat.connection,
@@ -1385,6 +1459,7 @@ private fun HermesApp(
                             messageCountOf = { row ->
                                 (restById[row.dbId] ?: restById[row.liveId])?.messageCount ?: 0
                             },
+                            showSystemAndSubagents = settings.showSystemAndSubagentsInFeed,
                             onOpen = { row ->
                                 chatViewModel.continueSession(
                                     liveId = row.liveId.ifBlank { row.dbId },
@@ -1525,6 +1600,16 @@ private fun HermesApp(
                         conversationNamespace = "${state.active?.id.orEmpty()}|${sessionProfile ?: selectedProfile ?: activeHermesProfile}",
                         readingEnabled = drawerState.isClosed && !modelSheet,
                         onRefreshSubagents = chatViewModel::refreshSubagents,
+                        onOpenChildSession = { childSid ->
+                            val parentSid = chat.sessionId ?: chat.storedSessionId.orEmpty()
+                            if (parentSid.isNotBlank()) {
+                                com.hermes.mobile.data.SubagentTreeStore.record(childSid, parentSid)
+                            }
+                            chatViewModel.openSessionWhenReady(childSid, "Alt görev · ${childSid.takeLast(6)}")
+                        },
+                        onOpenWebDashboard = {
+                            appContext.startActivity(HermesWebAppActivity.intent(appContext,chat.storedSessionId ?: chat.sessionId))
+                        },
                         onOpenFile = onOpenFile,
                         savedPrompts = savedPrompts,
                         onSavePrompt = viewModel::kaydetPrompt,
@@ -1560,6 +1645,7 @@ private fun HermesApp(
                         onExitAssistantMode = chatViewModel::exitAssistantMode,
                         // ☰ mevcut sohbetin üzerinde oturum çekmecesini açar.
                         onOpenDrawer = { drawerScope.launch { drawerState.open() } },
+                        onBackToFeed = { showHome = true },
                         // Tur-19 FR-003: eşzamanlılık istatistik şeridi (composer üstü).
                         statusStrip = null,
                         )
@@ -1643,6 +1729,14 @@ private fun HermesApp(
                         onOpenFollowingTab = { tab = Tab.Following },
                         onOpenPanelTab = { tab = Tab.Panel },
                     )
+                    Tab.Tasks -> com.hermes.mobile.ui.bots.BotWorkspaceScreen(onOpenSettings={tab=Tab.Settings},onOpenMola={molaGuide=true},profile=state.active,initialTab=6)
+                    Tab.Phone -> {
+                        if (phoneMacrosOpen) com.hermes.mobile.ui.MacrosScreen(onBack = { phoneMacrosOpen = false })
+                        else Column(Modifier.fillMaxSize()) {
+                            TextButton(onClick={phoneMacrosOpen=true},modifier=Modifier.fillMaxWidth()) { Text("Makrolar ve otomasyonlar") }
+                            Box(Modifier.weight(1f)) { com.hermes.mobile.ui.bots.BotWorkspaceScreen(onOpenSettings={tab=Tab.Settings},onOpenMola={molaGuide=true},profile=state.active,initialTab=2) }
+                        }
+                    }
                     Tab.Bots -> com.hermes.mobile.ui.BotFrameworkScreen(onOpenSettings = { tab = Tab.Settings }, onOpenMola = { molaGuide = true }, profile = state.active,
                         hermesProfiles = hermesProfiles, onRefreshHermes = viewModel::loadProfiles,
                         onOpenHermes = { agent, session ->
@@ -1880,6 +1974,7 @@ private fun HermesApp(
             )
         }
     }
+    } // Adaptive navigation row
 }
 
 /**

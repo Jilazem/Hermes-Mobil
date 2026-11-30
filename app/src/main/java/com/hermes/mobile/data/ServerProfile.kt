@@ -53,7 +53,50 @@ data class ServerProfile(
      * anahtarı kullanır; dolu olması anahtarın telefonda durması demektir.
      */
     val geminiApiKey: String = "",
+    /**
+     * Açık Dashboard URL yapılandırması (v7.8.1). Boşsa taban adresin host'u + 9120 kullanılır.
+     * Şema (http/https) asla zorla düşürülmez.
+     */
+    val dashboardUrl: String = "",
+    /**
+     * Açık Webapp URL yapılandırması (v7.8.1). Boşsa taban adresin portu ya da 9150 kullanılır.
+     */
+    val webappUrlConfig: String = "",
 ) {
+    val webDashboardUrl: String
+        get() {
+            val explicit = dashboardUrl.trim().trimEnd('/')
+            if (explicit.isNotBlank()) {
+                return if (explicit.endsWith("/#/")) explicit
+                else if (explicit.endsWith("/#")) "$explicit/"
+                else if (explicit.endsWith("/")) "$explicit#/"
+                else "$explicit/#/"
+            }
+            val base = activeUrl ?: normalizedUrl
+            val uri = runCatching { java.net.URI(base) }.getOrNull()
+            val scheme = if (isHttps) "https" else (uri?.scheme?.takeIf { it.isNotBlank() } ?: "http")
+            val host = uri?.host?.takeIf(String::isNotBlank) ?: "192.168.1.101"
+            return "$scheme://$host:9120/#/"
+        }
+
+    val webappUrl: String
+        get() {
+            val explicit = webappUrlConfig.trim().trimEnd('/')
+            if (explicit.isNotBlank()) {
+                return if (explicit.endsWith("/#/")) explicit
+                else if (explicit.endsWith("/#")) "$explicit/"
+                else if (explicit.endsWith("/")) "$explicit#/"
+                else "$explicit/#/"
+            }
+            val base = activeUrl ?: normalizedUrl
+            val uri = runCatching { java.net.URI(base) }.getOrNull()
+            val scheme = if (isHttps) "https" else (uri?.scheme?.takeIf { it.isNotBlank() } ?: "http")
+            val host = uri?.host?.takeIf(String::isNotBlank) ?: "192.168.1.101"
+            val port=if(isPrivateHost(host)) (uri?.port?.takeIf{it>0 && it!=9120} ?: 9150) else (uri?.port ?: -1)
+            val path=uri?.path.orEmpty().trimEnd('/')
+            return java.net.URI(scheme,null,host,port,path,null,null).toString().trimEnd('/')+"/#/"
+        }
+
     val effectiveRelayUrl: String
         get() = relayUrl.trim().trimEnd('/').ifBlank {
             val base = activeUrl ?: normalizedUrl
@@ -275,6 +318,10 @@ class ServerProfileStore(context: Context) {
     fun upsert(profile: ServerProfile) {
         val current = list().toMutableList()
         val idx = current.indexOfFirst { it.id == profile.id }
+        if (idx >= 0 && serverConnectionChanged(current[idx], profile)) {
+            ServerProfile.forget(profile.id)
+            AddressHealth.reset(profile.id)
+        }
         if (idx >= 0) current[idx] = profile else current.add(profile)
         save(current)
     }
@@ -295,3 +342,9 @@ class ServerProfileStore(context: Context) {
         return profiles.firstOrNull { it.id == activeId() } ?: profiles.firstOrNull()
     }
 }
+
+/** A corrected address must not keep selecting the old healthy fallback. Name edits do not reconnect. */
+internal fun serverConnectionChanged(before: ServerProfile, after: ServerProfile): Boolean =
+    before.candidates != after.candidates || before.token != after.token ||
+        before.dashboardUrl != after.dashboardUrl || before.webappUrlConfig != after.webappUrlConfig ||
+        before.bridgeUrl != after.bridgeUrl || before.relayUrl != after.relayUrl

@@ -14,8 +14,8 @@ android {
         applicationId = "com.hermes.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "7.6.1"
+        versionCode = 64
+        versionName = "8.0.0"
         vectorDrawables { useSupportLibrary = true }
         // Proof screens can only be launched externally in an explicit local test build.
         manifestPlaceholders["hermesProofExported"] = providers.gradleProperty("hermesProofScreens").getOrElse("false")
@@ -24,12 +24,25 @@ android {
         // sherpa-onnx AAR'ı yalnız bu ikisi için paketlenir.
     }
 
+    // Telefonda kurulu sürümün (com.hermes.mobile.v3) imzasıyla AYNI anahtar:
+    // Mac ~/.android/debug.keystore, sertifika SHA-256 c22b2699...d34f.
+    // Bu olmadan adb install -r INSTALL_FAILED_UPDATE_INCOMPATIBLE verir.
+    signingConfigs {
+        create("hermesDebug") {
+            storeFile = file("../keystore/hermes-debug.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         debug {
             // Telefonda yüklü Hermes / Hermes V2 ile ÇAKIŞMASIN: ayrı paket
             // kimliği (V3) ve ayrı ad — üzerine yazmaz, yanına ayrı uygulama
             // olarak kurulur (ayarları ve verisi de ayrıdır).
             applicationIdSuffix = providers.gradleProperty("hermesDebugSuffix").getOrElse(".v3")
+            signingConfig = signingConfigs.getByName("hermesDebug")
             versionNameSuffix = "-preview"
             isMinifyEnabled = false
             // Artemis LAN kapısı (iş #1020): debug'da mevcut davranış — düz
@@ -62,7 +75,12 @@ android {
         // ARTEMIS_STRICT bayrakları BuildConfig'e yazılır (AGP 8'de kapalı gelir).
         buildConfig = true
     }
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Conscrypt lowercases Windows using the JVM locale; Turkish produces
+        // "wındows" and cannot locate its native library. Keep host tests portable.
+        unitTests.all { it.systemProperty("user.language", "en"); it.systemProperty("user.country", "US") }
+    }
 
     // Mimariye göre ayrı APK: telefon (arm64) ~yarı boyut; x86_64 yalnız emülatör için.
     // (Tek evrensel APK 100 MB'ı aşıyordu — GitHub dosya sınırı.)

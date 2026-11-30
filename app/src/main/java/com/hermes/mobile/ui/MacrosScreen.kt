@@ -73,6 +73,7 @@ fun MacrosScreen(onBack: () -> Unit) {
             Text("⚡ Makrolar", style = MaterialTheme.typography.headlineSmall)
         }
         Text("Telefonunda çalışan küçük otomasyonlar. Tetikleyiciyi seç, eylemleri düzenle, önce elle dene.")
+        OutlinedButton(onClick={context.startActivity(Intent(context,com.hermes.mobile.WhatsAppArchiveActivity::class.java))},modifier=Modifier.fillMaxWidth()) {Text("WhatsApp geçmişini arşivle · Hermes ile incele")}
         Text("Önce hazır bir tarif ekle → Elle dene → Çalıştır. Otomatik çalışması için tarifte Etkin ve üstte Otomatik kurallar açık olmalı.", style = MaterialTheme.typography.bodySmall)
         Card {
             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
