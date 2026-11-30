@@ -109,8 +109,9 @@ class HermesV781StabilityTest {
 
         val feedAll = homeFeed(rows, HomeFilter.All, "", sourceOf, showSystemAndSubagents = false)
         assertEquals(3, feedAll.size)
-        // Eşit zaman damgalarında kararlı kimlik sırası; sabit/çalışan önceliği yok.
-        assertEquals(listOf("act-1", "comp-1", "pin-1"), feedAll.map { it.key })
+        // v8.0.0 (telefon sürümü): ana akışta sabitlenmiş konu en üstte; geri kalanı
+        // eşit zaman damgalarında kararlı kimlik sırası (çalışan önceliği yok).
+        assertEquals(listOf("pin-1", "act-1", "comp-1"), feedAll.map { it.key })
 
         val feedCompleted = homeFeed(rows, HomeFilter.Completed, "", sourceOf)
         assertEquals(2, feedCompleted.size)

@@ -76,16 +76,34 @@ class GatewayReadyTest {
 
     @Test
     fun `yanlis token 403 el sikismasi Error olur`() {
+        // v8.0.0 (telefon sürümü, versionCode 64): 403 proxy/kapı kaynaklı geçici
+        // olabildiği için en çok 6 kez 10 sn aralıkla yeniden denenir; sonra Error'da
+        // kalır. Error durumu hemen Reconnecting'e döndüğünden burada ölçülen:
+        // bağlantı asla Open olmaz, kimlik reddi yolu (≥10 sn geri çekilme) seçilir
+        // ve "Token reddedildi (403)" bağlantı günlüğüne düşer.
+        com.hermes.mobile.data.ConnectionJournal.clear()
         FakeWsServer(token, sendReady = true).use { server ->
             val client = GatewayWsClient(
                 ServerProfile(name = "dublor", baseUrl = "http://127.0.0.1:${server.port}", token = "yanlis-token"),
             )
             try {
                 client.connect()
-                val son = await(client, timeoutMs = 5_000) { it is ConnectionState.Error }
-                assertTrue("Error beklenirdi, gelen: $son", son is ConnectionState.Error)
-                val mesaj = (son as ConnectionState.Error).reason
-                assertTrue("403 raporda yok: $mesaj", mesaj.contains("403") || mesaj.contains("Token reddedildi"))
+                val son = await(client, timeoutMs = 5_000) {
+                    it is ConnectionState.Error || it is ConnectionState.Reconnecting
+                }
+                assertFalse("yanlış token ile Open olmamalı", son is ConnectionState.Open)
+                when (son) {
+                    is ConnectionState.Error ->
+                        assertTrue("403 raporda yok: ${son.reason}", son.reason.contains("403") || son.reason.contains("Token reddedildi"))
+                    is ConnectionState.Reconnecting ->
+                        assertTrue("kimlik reddi geri çekilmesi ≥10 sn olmalı: $son", son.backoffMs >= 10_000L)
+                    else -> throw AssertionError("Error/Reconnecting beklenirdi, gelen: $son")
+                }
+                val kayit = com.hermes.mobile.data.ConnectionJournal.recent(10, "ws")
+                assertTrue(
+                    "kimlik reddi günlükte yok: $kayit",
+                    kayit.any { it.kind == com.hermes.mobile.data.ConnectionJournal.KIND_AUTH && it.detail.contains("403") },
+                )
             } finally {
                 client.close()
             }

@@ -26,7 +26,9 @@ class EveningSessionRegressionTest {
         val recent=HermesSession(id="new",source="local",startedAt=500.0,lastActivityAt=600.0)
         val list=rows(listOf(recent,old),SessionFlags(pinned=setOf("new")))
         assertEquals(listOf("old","new"),list.map{it.dbId})
-        assertEquals(listOf("old","new"),homeFeed(list,HomeFilter.All,"",{"desktop"}).map{it.dbId})
+        // v8.0.0 (telefon sürümü): ana akış sabitlenmişi üste alır; çekmece ve oturum listesi son etkinliğe göre kalır.
+        assertEquals(listOf("new","old"),homeFeed(list,HomeFilter.All,"",{"desktop"}).map{it.dbId})
+        assertEquals(listOf("old","new"),homeFeed(rows(listOf(recent,old)),HomeFilter.All,"",{"desktop"}).map{it.dbId})
         assertEquals(listOf("old","new"),visibleSessions(listOf(recent,old),SessionFlags(pinned=setOf("new")),false).map{it.id})
     }
 
