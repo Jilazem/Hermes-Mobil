@@ -236,6 +236,33 @@ fun czipHandoffPrompt(path: String, title: String): String =
         "Sonra kısa bir özetle kaldığımız yerden devam et."
 
 /**
+ * "Canlı" akışın yalnız sohbet görünümü: ajanın yazdığı mesajlar kalır; düşünme, araç/terminal,
+ * alt ajan, görev başladı/bitti, onay kartları ve gateway'in iç bildirimleri/bağlam notları çıkar.
+ * Saf — JVM testi (LiveChatStreamTest).
+ */
+fun chatOnlyLiveEvents(events: List<com.hermes.mobile.data.LiveBotEvent>): List<com.hermes.mobile.data.LiveBotEvent> =
+    events.filter { ev ->
+        ev.type == com.hermes.mobile.data.BotEventType.BOT_MESSAGE &&
+            ev.content.isNotBlank() &&
+            !isInternalGatewayText(ev.content)
+    }
+
+/** Message preview for the live chat card: up to [limit] characters, cut at a line or word break. */
+internal fun liveChatPreview(text: String, limit: Int = 600): Pair<String, Boolean> {
+    val t = text.trim()
+    if (t.length <= limit) return t to false
+    val head = t.substring(0, limit)
+    val at = maxOf(head.lastIndexOf('\n'), head.lastIndexOf(' ')).takeIf { it > limit / 2 } ?: limit
+    return head.substring(0, at).trimEnd() + "…" to true
+}
+
+/** Gateway-generated notices that look like messages but are not part of a conversation. */
+internal fun isInternalGatewayText(text: String): Boolean =
+    conversationNoteKind(text) != null ||
+        text.contains("[INTERNAL NOTIFICATION", ignoreCase = true) ||
+        text.trimStart().startsWith("[SYSTEM", ignoreCase = true)
+
+/**
  * Canlı bot akışı filtreleme mantığı (v7.7.0).
  */
 fun filterLiveEvents(

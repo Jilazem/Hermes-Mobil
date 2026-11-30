@@ -125,7 +125,7 @@ fun HomeFeedScreen(
     val feed = remember(rows, filter, query, showSystemAndSubagents) { homeFeed(rows, filter, query, sourceOf, showSystemAndSubagents) }
     val liveCount = remember(rows) { rows.count { !it.archived && isLiveRow(it) } }
     val liveEvents by LiveBotEventStore.events.collectAsStateWithLifecycle()
-    val filteredEvents = remember(liveEvents, filter, query) { filterLiveEvents(liveEvents, filter, query) }
+    val filteredEvents = remember(liveEvents, filter, query) { chatOnlyLiveEvents(filterLiveEvents(liveEvents, filter, query)) }
     val cardsListState = rememberLazyListState()
     val streamListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -273,8 +273,9 @@ fun HomeFeedScreen(
                 if (viewMode == HomeViewMode.Stream && filteredEvents.isNotEmpty()) {
                     items(filteredEvents, key = { "ev-${it.id}" }) { event ->
                         val matchingRow = rows.firstOrNull { it.dbId == event.sessionId || it.liveId == event.sessionId || it.key == event.sessionId }
-                        LiveEventStreamItem(
+                        LiveChatStreamItem(
                             event = event,
+                            topic = matchingRow?.title,
                             onOpen = {
                                 if (matchingRow != null) onOpen(matchingRow)
                                 else onRefresh() // Never substitute another conversation for an unresolved event.
@@ -933,6 +934,55 @@ private fun StreamItemCard(
     }
 }
 
+
+/**
+ * "Canlı" akışta tek sohbet mesajı: avatar sütunu yok, kart ekranın tam genişliğini kullanır.
+ * Üstte konu ve saat, altta mesaj; uzun mesaj kısaltılır, tamamı sohbet açılınca görünür.
+ */
+@Composable
+private fun LiveChatStreamItem(
+    event: com.hermes.mobile.data.LiveBotEvent,
+    topic: String?,
+    onOpen: () -> Unit,
+) {
+    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val (preview, cut) = remember(event.content) { liveChatPreview(event.content) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .background(HermesColors.SurfaceCard)
+            .border(
+                1.dp,
+                if (event.isStreaming) HermesColors.Online.copy(alpha = 0.5f) else HermesColors.Border,
+                MaterialTheme.shapes.medium,
+            )
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                topic?.takeIf { it.isNotBlank() } ?: event.botName,
+                color = HermesColors.TextSecondary,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (event.isStreaming) Text(S.t2("yazıyor…", "typing…"), color = HermesColors.Online, style = MaterialTheme.typography.labelSmall)
+            Text(timeFormat.format(Date(event.timestamp)), color = HermesColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+        }
+        MarkdownText(
+            markdown = preview,
+            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+            color = HermesColors.TextPrimary,
+            selectable = false,
+        )
+        if (cut) Text(S.t2("Devamı sohbette ›", "More in chat ›"), color = HermesColors.Midground, style = MaterialTheme.typography.labelSmall)
+    }
+}
 
 @Composable
 private fun LiveEventStreamItem(
