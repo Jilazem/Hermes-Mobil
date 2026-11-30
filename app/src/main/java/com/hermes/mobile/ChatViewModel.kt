@@ -695,8 +695,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         set(value) {
             field = value
             voiceMsg.autoSend = value.autoSend
-            voiceMsg.engine = if (value.emaUrl.isNotBlank()) VoiceSpeakLogic.Engine.EMA else value.engine
-            jarvisLoop.setPreferredEngine(if (value.emaUrl.isNotBlank()) "ema" else value.engine.id)
+            // emaEnabled also covers the on-phone (offline) EMA, whose emaUrl is blank; checking emaUrl
+            // alone sent "Sesli oku" to the server voice endpoint even with EMA set to the phone.
+            voiceMsg.engine = if (value.emaEnabled) VoiceSpeakLogic.Engine.EMA else value.engine
+            jarvisLoop.setPreferredEngine(if (value.emaEnabled) "ema" else value.engine.id)
         }
 
     /**
