@@ -48,6 +48,10 @@ import androidx.compose.material.icons.automirrored.filled.CallMerge
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PushPin
@@ -112,6 +116,8 @@ fun HomeFeedScreen(
     onTogglePin: (DrawerRow) -> Unit,
     onArchive: (DrawerRow) -> Unit,
     onCzip: (DrawerRow) -> Unit,
+    onRename: (DrawerRow, String) -> Unit = { _, _ -> },
+    onDelete: (DrawerRow) -> Unit = {},
     loadError: String? = null,
     onOpenWeb: (() -> Unit)? = null,
 ) {
@@ -295,6 +301,8 @@ fun HomeFeedScreen(
                                 onTogglePin = { onTogglePin(row) },
                                 onArchive = { onArchive(row) },
                                 onCzip = { onCzip(row) },
+                                onRename = { title -> onRename(row, title) },
+                                onDelete = { onDelete(row) },
                             )
                         } else {
                             TopicCard(
@@ -307,6 +315,8 @@ fun HomeFeedScreen(
                                 onTogglePin = { onTogglePin(row) },
                                 onArchive = { onArchive(row) },
                                 onCzip = { onCzip(row) },
+                                onRename = { title -> onRename(row, title) },
+                                onDelete = { onDelete(row) },
                             )
                         }
                     }
@@ -571,9 +581,14 @@ private fun TopicCard(
     onTogglePin: () -> Unit,
     onArchive: () -> Unit,
     onCzip: () -> Unit,
+    onRename: (String) -> Unit = {},
+    onDelete: () -> Unit = {},
 ) {
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    TopicRenameDeleteDialogs(row.title, renaming, deleting, { renaming = false }, { deleting = false }, onRename, onDelete)
     val en = S.lang == Lang.EN
     val borderColor = if (row.working) HermesColors.Online.copy(alpha = 0.55f) else HermesColors.Border
 
@@ -659,6 +674,16 @@ private fun TopicCard(
                 text = { Text(S.t2("Czip ile yeni oturumda sürdür", "Continue in new session with czip")) },
                 leadingIcon = { Icon(Icons.Default.Compress, null) },
                 onClick = { menu = false; onCzip() },
+            )
+            DropdownMenuItem(
+                text = { Text(S.t2("Yeniden adlandır", "Rename")) },
+                leadingIcon = { Icon(Icons.Default.Edit, null) },
+                onClick = { menu = false; renaming = true },
+            )
+            DropdownMenuItem(
+                text = { Text(S.t2("Sil", "Delete"), color = HermesColors.Danger) },
+                leadingIcon = { Icon(Icons.Default.Delete, null, tint = HermesColors.Danger) },
+                onClick = { menu = false; deleting = true },
             )
         }
     }
@@ -810,9 +835,14 @@ private fun StreamItemCard(
     onTogglePin: () -> Unit,
     onArchive: () -> Unit,
     onCzip: () -> Unit,
+    onRename: (String) -> Unit = {},
+    onDelete: () -> Unit = {},
 ) {
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    TopicRenameDeleteDialogs(row.title, renaming, deleting, { renaming = false }, { deleting = false }, onRename, onDelete)
     val en = S.lang == Lang.EN
     val borderColor = if (row.working) HermesColors.Online.copy(alpha = 0.55f) else HermesColors.Border
 
@@ -929,6 +959,16 @@ private fun StreamItemCard(
                 text = { Text(S.t2("Czip ile yeni oturumda sürdür", "Continue in new session with czip")) },
                 leadingIcon = { Icon(Icons.Default.Compress, null) },
                 onClick = { menu = false; onCzip() },
+            )
+            DropdownMenuItem(
+                text = { Text(S.t2("Yeniden adlandır", "Rename")) },
+                leadingIcon = { Icon(Icons.Default.Edit, null) },
+                onClick = { menu = false; renaming = true },
+            )
+            DropdownMenuItem(
+                text = { Text(S.t2("Sil", "Delete"), color = HermesColors.Danger) },
+                leadingIcon = { Icon(Icons.Default.Delete, null, tint = HermesColors.Danger) },
+                onClick = { menu = false; deleting = true },
             )
         }
     }
@@ -1122,5 +1162,49 @@ private fun LiveEventStreamItem(
                 }
             }
         }
+    }
+}
+
+/**
+ * Rename and delete from the home list's long-press menu. Delete removes the conversation from the
+ * server (AppViewModel.deleteSession), so it always asks first and says it cannot be undone.
+ */
+@Composable
+private fun TopicRenameDeleteDialogs(
+    title: String,
+    renaming: Boolean,
+    deleting: Boolean,
+    closeRename: () -> Unit,
+    closeDelete: () -> Unit,
+    onRename: (String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    if (renaming) {
+        var text by remember(title) { mutableStateOf(displayLabel(title)) }
+        AlertDialog(
+            onDismissRequest = closeRename,
+            title = { Text(S.t2("Yeniden adlandır", "Rename")) },
+            text = {
+                OutlinedTextField(text, { text = it.take(60) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = {
+                TextButton(enabled = text.isNotBlank(), onClick = { onRename(text.trim()); closeRename() }) { Text(S.t2("Kaydet", "Save")) }
+            },
+            dismissButton = { TextButton(onClick = closeRename) { Text(S.t2("Vazgeç", "Cancel")) } },
+        )
+    }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = closeDelete,
+            title = { Text(S.t2("Sohbet silinsin mi?", "Delete this conversation?")) },
+            text = {
+                Text(S.t2("\"${displayLabel(title)}\" sunucudan silinecek. Bu işlem geri alınamaz.",
+                    "\"${displayLabel(title)}\" will be deleted from the server. This cannot be undone."))
+            },
+            confirmButton = {
+                TextButton(onClick = { onDelete(); closeDelete() }) { Text(S.t2("Sil", "Delete"), color = HermesColors.Danger) }
+            },
+            dismissButton = { TextButton(onClick = closeDelete) { Text(S.t2("Vazgeç", "Cancel")) } },
+        )
     }
 }

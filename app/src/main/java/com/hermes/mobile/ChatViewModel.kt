@@ -583,6 +583,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         else -> "application/octet-stream"
     }
 
+    private val _openChatRequest = MutableStateFlow(0)
+    /** Bumped when something outside the chat (a share) wants the chat screen in front. */
+    val openChatRequest: StateFlow<Int> = _openChatRequest.asStateFlow()
+    fun requestOpenChat() { _openChatRequest.value += 1 }
+
     fun shareText(text: String) {
         if (text.isBlank()) return
         _sharedText.value = text

@@ -366,26 +366,44 @@ class MainActivity : ComponentActivity() {
      * ⚠️ Yol tam kodlanmalı (`/` dahil) — yarım kodlanmış yol 404 dönüyor.
      */
     private fun openServerFile(profile: com.hermes.mobile.data.ServerProfile?, ref: FileRef) {
-        val p = profile ?: return
+        fun say(text: String) = runOnUiThread {
+            android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
+        }
+        // A file named inside a web link (share/download link) opens through that link.
+        ref.url?.let { link ->
+            val safe = com.hermes.mobile.data.safeExternalUrl(link)
+            if (safe == null) { say("Bu bağlantı açılamıyor: ${ref.name}"); return }
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(safe)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                .onFailure { say("Bağlantıyı açacak uygulama bulunamadı: ${ref.name}") }
+            return
+        }
+        val p = profile ?: run { say("Dosyayı açmak için Hermes sunucusuna bağlanın."); return }
         val base = p.activeUrl ?: p.normalizedUrl
-        if (base.isBlank() || p.token.isBlank()) return
+        if (base.isBlank() || p.token.isBlank()) { say("Dosyayı açmak için Hermes sunucusuna bağlanın."); return }
+        say("${ref.name} indiriliyor…")
         lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
-                val target = File(File(cacheDir, "server-files"), ref.name)
+            val target = File(File(cacheDir, "server-files"), ref.name)
+            val downloaded = runCatching {
                 com.hermes.mobile.data.ServerFileDownload.downloadToFile(
                     com.hermes.mobile.data.SharedHttp.client, base, p.token, ref.path, target,
                 )
-                val uri = androidx.core.content.FileProvider.getUriForFile(
-                    this@MainActivity, "$packageName.fileprovider", target,
-                )
-                startActivity(
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, com.hermes.mobile.data.ServerFileDownload.mimeFor(ref.name))
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                )
-            }.onFailure {
-                DiagLog.w("FileLinks", "sunucu dosyası indirilemedi/açılamadı: ${ref.name}: ${it.message}")
+            }
+            if (downloaded.isFailure) {
+                DiagLog.w("FileLinks", "sunucu dosyası indirilemedi: ${ref.name}: ${downloaded.exceptionOrNull()?.message}")
+                say("Dosya sunucudan alınamadı: ${ref.name}")
+                return@launch
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", target)
+            val mime = com.hermes.mobile.data.ServerFileDownload.mimeFor(ref.name)
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching { startActivity(view) }.onFailure {
+                // No viewer for this type (e.g. .udf): let the user pick an app or share/save it.
+                val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                runCatching {
+                    startActivity(Intent.createChooser(send, "${ref.name} · birlikte aç / paylaş").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { say("Bu dosya türünü açan uygulama yok: ${ref.name}") }
             }
         }
     }
@@ -441,14 +459,18 @@ class MainActivity : ComponentActivity() {
         val sharedText = intent.getStringExtra(ShareHandoff.EXTRA_SHARED_TEXT)
         val sharedFile = intent.getStringExtra(ShareHandoff.EXTRA_SHARED_FILE)
         val stagedPath = intent.getStringExtra(ShareHandoff.EXTRA_STAGED_FILE)
-        // Varsayılan hedef: yeni konu. Kullanıcı ShareTargetScreen'de
-        // değiştirebilir.
+        // 30.11.2026: every share opens a NEW topic straight away (no target screen to tick
+        // through): file attached, text in the composer, ready for the user's instruction.
+        // Order matters: the fresh session first (it clears attachments), then the share.
+        chatViewModel.newSession()
         chatViewModel.pickShareTarget(
             sessionId = null,
             sharedText = sharedText,
             sharedFile = sharedFile,
             stagedPath = stagedPath,
         )
+        chatViewModel.consumePendingShare()
+        chatViewModel.requestOpenChat()
     }
 
     /**
@@ -965,6 +987,10 @@ private fun HermesApp(
     val shareFileNote by chatViewModel.pendingShareFile.collectAsStateWithLifecycle()
 
     // Paylaşım geldiğinde hangi sekmede olursak olalım sohbete geç.
+    val openChatRequest by chatViewModel.openChatRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(openChatRequest) {
+        if (openChatRequest > 0) { tab = Tab.Chat; showHome = false }
+    }
     LaunchedEffect(sharedText) {
         if (sharedText != null) { tab = Tab.Chat; showHome = false }
     }
@@ -1485,6 +1511,8 @@ private fun HermesApp(
                                 chatViewModel.czipContinue(row.dbId.ifBlank { row.liveId }, row.title)
                                 showHome = false
                             },
+                            onRename = { row, title -> viewModel.renameSession(row.dbId.ifBlank { row.liveId }, title) },
+                            onDelete = { row -> viewModel.deleteSession(row.dbId.ifBlank { row.liveId }) },
                         )
                     } else {
                         // Tur-16: sol ray KALDIRILDI — oturum değişimi soldan

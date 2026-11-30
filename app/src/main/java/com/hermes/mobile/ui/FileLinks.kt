@@ -48,7 +48,15 @@ private val FILE_PATH_REGEX = Regex(
         """(?:md|txt|pdf|docx?|xlsx?|csv|json|ya?ml|html?|png|jpe?g|zip|udf|pptx?))"""
 )
 
-data class FileRef(val path: String) {
+data class FileRef(
+    val path: String,
+    /**
+     * Set when the "path" was really the tail of a web link the agent wrote (e.g. a
+     * `https://host/dl/<id>/rapor.udf?indir=1` share link). Such a file is opened through that
+     * link; asking the server's file endpoint for `/dl/<id>/rapor.udf` only ever gave 404.
+     */
+    val url: String? = null,
+) {
     val name: String get() = path.substringAfterLast('/')
     val folder: String get() = path.substringBeforeLast('/').substringAfterLast('/')
     val extension: String get() = name.substringAfterLast('.', "").uppercase()
@@ -62,10 +70,24 @@ data class FileRef(val path: String) {
  */
 fun extractFileRefs(text: String): List<FileRef> =
     FILE_PATH_REGEX.findAll(text)
-        .map { FileRef(it.value.trim()) }
-        .distinctBy { it.path }
+        .mapNotNull { m ->
+            val before = text.getOrNull(m.range.first - 1)
+            // A real absolute path starts the text or follows a space/quote/bracket. Anything else
+            // (a host, a dot, a letter) means the match sits inside a URL or a relative path.
+            if (before == null || before.isWhitespace() || before in "`'\"(<[:") {
+                if (before == ':') enclosingUrl(text, m.range.first)?.let { url -> FileRef(m.value.trim(), url) } ?: FileRef(m.value.trim())
+                else FileRef(m.value.trim())
+            } else enclosingUrl(text, m.range.first)?.let { url -> FileRef(m.value.trim(), url) }
+        }
+        .distinctBy { it.url ?: it.path }
         .take(8)
         .toList()
+
+/** The http(s) link that contains [index], trailing punctuation removed, or null. */
+internal fun enclosingUrl(text: String, index: Int): String? =
+    Regex("""https?://[^\s<>"'`)\]]+""").findAll(text)
+        .firstOrNull { index in it.range }
+        ?.value?.trimEnd('.', ',', ';', ':', '!', '?')
 
 /** İndirilecek adres — YALNIZ yol; token burada YOK (iş #1021 B2). */
 fun downloadUrl(baseUrl: String, path: String): String {
