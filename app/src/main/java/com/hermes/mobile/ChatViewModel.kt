@@ -1589,7 +1589,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         "Ek dosya: ${att.label} → ${ref.refText}"
                     }.joinToString("\n")
                 val prompt = listOf(fileNote, body).filter { it.isNotBlank() }.joinToString("\n\n")
-                if (prompt.isNotBlank()) submitConversationPrompt(gw, sid, prompt)
+                if (prompt.isNotBlank()) {
+                    submitConversationPrompt(gw, sid, prompt)
+                    archiveSentPhotos(gw, sid, prompt, ready)
+                }
             }.onFailure { e ->
                 if (jarvisLoop.state.value.phase == JarvisLoopLogic.Phase.WaitReply) {
                     jarvisLoop.onAgentReply(tr("Mesaj gönderilemedi; bağlantıyı denetle", "Message failed; check the connection"))
@@ -2708,6 +2711,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (gw.connection.value is ConnectionState.Error) gw.connect()
     }
 
+    /**
+     * Keeps a downscaled copy of each photo just sent, filed under this conversation and the
+     * message text, so a reloaded history can show it again (the gateway keeps only the text).
+     * Best effort: a failure here never affects the message that was sent.
+     */
+    private suspend fun archiveSentPhotos(gw: GatewayWsClient, sid: String, text: String, sent: List<PendingAttachment>) {
+        val photos = sent.filter { it.kind == AttachmentKind.Image && !it.contentBase64.isNullOrBlank() }
+        if (photos.isEmpty()) return
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val jpegs = photos.mapNotNull { downscaledJpeg(it.contentBase64!!) }
+                val ids = listOfNotNull(sid, runCatching { gw.storedSessionId(sid) }.getOrNull())
+                com.hermes.mobile.data.SentImageStore.save(getApplication<android.app.Application>().filesDir, ids, text, jpegs)
+            }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; DiagLog.w("photo", "gönderilen görsel arşivlenemedi: ${it.javaClass.simpleName}") }
+    }
+
+    private fun downscaledJpeg(b64: String, maxSide: Int = 1280): ByteArray? {
+        val bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        val decoded = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val scale = maxSide.toFloat() / maxOf(decoded.width, decoded.height)
+        val bitmap = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(decoded,
+            (decoded.width * scale).toInt().coerceAtLeast(1), (decoded.height * scale).toInt().coerceAtLeast(1), true) else decoded
+        return java.io.ByteArrayOutputStream().use { out ->
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, out); out.toByteArray()
+        }.also { if (bitmap !== decoded) decoded.recycle(); bitmap.recycle() }
+    }
+
     fun syncPending() {
         if (!_state.value.agentBusy) return
         val sid = _state.value.sessionId ?: return
@@ -3081,7 +3118,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
 
-            val restored = restoreChatHistory(all, ::nextKey)
+            val photoIds = listOfNotNull(durableId, runtimeId, liveId)
+            val photoRoot = getApplication<android.app.Application>().filesDir
+            // Files are read off the main thread; items (and their keys) are still built here.
+            val photoLines = withContext(Dispatchers.IO) {
+                all.mapNotNull { m -> m.content?.takeIf { m.isUser && it.isNotBlank() } }.distinct().associateWith { text ->
+                    com.hermes.mobile.data.SentImageStore.lookup(photoRoot, photoIds, text).mapNotNull { file ->
+                        runCatching { "![foto](data:image/jpeg;base64," + android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP) + ")" }.getOrNull()
+                    }
+                }.filterValues { it.isNotEmpty() }
+            }
+            val restored = restoreChatHistory(all, sentPhotos = { text -> photoLines[text].orEmpty() }, nextKey = ::nextKey)
             // Filtreden sonra hiç konuşma kalmadıysa ekran bomboş kalmasın:
             // sebebini tek satır söyle (kullanıcı "mesajlarım nerede" demesin).
             val body = if (restored.isEmpty()) {
