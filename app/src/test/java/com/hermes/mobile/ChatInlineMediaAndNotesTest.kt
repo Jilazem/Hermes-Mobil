@@ -67,6 +67,18 @@ class ChatInlineMediaAndNotesTest {
         assertEquals(text, com.hermes.mobile.data.expandImageEnvelopes(text))
     }
 
+    @Test fun sentPhotoShowsAsAPhotoInTheSendersBubble() {
+        val photo = PendingAttachment(label = "foto.png", kind = AttachmentKind.Image, uploading = false,
+            contentBase64 = "iVBORw0KGgo=", mime = "image/png")
+        val pdf = PendingAttachment(label = "rapor.pdf", kind = AttachmentKind.File, uploading = false,
+            contentBase64 = "JVBERi0=", mime = "application/pdf")
+        val text = userBubbleText(listOf(photo, pdf), "bak")
+        assertTrue(text.startsWith("![foto.png](data:image/png;base64,iVBORw0KGgo=)"))
+        assertTrue(text.contains("[rapor.pdf]"))
+        assertTrue(text.endsWith("bak"))
+        assertTrue(parseMarkdown(text).any { it is MdBlock.Image })
+    }
+
     @Test fun nullTextIsNotTheWordNull() {
         val e = GatewayEvent("message.complete", "s", Json.parseToJsonElement("""{"text":null,"name":null}""").jsonObject)
         assertNull(e.text); assertNull(e.toolName)

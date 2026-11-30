@@ -241,6 +241,24 @@ private const val QUEUE_NOTICE_KEY = "queue-notice"
 private const val LOCAL_HISTORY_LIMIT = 20
 
 /** Gönderilmeyi bekleyen ek. */
+/**
+ * What the sender's own bubble shows right after sending. A photo appears as the photo itself
+ * (an inline `data:` image from the bytes already on the phone) instead of `[name.png]`; other
+ * files keep the `[name]` tag. The text sent to the gateway is built separately and unchanged.
+ */
+internal fun userBubbleText(attachments: List<PendingAttachment>, body: String): String = buildString {
+    attachments.forEach { att ->
+        val b64 = att.contentBase64
+        val mime = att.mime.lowercase()
+        if (att.kind == AttachmentKind.Image && !b64.isNullOrBlank() &&
+            mime in setOf("image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif") &&
+            b64.length <= 11_000_000
+        ) appendLine("![${att.label.replace("]", "")}](data:$mime;base64,$b64)")
+        else appendLine("[${att.label}]")
+    }
+    append(body)
+}.trim()
+
 data class PendingAttachment(
     val label: String,
     val kind: AttachmentKind,
@@ -1502,6 +1520,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             ready.forEach { appendLine("[${it.label}]") }
             append(body)
         }.trim()
+        // The bubble shows photos as photos; `label` (sent to the gateway / queued) is unchanged.
+        val bubble = userBubbleText(ready, body)
 
         // ── Tur-21: yerel asistan (yerel düğüm) — model kilidi ─────────────────
         // Kullanıcı Ayarlar'da "Yerel düğüm"ü seçtiği sürece her tur yerel
@@ -1523,7 +1543,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // Not tek: her mesajda yenisini eklemek yerine sayacı güncelle.
                 it.copy(
                     items = it.items.filterNot { item -> item.key == QUEUE_NOTICE_KEY } +
-                        ChatItem.User(nextKey("u"), label) +
+                        ChatItem.User(nextKey("u"), bubble) +
                         ChatItem.Notice(
                             QUEUE_NOTICE_KEY,
                             tr(
@@ -1540,7 +1560,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         _state.update {
             it.copy(
-                items = it.items + ChatItem.User(nextKey("u"), label),
+                items = it.items + ChatItem.User(nextKey("u"), bubble),
                 sending = true,
                 agentBusy = true,
                 attachments = emptyList(),
