@@ -179,8 +179,11 @@ class DashboardEngine(ChatEngine):
                 else:
                     # Only model-specific refusals; an unreachable Dashboard or bad token is
                     # not the model's fault and must surface as it is.
+                    # session.resume / session.activate refusals are about the stored conversation,
+                    # not the model, so they surface as before and open no circuit.
                     retryable = (isinstance(error, ChatError) and error.code == 'model_not_confirmed') or (
-                        type(error) is RuntimeError and str(error).startswith('Dashboard rejected'))
+                        type(error) is RuntimeError and str(error) in (
+                            'Dashboard rejected session.create', 'Dashboard rejected command.dispatch'))
                 if not retryable:
                     raise
                 if effective is not None:

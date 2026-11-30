@@ -610,27 +610,36 @@ private fun MarkdownVideo(url: String, label: String) {
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // Inline and open by default. A fixed 16:9 frame reserves the space up front, so the
-        // bubble never jumps when the video prepares. No autoplay: the first frame is shown.
-        AndroidView(
-            factory = { ctx ->
-                android.widget.VideoView(ctx).apply {
-                    setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
-                    setOnPreparedListener { mp -> mp.isLooping = false; seekTo(1) }
-                    setOnErrorListener { _, _, _ -> failed = true; true }
-                    setVideoURI(android.net.Uri.parse(safe))
-                    contentDescription = label.ifBlank { "Video" }
-                    view = this
-                }
-            },
-            onRelease = { it.stopPlayback() },
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .clip(MaterialTheme.shapes.small),
-        )
+        // Inline and open by default: the player frame and controls sit in the bubble. A fixed
+        // 16:9 frame reserves the space up front, so nothing jumps. The stream is only opened on
+        // the first Play tap, so scrolling past videos costs no data or decoder memory.
+        var started by remember(safe) { mutableStateOf(false) }
+        androidx.compose.runtime.key(safe) {
+            AndroidView(
+                factory = { ctx ->
+                    android.widget.VideoView(ctx).apply {
+                        setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
+                        setOnPreparedListener { mp -> mp.isLooping = false; start() }
+                        setOnErrorListener { _, _, _ -> failed = true; true }
+                        contentDescription = label.ifBlank { "Video" }
+                        view = this
+                    }
+                },
+                onRelease = { it.stopPlayback() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(Color.Black),
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            androidx.compose.material3.TextButton(onClick = { view?.let { if (it.isPlaying) it.pause() else it.start() } }) {
+            androidx.compose.material3.TextButton(onClick = {
+                view?.let {
+                    if (!started) { started = true; failed = false; it.setVideoURI(android.net.Uri.parse(safe)) }
+                    else if (it.isPlaying) it.pause() else it.start()
+                }
+            }) {
                 Icon(Icons.Default.PlayArrow, contentDescription = S.t2("Oynat / duraklat", "Play / pause"), tint = HermesColors.Midground)
             }
             Text(

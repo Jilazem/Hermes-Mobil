@@ -188,6 +188,20 @@ class FailoverTest(unittest.TestCase):
         self.assertEqual('model_unavailable', e.exception.code)
         self.assertNotIn('Dashboard', e.exception.message)
 
+    def test_lost_stored_conversation_is_not_blamed_on_models(self):
+        self.engine.send(self.sid, 'ilk')
+        class ResumeGone(ScriptedRPC):
+            def call(self, method, params):
+                if method == 'session.resume':
+                    ScriptedRPC.calls.append((method, dict(params)))
+                    raise RuntimeError('Dashboard rejected session.resume')
+                return super().call(method, params)
+        engine = DashboardEngine(self.store, self.token, 'ws://unused', ResumeGone, self.resolver)
+        with self.assertRaises(RuntimeError):
+            engine.send(self.sid, 'ikinci')
+        self.assertTrue(all(self.resolver.health.healthy('nous', m) for m in FREE))
+        self.assertEqual(1, sum(m == 'session.resume' for m, _ in ScriptedRPC.calls))
+
     def test_unreachable_dashboard_is_not_blamed_on_models(self):
         class Down(ScriptedRPC):
             def __init__(self, url, token):

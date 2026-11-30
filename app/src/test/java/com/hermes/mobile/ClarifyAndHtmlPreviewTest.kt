@@ -62,4 +62,12 @@ class ClarifyAndHtmlPreviewTest {
         assertTrue(withHead.contains("overflow-x:hidden"))
         assertTrue(mobileHtmlDocument("<p>no head</p>").startsWith("<meta name=\"viewport\""))
     }
+
+    @Test fun styleNeverLandsInsideHeaderOrBeforeDoctype() {
+        val header = mobileHtmlDocument("<body><header>Başlık</header></body>")
+        assertTrue(header.startsWith("<meta name=\"viewport\""))
+        assertTrue(header.contains("<header>Başlık</header>"))
+        val doctype = mobileHtmlDocument("<!DOCTYPE html><body>x</body>")
+        assertTrue(doctype.startsWith("<!DOCTYPE html><meta"))
+    }
 }

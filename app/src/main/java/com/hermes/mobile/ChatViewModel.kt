@@ -129,6 +129,8 @@ sealed interface ChatItem {
         val prompt: com.hermes.mobile.data.ClarifyPrompt,
         val answered: String? = null,
         val sending: Boolean = false,
+        /** Olayın geldiği oturum — cevap yalnız bu oturum hâlâ açıksa gider. */
+        val sessionId: String? = null,
     ) : ChatItem
 }
 
@@ -1817,6 +1819,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val sid = _state.value.sessionId ?: return
         val card = _state.value.items.firstOrNull { it is ChatItem.Clarify && it.key == key } as? ChatItem.Clarify ?: return
         if (card.answered != null || card.sending || answer.isBlank()) return
+        if (card.sessionId != null && isForeignSession(card.sessionId, sid, _state.value.storedSessionId)) {
+            _state.update { it.copy(items = it.items + ChatItem.Notice(nextKey("n"),
+                tr("Bu soru başka bir sohbete ait; yanıt gönderilmedi.", "This question belongs to another chat; not sent."), isError = true)) }
+            return
+        }
         fun mark(transform: (ChatItem.Clarify) -> ChatItem.Clarify) = _state.update { st ->
             st.copy(items = st.items.map { if (it is ChatItem.Clarify && it.key == key) transform(it) else it })
         }
@@ -3330,7 +3337,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             text ?: "Ajan ek bilgi istiyor — yanıtı yazıp gönderin",
                         ) else if (it.items.any { item -> item is ChatItem.Clarify && item.prompt.promptId == prompt.promptId }) {
                             it.items // yeniden teslim: aynı kart ikinci kez eklenmez (keyed liste)
-                        } else it.items + ChatItem.Clarify("q:${prompt.promptId}", prompt),
+                        } else it.items + ChatItem.Clarify("q:${prompt.promptId}", prompt, sessionId = sessionId),
                         agentBusy = false,
                     )
                 }

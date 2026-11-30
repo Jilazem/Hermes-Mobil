@@ -141,8 +141,10 @@ internal fun mobileHtmlDocument(html: String): String {
         "<style>html,body{max-width:100%;overflow-x:hidden;word-wrap:break-word}" +
         "img,video,canvas,svg,table,pre,iframe{max-width:100%!important;height:auto}" +
         "pre{white-space:pre-wrap}button,input,select,label{min-height:44px;font-size:16px}</style>"
-    val head = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(html)
-    return if (head != null) html.substring(0, head.range.last + 1) + style + html.substring(head.range.last + 1)
+    // `<head>` but never `<header>`; with no head, go after any doctype so the page stays in standards mode.
+    val anchor = Regex("<head(\\s[^>]*)?>", RegexOption.IGNORE_CASE).find(html)
+        ?: Regex("^\\s*<!doctype[^>]*>", RegexOption.IGNORE_CASE).find(html)
+    return if (anchor != null) html.substring(0, anchor.range.last + 1) + style + html.substring(anchor.range.last + 1)
     else style + html
 }
 
