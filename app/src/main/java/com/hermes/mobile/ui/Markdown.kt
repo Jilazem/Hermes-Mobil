@@ -72,6 +72,7 @@ import com.hermes.mobile.data.MediaKind
 import com.hermes.mobile.data.mediaKindOf
 import com.hermes.mobile.data.safeExternalUrl
 import com.hermes.mobile.data.isServerMediaPath
+import com.hermes.mobile.data.mediaReferenceTarget
 import com.hermes.mobile.data.serverMediaUrl
 import com.hermes.mobile.data.conversationMediaKind
 import com.hermes.mobile.data.conversationFileName
@@ -808,7 +809,7 @@ private fun startsBlock(line: String): Boolean =
 
 internal fun parseMarkdown(source: String): List<MdBlock> {
     val blocks = mutableListOf<MdBlock>()
-    val lines = source.split("\n")
+    val lines = com.hermes.mobile.data.expandImageEnvelopes(source).split("\n")
     var i = 0
     val paragraph = StringBuilder()
     // Açık liste maddesi: devam satırları (tire/numara olmayan, boş olmayan)
@@ -915,6 +916,21 @@ internal fun parseMarkdown(source: String): List<MdBlock> {
         // V5-2: `![alt](url)` görsel bloğu ve tek satır medya URL'si.
         // Yalnız güvenli URL bloğa girer; güvenli değilse satır düz metin kalır.
         val trimmed = line.trim()
+        // Attachment / agent media lines (`@file:…`, `MEDIA:…`, a lone backticked path) open inline.
+        val referenced = mediaReferenceTarget(trimmed)
+        if (referenced != null) {
+            val target = referenced
+            val label = conversationFileName(target)
+            val block = when {
+                isConversationDocument(target) -> MdBlock.Document(target, label)
+                conversationMediaKind(target) == MediaKind.IMAGE -> MdBlock.Image(label, target)
+                conversationMediaKind(target) == MediaKind.VIDEO -> MdBlock.Video(target, label)
+                conversationMediaKind(target) == MediaKind.AUDIO -> MdBlock.Audio(target, label)
+                conversationMediaKind(target) == MediaKind.HTML -> MdBlock.Html(target, label)
+                else -> null
+            }
+            if (block != null) { flushAll(); blocks += block; i++; continue }
+        }
         val linkedMedia = Regex("""^\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))\)$""").matchEntire(trimmed)
         if(linkedMedia!=null) {
             val label=linkedMedia.groupValues[1]

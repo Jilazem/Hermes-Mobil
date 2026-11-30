@@ -2679,6 +2679,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * kalıyor. Ölçtük: sunucuda 2 mesajlık tamamlanmış oturum vardı, telefon
      * hâlâ bekliyordu. Burada geçmişi çekip son asistan mesajını yerine koyuyoruz.
      */
+    /**
+     * Reopens the socket when it gave up with an error, e.g. after a gateway restart answered 403/502.
+     * A deliberately closed socket (profile switch, sign-out) stays closed; a live one is untouched.
+     */
+    fun reconnectIfFailed() {
+        val gw = client ?: return
+        if (gw.connection.value is ConnectionState.Error) gw.connect()
+    }
+
     fun syncPending() {
         if (!_state.value.agentBusy) return
         val sid = _state.value.sessionId ?: return

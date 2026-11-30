@@ -265,6 +265,10 @@ class GatewayWsClient(
             (_connection.value == ConnectionState.Open || _connection.value == ConnectionState.Connecting)
         ) return
         closedByUser = false
+        // 30.11.2026: a gateway restart answers 403/502 for a minute; after 6 such refusals the client
+        // stops retrying. An explicit connect (refresh, app back in front) earns a fresh allowance,
+        // otherwise the first 403 of the new attempt would end it again.
+        if (_connection.value is ConnectionState.Error) consecutiveAuthRejects = 0
         // v6.4 madde E: deneme sayacını yalnız gerçekten YENİ açılış sıfırlar.
         // Çağrı başına sıfırlamak backoff'u (1→2→4→8→15) hiç devreye
         // sokmuyordu (teşhis madde 5).
@@ -1124,12 +1128,14 @@ data class GatewayEvent(
     val payload: JsonObject? = null,
 ) {
     /** message.delta / thinking.delta gibi olaylarda akan metin parçası. */
+    // JsonNull is a JsonPrimitive whose content is the four letters "null"; reading it as text
+    // put a literal "null" message on screen (seen on the phone, 30.11.2026).
     val text: String?
-        get() = payload?.get("text")?.let { (it as? JsonPrimitive)?.content }
+        get() = (payload?.get("text") as? JsonPrimitive)?.contentOrNullSafe()
 
     /** tool.* olaylarında araç adı. */
     val toolName: String?
-        get() = payload?.get("name")?.let { (it as? JsonPrimitive)?.content }
+        get() = (payload?.get("name") as? JsonPrimitive)?.contentOrNullSafe()
 
     val toolDetail: String?
         get() = listOf("text", "arguments", "args", "output", "result", "error")

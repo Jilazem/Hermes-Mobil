@@ -735,6 +735,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (carLaunchRedirect) return
         viewModel.refreshAll()
+        // Gateway yeniden başladıysa ve soket vazgeçtiyse öne gelince tekrar bağlan.
+        chatViewModel.reconnectIfFailed()
         // Arka plandayken kaçırılmış yanıt varsa tamamla.
         chatViewModel.syncPending()
         // Tur-13: rol satırı — kullanıcı rolü sistem Ayarlar'ından da
@@ -1686,7 +1688,7 @@ private fun HermesApp(
                         },
                         onUnfollow = { row -> viewModel.toggleFollow(row.dbId.ifBlank { row.liveId }) },
                         onBrowse = { tab = Tab.Chat; showHome = false; drawerScope.launch { drawerState.open() } },
-                        onRefresh = { viewModel.refreshAll(); liveViewModel.refresh() },
+                        onRefresh = { viewModel.refreshAll(); liveViewModel.refresh(); chatViewModel.reconnectIfFailed() },
                         onSettings = { tab = Tab.Settings },
                     )
                     Tab.Panel -> PanelScreen(

@@ -20,6 +20,50 @@ internal fun isInlineConversationImage(raw: String): Boolean {
     return raw.length > comma + 1 && raw.substring(comma + 1).all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "+/=" }
 }
 
+/**
+ * The file a whole line points at in the forms Hermes writes into a transcript, or null:
+ * - `@file:/abs/path` and `@file:`/abs path with spaces`` (attachments), optionally after
+ *   `📎 ` or `Ek dosya: <name> → `,
+ * - `MEDIA:/abs/path` (the agent's media delivery line),
+ * - a line that is only a backticked absolute path.
+ * Only absolute server paths with a media/document extension qualify; relative paths cannot be
+ * resolved and stay text.
+ */
+internal fun mediaReferenceTarget(line: String): String? {
+    var s = line.trim()
+    // Leading emoji/bullets the gateway puts before references (📎, 📄, 🖼️, •, -).
+    s = s.replace(Regex("""^[^\p{L}\p{N}@`/\[]+"""), "")
+    Regex("""^Ek dosya:.*?→\s*""").find(s)?.let { s = s.substring(it.range.last + 1) }
+    s = when {
+        s.startsWith("@file:") -> s.removePrefix("@file:")
+        s.startsWith("MEDIA:") -> s.removePrefix("MEDIA:")
+        s.startsWith("`") && s.endsWith("`") && s.length > 2 -> s
+        else -> return null
+    }.trim()
+    if (s.length > 2 && s.startsWith("`") && s.endsWith("`")) s = s.substring(1, s.length - 1).trim()
+    return s.takeIf { isServerMediaPath(it) }
+}
+
+/**
+ * A photo sent from a client is stored in the transcript as the gateway's vision envelope:
+ * `[The user sent an image~ Here's what I can see …: <description>]` followed by
+ * `[If you need a closer look, use vision_analyze with image_url: /abs/file.jpg ~]`.
+ * Shown verbatim it is a wall of text and the photo itself needs a download. Each envelope
+ * becomes a `MEDIA:/abs/file.jpg` line (rendered inline); the description is dropped from the
+ * view only — the stored message is untouched.
+ */
+private val IMAGE_ENVELOPE = Regex(
+    """\[The user sent an image[~:]?[\s\S]*?]\s*\[If you need a closer look, use vision_analyze with image_url: (\S+?)\s*~?]""",
+)
+
+internal fun expandImageEnvelopes(text: String): String {
+    if (!text.contains("[The user sent an image")) return text
+    return IMAGE_ENVELOPE.replace(text) { m ->
+        val path = m.groupValues[1]
+        if (isServerMediaPath(path)) "\nMEDIA:$path\n" else m.value
+    }.trim()
+}
+
 /** Server file paths are read through the existing authenticated, root-checked media endpoint. */
 internal fun isServerMediaPath(raw: String): Boolean = raw.startsWith('/') && !raw.startsWith("//") &&
     raw.length <= 8192 && raw.none { it.isISOControl() || it == '\\' } &&
