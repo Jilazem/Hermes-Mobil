@@ -361,16 +361,21 @@ class HermesWebAppActivity:ComponentActivity() {
             claimed
         }
     }
-    private fun clickWebControl(labelPrefix:String){
+    private fun clickWebControl(labelPrefix:String,shortcutFallback:Boolean=false){
         if(!webAllows(web.url.orEmpty(),entries))return
         val label=org.json.JSONObject.quote(labelPrefix)
-        web.evaluateJavascript("(()=>{const b=[...document.querySelectorAll('button[aria-label]')].find(e=>e.getAttribute('aria-label').startsWith($label));if(b){b.click();return true}return false})()"){result->
-            if(result!="true")Toast.makeText(this,"Bu ekranda ilgili panel bulunamadı.",Toast.LENGTH_SHORT).show()
+        // On a phone-width page the web app draws its mobile sidebar and the titlebar
+        // "Show sidebar" button does not exist; its own view.toggleSidebar shortcut (Ctrl+B)
+        // opens/closes the session sidebar in every layout, so use it when the button is absent.
+        val fallback=if(shortcutFallback)"const t=document.activeElement&&document.activeElement!==document.body?document.activeElement:document;for(const type of ['keydown','keyup'])t.dispatchEvent(new KeyboardEvent(type,{key:'b',code:'KeyB',keyCode:66,which:66,ctrlKey:true,bubbles:true,cancelable:true}));return 'shortcut'" else "return false"
+        web.evaluateJavascript("(()=>{const b=[...document.querySelectorAll('button[aria-label]')].find(e=>e.getAttribute('aria-label').startsWith($label));if(b){b.click();return true}$fallback})()"){result->
+            if(result!="true" && result!="\"shortcut\"")Toast.makeText(this,"Bu ekranda ilgili panel bulunamadı.",Toast.LENGTH_SHORT).show()
         }
     }
     private fun panelAction(action:WebPanelSwipe){
         if(action==WebPanelSwipe.OPEN_RIGHT){showMenu(fromEdge=true);return}
-        clickWebControl(when(action){WebPanelSwipe.OPEN_LEFT->"Show sidebar";WebPanelSwipe.CLOSE_LEFT->"Hide sidebar";else->"Hide right sidebar"})
+        clickWebControl(when(action){WebPanelSwipe.OPEN_LEFT->"Show sidebar";WebPanelSwipe.CLOSE_LEFT->"Hide sidebar";else->"Hide right sidebar"},
+            shortcutFallback=action==WebPanelSwipe.OPEN_LEFT||action==WebPanelSwipe.CLOSE_LEFT)
     }
     private data class SheetRow(val label:String,val detail:String="",val selected:Boolean=false,val color:String?=null,val action:()->Unit)
     private fun sheet(heading:String,rows:List<SheetRow>,side:Boolean=false){
