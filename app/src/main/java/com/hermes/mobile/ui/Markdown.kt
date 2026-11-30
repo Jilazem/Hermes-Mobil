@@ -487,8 +487,14 @@ private fun ConversationMediaBlock(url: String, kind: MediaKind, label: String, 
         MediaKind.IMAGE -> MarkdownImage(label, url)
         MediaKind.VIDEO -> MarkdownVideo(url, label)
         MediaKind.AUDIO -> ConversationAudio(url, label)
-        MediaKind.HTML -> androidx.compose.material3.TextButton(onClick = { onOpenLink(url) }) { Text("Web sayfasını aç · $label") }
-        else -> TextButton(onClick = { onOpenLink(url) }) { Text("Belgeyi aç · $label") }
+        MediaKind.HTML -> Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { onOpenLink(url) }, modifier = Modifier.weight(1f)) { Text("Web sayfasını aç · $label", maxLines = 2) }
+            safeExternalUrl(url)?.let { ConversationDownloadButton(it, label) }
+        }
+        else -> Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { onOpenLink(url) }, modifier = Modifier.weight(1f)) { Text("Belgeyi aç · $label", maxLines = 2) }
+            safeExternalUrl(url)?.let { ConversationDownloadButton(it, label) }
+        }
     }
 }
 
@@ -528,6 +534,9 @@ private fun MarkdownImage(alt: String, url: String) {
                 modifier = Modifier.padding(12.dp),
             )
         }
+    }
+    if (safeExternalUrl(url) != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        ConversationDownloadButton(safe, alt)
     }
 
     if (fullScreen && bitmap != null) {
@@ -582,49 +591,59 @@ private fun MarkdownImage(alt: String, url: String) {
 @Composable
 private fun MarkdownVideo(url: String, label: String) {
     val safe = safeExternalUrl(url) ?: return
-    var playing by remember { mutableStateOf(false) }
-
-    Row(
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var view by remember(safe) { mutableStateOf<android.widget.VideoView?>(null) }
+    var failed by remember(safe) { mutableStateOf(false) }
+    // Leaving the app pauses; leaving the list releases the decoder (LazyColumn disposes it).
+    DisposableEffect(safe, lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) view?.pause()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    Column(
         Modifier
             .fillMaxWidth()
             .background(HermesColors.SurfaceDim, MaterialTheme.shapes.medium)
             .border(1.dp, HermesColors.Border, MaterialTheme.shapes.medium)
-            .clickable { playing = true }
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(
-            Icons.Default.PlayArrow,
-            contentDescription = S.t2("Videoyu oynat", "Play video"),
-            tint = HermesColors.Midground,
-            modifier = Modifier.width(18.dp),
+        // Inline and open by default. A fixed 16:9 frame reserves the space up front, so the
+        // bubble never jumps when the video prepares. No autoplay: the first frame is shown.
+        AndroidView(
+            factory = { ctx ->
+                android.widget.VideoView(ctx).apply {
+                    setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
+                    setOnPreparedListener { mp -> mp.isLooping = false; seekTo(1) }
+                    setOnErrorListener { _, _, _ -> failed = true; true }
+                    setVideoURI(android.net.Uri.parse(safe))
+                    contentDescription = label.ifBlank { "Video" }
+                    view = this
+                }
+            },
+            onRelease = { it.stopPlayback() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(MaterialTheme.shapes.small),
         )
-        Spacer(Modifier.width(10.dp))
-        Text(
-            label.ifBlank { S.t2("Video", "Video") },
-            color = HermesColors.TextPrimary,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-        )
-    }
-
-    if (playing) {
-        Dialog(onDismissRequest = { playing = false }) {
-            AndroidView(
-                factory = { ctx ->
-                    android.widget.VideoView(ctx).apply {
-                        setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
-                        setVideoURI(android.net.Uri.parse(safe))
-                        setOnPreparedListener { mp -> mp.isLooping = false; start() }
-                    }
-                },
-                onRelease = { it.stopPlayback() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(MaterialTheme.shapes.medium),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.TextButton(onClick = { view?.let { if (it.isPlaying) it.pause() else it.start() } }) {
+                Icon(Icons.Default.PlayArrow, contentDescription = S.t2("Oynat / duraklat", "Play / pause"), tint = HermesColors.Midground)
+            }
+            Text(
+                label.ifBlank { S.t2("Video", "Video") },
+                color = HermesColors.TextPrimary,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
             )
+            ConversationDownloadButton(safe, label)
         }
+        if (failed) Text(S.t2("Bu video telefonda oynatılamadı; indirip açabilirsin.", "This video can't play here; download it instead."),
+            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
 }
 

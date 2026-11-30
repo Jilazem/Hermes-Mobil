@@ -122,6 +122,14 @@ sealed interface ChatItem {
         /** Gateway `prompt_id` — `approval.settled` gelince kart da kapanır. */
         val promptId: String? = null,
     ) : ChatItem
+
+    /** Ajanın çoktan seçmeli / açık sorusu (`clarify.request`) — masaüstündeki soru kartı. */
+    data class Clarify(
+        override val key: String,
+        val prompt: com.hermes.mobile.data.ClarifyPrompt,
+        val answered: String? = null,
+        val sending: Boolean = false,
+    ) : ChatItem
 }
 
 enum class ToolState { Running, Done, Failed }
@@ -1800,6 +1808,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * `sessionId` verilirse (kutudan) O oturuma yanıt gider; verilmezse açık
      * oturum. Kayıt zaten kapandıysa ikinci komut GİTMEZ (çift dokunuş/çift kanal).
      */
+    /**
+     * Soru kartının cevabı → `clarify.respond`. Gönderim başarısızsa kart yeniden
+     * cevaplanabilir hâle döner ve hata satırı eklenir; çift dokunuş ikinci kez göndermez.
+     */
+    fun answerClarify(key: String, answer: String) {
+        val gw = client ?: return
+        val sid = _state.value.sessionId ?: return
+        val card = _state.value.items.firstOrNull { it is ChatItem.Clarify && it.key == key } as? ChatItem.Clarify ?: return
+        if (card.answered != null || card.sending || answer.isBlank()) return
+        fun mark(transform: (ChatItem.Clarify) -> ChatItem.Clarify) = _state.update { st ->
+            st.copy(items = st.items.map { if (it is ChatItem.Clarify && it.key == key) transform(it) else it })
+        }
+        mark { it.copy(sending = true) }
+        viewModelScope.launch {
+            runCatching {
+                gw.request("clarify.respond", com.hermes.mobile.data.clarifyRespondParams(sid, card.prompt, answer), timeoutMs = 30_000)
+            }.onSuccess {
+                mark { it.copy(answered = answer, sending = false) }
+            }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                mark { it.copy(sending = false) }
+                _state.update { it.copy(items = it.items + ChatItem.Notice(nextKey("n"),
+                    tr("Yanıt iletilemedi: ", "Answer not delivered: ") + (e.message ?: ""), isError = true)) }
+            }
+        }
+    }
+
     fun answerApproval(key: String, approve: Boolean, reason: String = "", sessionId: String? = null) {
         val gw = client ?: return
         val sid = sessionId ?: _state.value.sessionId ?: return
@@ -3286,7 +3321,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            "clarify.request", "secret.request" -> _state.update {
+            "clarify.request" -> {
+                val prompt = com.hermes.mobile.data.parseClarifyPrompt(payload, text)
+                _state.update {
+                    it.copy(
+                        items = if (prompt == null) it.items + ChatItem.Notice(
+                            nextKey("n"),
+                            text ?: "Ajan ek bilgi istiyor — yanıtı yazıp gönderin",
+                        ) else if (it.items.any { item -> item is ChatItem.Clarify && item.prompt.promptId == prompt.promptId }) {
+                            it.items // yeniden teslim: aynı kart ikinci kez eklenmez (keyed liste)
+                        } else it.items + ChatItem.Clarify("q:${prompt.promptId}", prompt),
+                        agentBusy = false,
+                    )
+                }
+            }
+
+            "clarify.settled" -> {
+                val promptId = (payload?.get("prompt_id") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                if (!promptId.isNullOrBlank()) _state.update {
+                    it.copy(items = it.items.map { item ->
+                        if (item is ChatItem.Clarify && item.prompt.promptId == promptId && item.answered == null)
+                            item.copy(answered = tr("Yanıtlandı", "Answered"), sending = false)
+                        else item
+                    })
+                }
+            }
+
+            "secret.request" -> _state.update {
                 it.copy(
                     items = it.items + ChatItem.Notice(
                         nextKey("n"),

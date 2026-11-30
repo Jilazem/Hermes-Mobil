@@ -1491,6 +1491,7 @@ private fun HermesApp(
                         // açılan çekmeceden (ModalNavigationDrawer, FR-007).
                         chatSavedState.SaveableStateProvider("${state.active?.id}:${chat.sessionId ?: "draft"}") {
                         com.hermes.mobile.ui.ConversationMediaScope(state.active) {
+                        androidx.compose.runtime.CompositionLocalProvider(com.hermes.mobile.ui.LocalClarifyResponder provides { key: String, answer: String -> chatViewModel.answerClarify(key, answer) }) {
                         ChatScreen(
                         sharedText = sharedText,
                         onSharedTextConsumed = chatViewModel::consumeSharedText,
@@ -1649,6 +1650,7 @@ private fun HermesApp(
                         // Tur-19 FR-003: eşzamanlılık istatistik şeridi (composer üstü).
                         statusStrip = null,
                         )
+                        }
                         }
                         }
                     }

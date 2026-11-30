@@ -1243,6 +1243,7 @@ internal fun streamSignature(items: List<ChatItem>): String =
             is ChatItem.Tool -> "F:${item.key}:${item.state}:${item.detail?.length ?: -1}"
             is ChatItem.Notice -> "N:${item.key}:${item.text.length}"
             is ChatItem.Approval -> "K:${item.key}:${item.answered ?: ""}"
+            is ChatItem.Clarify -> "Q:${item.key}:${item.answered ?: ""}:${item.sending}"
         }
     }
 
@@ -1643,6 +1644,7 @@ private fun ChatItemView(
         )
 
         is ChatItem.Approval -> ApprovalCard(item, onApproval)
+        is ChatItem.Clarify -> ClarifyCard(item, LocalClarifyResponder.current)
     }
 }
 

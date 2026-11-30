@@ -44,7 +44,10 @@ internal fun ServerConversationMedia(raw: String, kind: MediaKind, label: String
     val server = LocalConversationServer.current
     val context = LocalContext.current
     val url = server?.let { serverMediaUrl(raw, it) }
-    var requestLoad by remember(url, server?.token) { mutableIntStateOf(if (kind == MediaKind.IMAGE) 1 else 0) }
+    // Open by default: every kind loads on sight. The first, automatic load is capped at
+    // [AUTO_MEDIA_LIMIT] so a huge video on mobile data waits for an explicit tap.
+    var requestLoad by remember(url, server?.token) { mutableIntStateOf(1) }
+    var tooLarge by remember(url, server?.token) { mutableLongStateOf(0) }
     var file by remember(url, server?.token) { mutableStateOf<File?>(null) }
     var error by remember(url, server?.token) { mutableStateOf<String?>(null) }
     var loading by remember(url, server?.token) { mutableStateOf(false) }
@@ -64,8 +67,11 @@ internal fun ServerConversationMedia(raw: String, kind: MediaKind, label: String
         if (requestLoad == 0 || url == null || server == null) return@LaunchedEffect
         loading = true; error = null
         try {
-            file = withContext(Dispatchers.IO) { cacheServerMedia(context.cacheDir, url, server.token, kind) { count,total -> scope.launch { transferred=count;totalBytes=total } } }
+            val cap = if (requestLoad == 1) AUTO_MEDIA_LIMIT else Long.MAX_VALUE
+            file = withContext(Dispatchers.IO) { cacheServerMedia(context.cacheDir, url, server.token, kind, cap) { count,total -> scope.launch { transferred=count;totalBytes=total } } }
+            tooLarge = 0
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: MediaTooLargeForAutoLoad) { tooLarge = e.bytes }
         catch (_: Exception) { error = "Dosya açılamadı. Bağlantıyı ve sunucudaki dosya erişimini kontrol edin." }
         finally { loading = false }
     }
@@ -87,7 +93,7 @@ internal fun ServerConversationMedia(raw: String, kind: MediaKind, label: String
             }
             if (url == null) Text("Dosyayı açmak için Hermes sunucusuna bağlanın.", style = MaterialTheme.typography.bodySmall)
             else if (file == null) TextButton(enabled = !loading, onClick = { requestLoad++ }) {
-                Text(if (loading) "Yükleniyor…" else if (error != null) "Yeniden dene" else "${when(kind) { MediaKind.AUDIO -> "Sesi"; MediaKind.VIDEO -> "Videoyu"; MediaKind.HTML -> "HTML sayfasını"; MediaKind.NONE -> "Belgeyi"; else -> "Görseli" }} aç")
+                Text(if (loading) "Yükleniyor…" else if (error != null) "Yeniden dene" else "${when(kind) { MediaKind.AUDIO -> "Sesi"; MediaKind.VIDEO -> "Videoyu"; MediaKind.HTML -> "HTML sayfasını"; MediaKind.NONE -> "Belgeyi"; else -> "Görseli" }} aç${if (tooLarge > 0) " · ${tooLarge / (1024 * 1024)} MB" else ""}")
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             file?.let { local ->
@@ -200,9 +206,14 @@ private fun sampledServerBitmap(file: File): android.graphics.Bitmap? {
     return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
 }
 
-internal fun cacheServerMedia(cache:File,url:String,token:String,kind:MediaKind):File = cacheServerMedia(cache,url,token,kind){_,_->}
+/** Size above which media is not fetched without a tap (protects mobile data and memory). */
+internal const val AUTO_MEDIA_LIMIT = 25L * 1024 * 1024
 
-internal fun cacheServerMedia(cache: File, url: String, token: String, kind: MediaKind, onProgress:(Long,Long)->Unit): File {
+internal class MediaTooLargeForAutoLoad(val bytes: Long) : Exception("media larger than the automatic-load cap")
+
+internal fun cacheServerMedia(cache:File,url:String,token:String,kind:MediaKind):File = cacheServerMedia(cache,url,token,kind,Long.MAX_VALUE){_,_->}
+
+internal fun cacheServerMedia(cache: File, url: String, token: String, kind: MediaKind, autoCap: Long = Long.MAX_VALUE, onProgress:(Long,Long)->Unit): File {
     val limit = if (kind == MediaKind.HTML) 2L * 1024 * 1024 else if(kind==MediaKind.VIDEO)256L*1024*1024 else 64L * 1024 * 1024
     val directory = File(cache, "conversation-media").apply { mkdirs() }
     directory.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000 }?.forEach { it.delete() }
@@ -219,12 +230,15 @@ internal fun cacheServerMedia(cache: File, url: String, token: String, kind: Med
             check(response.isSuccessful)
             val body = checkNotNull(response.body)
             check(body.contentLength() <= limit)
+            if (body.contentLength() > autoCap) throw MediaTooLargeForAutoLoad(body.contentLength())
             onProgress(0,body.contentLength())
             body.byteStream().use { input -> target.outputStream().use { output ->
                 val bytes = ByteArray(8192); var total = 0L
                 while (true) {
                     val read = input.read(bytes); if (read < 0) break
-                    total += read; check(total <= limit); output.write(bytes, 0, read)
+                    total += read; check(total <= limit)
+                    if (total > autoCap) throw MediaTooLargeForAutoLoad(total)
+                    output.write(bytes, 0, read)
                     if(total % (256*1024)<read)onProgress(total,body.contentLength())
                 }
                 onProgress(total,body.contentLength())

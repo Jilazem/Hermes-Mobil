@@ -95,7 +95,8 @@ private fun sideOf(row: ChatRow): Side = when (row) {
         is ChatItem.Assistant,
         is ChatItem.Thinking,
         is ChatItem.Tool,
-        is ChatItem.Approval -> Side.Bot
+        is ChatItem.Approval,
+        is ChatItem.Clarify -> Side.Bot
     }
 }
 
