@@ -144,7 +144,7 @@ class HermesWebAppActivity:ComponentActivity() {
                 val url=request.url.toString()
                 if(!request.isForMainFrame)return !navigationAllowed(url)
                 when(webNavigation(url,entries,signInActive())){
-                    WebNav.WORKSPACE->{signInUntil=0L;return false}
+                    WebNav.WORKSPACE->{signInUntil=0L;lastWorkspaceOrigin=webOrigin(url);return false}
                     WebNav.SIGN_IN_START->{signInUntil=System.currentTimeMillis()+WEB_SIGN_IN_WINDOW_MS;return false}
                     WebNav.SIGN_IN_STEP->return false
                     WebNav.SIGN_IN_REFUSED->{view.post{googleSignInRefused()};return true}
@@ -275,6 +275,8 @@ class HermesWebAppActivity:ComponentActivity() {
     }
     /** Until when an in-progress Nous sign-in may visit its identity providers (see [webNavigation]). */
     @Volatile private var signInUntil=0L
+    /** The Hermes origin the page was last on before a sign-in left it. */
+    @Volatile private var lastWorkspaceOrigin:String?=null
     private fun signInActive()=System.currentTimeMillis()<signInUntil
     private fun navigationAllowed(url:String)=when(webNavigation(url,entries,signInActive())){
         WebNav.WORKSPACE,WebNav.SIGN_IN_START,WebNav.SIGN_IN_STEP->true
@@ -286,7 +288,15 @@ class HermesWebAppActivity:ComponentActivity() {
         val rows=mutableListOf(
             SheetRow("Başka yöntem seç","E-posta kodu, Microsoft, GitHub veya ChatGPT ile devam et"){},
         )
-        entries.firstOrNull()?.let{entry->rows+=SheetRow("Kullanıcı adı ve şifre","Hermes giriş sayfasına dön"){signInUntil=0L;web.loadUrl(entry)}}
+        // The Hermes origin this sign-in started from (LAN or remote), else the first entry.
+        // Cookie sessions may only write from webapp.public_url, so Chrome gets the HTTPS address
+        // the sign-in started from; the LAN address would load but refuse every write (403).
+        val home=entries.firstOrNull{webOrigin(it)==lastWorkspaceOrigin && it.startsWith("https://")}
+            ?: entries.firstOrNull{it.startsWith("https://")} ?: entries.firstOrNull()
+        home?.let{entry->
+            rows+=SheetRow("Chrome'da Google ile aç","Hermes Web Chrome'da açılır; Google girişi orada çalışır ve 30 gün kalır"){signInUntil=0L;external(entry)}
+            rows+=SheetRow("Kullanıcı adı ve şifre","Hermes giriş sayfasına dön"){signInUntil=0L;web.loadUrl(entry)}
+        }
         sheet("Google gömülü tarayıcıda girişe izin vermiyor",rows)
     }
     private fun rememberWebPage(url:String){
