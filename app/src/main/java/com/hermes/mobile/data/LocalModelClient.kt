@@ -45,8 +45,11 @@ object LocalModelLogic {
      * @return eşleşme varsa id; yoksa **null** — çağıran açık hata gösterir.
      */
     fun pickModel(wanted: String?, servedId: String?): String? {
-        val want = wanted?.trim()?.takeIf { it.isNotBlank() } ?: DEFAULT_MODEL
         val served = servedId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        // 30.11.2026: no model chosen in Settings = use whatever the node serves now (node1/node2
+        // swap models; a hard-coded default went stale and locked chat out). A model the user
+        // typed is still matched exactly - never silently replaced by another one.
+        val want = wanted?.trim()?.takeIf { it.isNotBlank() } ?: return served
         return served.takeIf { it == want }
     }
 
@@ -248,7 +251,7 @@ class LocalModelClient(
      *   hata metnini [LocalModelLogic.modelMismatchMessage] ile üret).
      */
     @Throws(IOException::class)
-    suspend fun healthModel(wanted: String = LocalModelLogic.DEFAULT_MODEL): String? =
+    suspend fun healthModel(wanted: String = ""): String? =
         withContext(Dispatchers.IO) {
             val raw = getRaw("/v1/models", connectMs = 8_000L, readMs = 8_000L)
             LocalModelLogic.pickModel(wanted, LocalModelLogic.parseServedId(raw))
@@ -294,11 +297,15 @@ class LocalModelClient(
     @Throws(IOException::class)
     suspend fun chat(
         text: String,
-        model: String = LocalModelLogic.DEFAULT_MODEL,
+        /** Blank = the model the node serves now (see [LocalModelLogic.pickModel]). */
+        model: String = "",
         system: String = LocalModelLogic.SYSTEM_PROMPT,
         /** Önceki turlar (role→metin) — boşsa tek tur (tur-27 oturum sürekliliği). */
         history: List<Pair<String, String>> = emptyList(),
     ): String = withContext(Dispatchers.IO) {
+        val model = model.trim().ifBlank {
+            healthModel("") ?: throw localized(LocalModelLogic.emptyModelListMessage(url("/v1/models"), ::tr))
+        }
         val url = url("/v1/chat/completions")
         val payload = LocalModelLogic.chatBody(model, system, history, text)
             .toRequestBody(JSON_MEDIA)

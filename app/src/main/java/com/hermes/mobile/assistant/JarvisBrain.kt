@@ -191,7 +191,7 @@ class JarvisBrain(private val context: Context, private val scope: CoroutineScop
         if (localKey != key) { localHistory.clear(); localKey = key }
         val answer = llm.chat(
             text = q,
-            model = model.ifBlank { LocalModelLogic.DEFAULT_MODEL },
+            model = model.trim(), // blank = the model the node serves now
             system = JarvisLogic.voicePrefix(address).trim(),
             history = localHistory.toList(),
         )

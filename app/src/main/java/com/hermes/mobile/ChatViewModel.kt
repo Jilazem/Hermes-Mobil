@@ -986,7 +986,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return LiveModelLogic.Health.Unknown
         }
         return try {
-            val ok = c.healthModel() != null
+            val ok = c.healthModel(settings_localModelName) != null
             _liveLocalHealth.value = if (ok) LiveModelLogic.Health.Ok else LiveModelLogic.Health.Down
             _liveLocalHealth.value
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1142,7 +1142,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Ayarlardan gelen model adı (boşsa sözleşme varsayılanı). */
     @Volatile
-    var settings_localModelName: String = LocalModelLogic.DEFAULT_MODEL
+    var settings_localModelName: String = ""
 
     /**
      * Açılışta geri dönülecek oturum. `MainActivity` kayıtlı değeri buraya

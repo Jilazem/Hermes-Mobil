@@ -97,15 +97,21 @@ class LiveModelChoiceTest {
         val served = LocalModelLogic.parseServedId(json)
         assertEquals("GLM-5.3-Flash-EXL3", served)
         assertEquals(served, LocalModelLogic.pickModel(null, served))
-        assertEquals(LocalModelLogic.DEFAULT_MODEL, served)
+        assertEquals(served, LocalModelLogic.pickModel("GLM-5.3-Flash-EXL3", served))
     }
 
     // ── K19: boş gövde / yapılandırılmamış uç — sessiz boş liste YOK ─────
 
     @Test
-    fun `default model dugumun gercekten servis ettigi id'dir (K19 kaniti)`() {
-        assertEquals("GLM-5.3-Flash-EXL3", LocalModelLogic.DEFAULT_MODEL)
-        assertEquals(LocalModelLogic.DEFAULT_MODEL, LocalModelLogic.pickModel(null, "GLM-5.3-Flash-EXL3"))
+    fun `model secilmediyse dugumun o an sundugu model kullanilir`() {
+        // 30.11.2026: node1/node2 now serve DeepSeek-V4.1-Flash-1017; the old fixed default
+        // (GLM-5.3-Flash-EXL3) locked chat out. Blank choice follows the node.
+        assertEquals("DeepSeek-V4.1-Flash-1017", LocalModelLogic.pickModel(null, "DeepSeek-V4.1-Flash-1017"))
+        assertEquals("DeepSeek-V4.1-Flash-1017", LocalModelLogic.pickModel("  ", "DeepSeek-V4.1-Flash-1017"))
+        assertNull(LocalModelLogic.pickModel(null, null))
+        assertNull(LocalModelLogic.pickModel(null, " "))
+        // An explicit choice is still exact.
+        assertNull(LocalModelLogic.pickModel("GLM-5.3-Flash-EXL3", "DeepSeek-V4.1-Flash-1017"))
     }
 
     @Test

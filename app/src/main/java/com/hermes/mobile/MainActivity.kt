@@ -616,9 +616,7 @@ class MainActivity : ComponentActivity() {
                     chatViewModel.liveProvider =
                         com.hermes.mobile.data.LiveModelLogic.Provider.fromId(settings.liveProvider)
                     val localUrl = settings.localLlmUrl.trim()
-                    chatViewModel.settings_localModelName = settings.localLlmModel.ifBlank {
-                        com.hermes.mobile.data.LocalModelLogic.DEFAULT_MODEL
-                    }
+                    chatViewModel.settings_localModelName = settings.localLlmModel.trim() // blank = what the node serves
                     chatViewModel.localModelClient =
                         chatViewModel.localModelClient
                             ?.takeIf { it.baseUrl == localUrl }
