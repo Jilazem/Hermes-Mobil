@@ -38,6 +38,27 @@ class HermesWebPolicyTest {
         // Sunucu adresleri gezinmede de izinli kalır.
         assertTrue(webAllowsNavigation("https://example.org/auth/callback?code=c",entries))
     }
+    @Test fun nousSignInMayVisitItsIdentityProvidersAndComeBack(){
+        val entries=listOf("http://192.168.1.101:9150/#/")
+        assertEquals(WebNav.SIGN_IN_START,webNavigation("https://portal.nousresearch.com/oauth/authorize?x=1",entries,false))
+        // Outside a sign-in the identity providers stay external.
+        assertEquals(WebNav.EXTERNAL,webNavigation("https://api.workos.com/user_management/authorize",entries,false))
+        for(url in listOf(
+            "https://api.workos.com/user_management/authorize?provider=MicrosoftOAuth",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            "https://auth.openai.com/api/accounts/authorize",
+            "https://auth.privy.io/oauth/github",
+            "https://github.com/login/oauth/authorize",
+        ))assertEquals(url,WebNav.SIGN_IN_STEP,webNavigation(url,entries,true))
+        assertEquals(WebNav.SIGN_IN_REFUSED,webNavigation("https://accounts.google.com/o/oauth2/v2/auth",entries,true))
+        // Cleartext, userinfo and odd schemes never ride along.
+        for(url in listOf("http://example.org/","https://u:p@example.org/","javascript:alert(1)","intent://x#Intent;end"))
+            assertEquals(url,WebNav.EXTERNAL,webNavigation(url,entries,true))
+        // Back at Hermes: the workspace again.
+        assertEquals(WebNav.WORKSPACE,webNavigation("http://192.168.1.101:9150/auth/callback?code=c",entries,true))
+        // Workspace powers are still not lent to sign-in pages.
+        assertFalse(webAllows("https://api.workos.com/",entries))
+    }
     @Test fun unsafeSchemesAndPublicCleartextAreRejected(){
         for(url in listOf("javascript:alert(1)","file:///sdcard/file","content://private/item","http://example.org/"))assertNull(webOrigin(url))
         assertNotNull(webOrigin("http://192.168.1.101:9150/"))

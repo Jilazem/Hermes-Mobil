@@ -136,14 +136,20 @@ class HermesWebAppActivity:ComponentActivity() {
         }
         web.webViewClient=object:WebViewClient(){
             override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse? {
-                if(request.isForMainFrame && !webAllowsNavigation(request.url.toString(),entries))
+                if(request.isForMainFrame && !navigationAllowed(request.url.toString()))
                     return WebResourceResponse("text/plain","UTF-8",403,"Forbidden",emptyMap(),java.io.ByteArrayInputStream("Bu adresi tarayıcıda açın.".toByteArray()))
                 return null
             }
             override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean {
-                if(webAllowsNavigation(request.url.toString(),entries))return false
-                if(request.isForMainFrame && request.hasGesture())external(request.url.toString())
-                return true
+                val url=request.url.toString()
+                if(!request.isForMainFrame)return !navigationAllowed(url)
+                when(webNavigation(url,entries,signInActive())){
+                    WebNav.WORKSPACE->{signInUntil=0L;return false}
+                    WebNav.SIGN_IN_START->{signInUntil=System.currentTimeMillis()+WEB_SIGN_IN_WINDOW_MS;return false}
+                    WebNav.SIGN_IN_STEP->return false
+                    WebNav.SIGN_IN_REFUSED->{view.post{googleSignInRefused()};return true}
+                    WebNav.EXTERNAL->{if(request.hasGesture())external(url);return true}
+                }
             }
             override fun onPageStarted(view:WebView,url:String,favicon:android.graphics.Bitmap?){pageProblem=null;progress.visibility=View.VISIBLE;status.text="Bağlanıyor…";updateToolbarVisibility()}
             override fun onPageFinished(view:WebView,url:String){
@@ -266,6 +272,22 @@ class HermesWebAppActivity:ComponentActivity() {
         rows+=SheetRow("Sade web kontrolleri",if(compact)"Açık · masaüstü araçları gizli" else "Kapalı · tüm araçlar görünür",compact){compact=!compact;appearancePrefs.edit().putBoolean("compact",compact).apply();updateChrome();applyAppearance()}
         rows+=SheetRow("Hermes Mobil'e dön","Telefon, makrolar ve diğer bölümler"){finish()}
         sheet(if(fromEdge)"Hermes kısayolları" else "Hermes seçenekleri",rows,fromEdge)
+    }
+    /** Until when an in-progress Nous sign-in may visit its identity providers (see [webNavigation]). */
+    @Volatile private var signInUntil=0L
+    private fun signInActive()=System.currentTimeMillis()<signInUntil
+    private fun navigationAllowed(url:String)=when(webNavigation(url,entries,signInActive())){
+        WebNav.WORKSPACE,WebNav.SIGN_IN_START,WebNav.SIGN_IN_STEP->true
+        else->false
+    }
+    private fun googleSignInRefused(){
+        if(isFinishing || isDestroyed)return
+        status.text="Google girişi uygulama içinde açılmıyor"
+        val rows=mutableListOf(
+            SheetRow("Başka yöntem seç","E-posta kodu, Microsoft, GitHub veya ChatGPT ile devam et"){},
+        )
+        entries.firstOrNull()?.let{entry->rows+=SheetRow("Kullanıcı adı ve şifre","Hermes giriş sayfasına dön"){signInUntil=0L;web.loadUrl(entry)}}
+        sheet("Google gömülü tarayıcıda girişe izin vermiyor",rows)
     }
     private fun rememberWebPage(url:String){
         if(!webAllows(url,entries) || webSessionFragment(url)==null)return

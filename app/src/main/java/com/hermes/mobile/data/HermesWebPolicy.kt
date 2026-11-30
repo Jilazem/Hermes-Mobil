@@ -27,6 +27,30 @@ internal val WEB_SIGN_IN_ORIGINS=setOf("https://portal.nousresearch.com:443")
 internal fun webAllowsNavigation(url:String,entries:List<String>):Boolean =
     webAllows(url,entries) || webOrigin(url)?.let{it in WEB_SIGN_IN_ORIGINS} == true
 
+/** Google refuses sign-in inside embedded WebViews (disallowed_useragent); never spoof around it. */
+internal val WEB_SIGN_IN_REFUSES_WEBVIEW=setOf("accounts.google.com")
+
+internal enum class WebNav { WORKSPACE, SIGN_IN_START, SIGN_IN_STEP, SIGN_IN_REFUSED, EXTERNAL }
+
+/**
+ * Main-frame navigation decision. The Nous portal hands off to its identity providers
+ * (api.workos.com → Microsoft, auth.openai.com, Privy/GitHub, e-mail) and back again, so once a
+ * sign-in has reached the portal any HTTPS page may load until the flow returns to a Hermes
+ * origin or [signInActive] lapses. Only navigation widens: file chooser, media permissions,
+ * downloads and injected script stay gated by [webAllows].
+ */
+internal fun webNavigation(url:String,entries:List<String>,signInActive:Boolean):WebNav {
+    if(webAllows(url,entries))return WebNav.WORKSPACE
+    val origin=webOrigin(url) ?: return WebNav.EXTERNAL
+    if(origin in WEB_SIGN_IN_ORIGINS)return WebNav.SIGN_IN_START
+    if(!signInActive || !origin.startsWith("https://"))return WebNav.EXTERNAL
+    val host=runCatching{URI(url).host?.lowercase()}.getOrNull() ?: return WebNav.EXTERNAL
+    return if(host in WEB_SIGN_IN_REFUSES_WEBVIEW)WebNav.SIGN_IN_REFUSED else WebNav.SIGN_IN_STEP
+}
+
+/** A sign-in that wanders off for this long without coming back is over. */
+internal const val WEB_SIGN_IN_WINDOW_MS=10*60*1000L
+
 /** Do not send Back into a failed alternate origin or an old sign-in page. */
 internal fun webCanReturnTo(previous:String?,current:String?,entries:List<String>):Boolean = runCatching {
     if(previous==null || current==null || !webAllows(previous,entries) || !webAllows(current,entries))return false
