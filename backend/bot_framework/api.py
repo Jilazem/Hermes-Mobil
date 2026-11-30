@@ -56,6 +56,10 @@ class Api:
             raise BotValidationError("invalid_payload", "Gövde nesne olmalı")
         data = dict(payload)
         data.pop("id", None)
+        # A new bot with no model choice runs on the live Nous free pool with automatic
+        # failover. Any explicit binding or model (paid overrides included) is kept as sent.
+        if not any(data.get(k) for k in ("model_binding", "model", "model_override", "provider_override")):
+            data["model_binding"] = "nous_free"
         bot = Bot.from_dict(data, now=now)
         return self.store.save_bot(bot, now=now)
 
@@ -87,7 +91,7 @@ class Api:
         if not isinstance(payload, dict):
             raise BotValidationError("invalid_payload", "Gövde nesne olmalı")
         merged = current.to_dict()
-        if payload.get("model_binding") == "inherit":
+        if payload.get("model_binding") in ("inherit", "nous_free"):
             for clear_key, default_val in (("model", ""), ("model_override", None), ("provider_override", None), ("reasoning_override", None)):
                 if clear_key not in payload:
                     merged[clear_key] = default_val

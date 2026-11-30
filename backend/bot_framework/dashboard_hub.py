@@ -31,6 +31,14 @@ def dashboard_token(path: Path) -> str:
     raise RuntimeError('Dashboard session token is not configured')
 
 
+class GenerationFailed(RuntimeError):
+    """The model turn failed. ``retryable`` is True only when the turn produced no tool
+    activity and no visible text, so another model can take it without repeating work."""
+    def __init__(self, message: str, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
 class DashboardRPC:
     def __init__(self, url: str, token: str):
         import websocket
@@ -66,6 +74,7 @@ class DashboardRPC:
     def answer(self, runtime):
         deadline = time.monotonic() + 120
         text = []
+        progressed = False  # any tool activity or visible text: the turn did real work
         accepted_ids = {x for x in (runtime, self.stored_id) if x}
         while time.monotonic() < deadline:
             if self.events:
@@ -81,15 +90,21 @@ class DashboardRPC:
             if event.get('session_id') not in accepted_ids:
                 continue
             payload = event.get('payload') or {}
-            if event.get('type') == 'message.delta':
-                text.append(payload.get('text') or payload.get('delta') or '')
-            if event.get('type') == 'message.complete':
+            kind = str(event.get('type') or '')
+            if kind.startswith('tool.') or kind in ('approval.request', 'sudo.request'):
+                progressed = True
+            if kind == 'message.delta':
+                piece = payload.get('text') or payload.get('delta') or ''
+                if isinstance(piece, str) and piece.strip():
+                    progressed = True
+                text.append(piece)
+            if kind == 'message.complete':
                 result = payload.get('text') or payload.get('content') or ''.join(text)
                 if not isinstance(result, str) or not result.strip():
-                    raise RuntimeError('Empty Dashboard answer')
+                    raise GenerationFailed('Empty Dashboard answer', retryable=not progressed)
                 return result
-            if event.get('type') in ('error', 'turn.error'):
-                raise RuntimeError('Dashboard generation failed')
+            if kind in ('error', 'turn.error'):
+                raise GenerationFailed('Dashboard generation failed', retryable=not progressed)
         raise TimeoutError('Dashboard answer timeout; the original task may still run')
 
     def close(self): self.socket.close()
@@ -141,7 +156,47 @@ class DashboardEngine(ChatEngine):
             return rpc.call('session.resume', {'session_id': stored, 'omit_messages': True})
 
     def reply(self, bot, messages):
-        effective = self.resolver.resolve(bot) if self.resolver else None
+        """Try each candidate model in order. Only a ``nous_free`` bot has more than one.
+
+        A failure is passed to the next model only when no work can be lost or repeated:
+        either before ``prompt.submit``, or after it when the model failed with no tool
+        activity and no visible text. A timeout or dropped connection after submit keeps
+        the old ``outcome_unknown`` guard, because the task may still be running."""
+        candidates = self.resolver.candidates(bot) if self.resolver else [None]
+        session_id = self.local.session_id
+        first_turn = self.binding(session_id) is None
+        for index, effective in enumerate(candidates):
+            self.local.submitted = False
+            self.local.stored = None
+            try:
+                answer = self._reply_once(bot, messages, effective, first_turn)
+            except Exception as error:
+                if len(candidates) == 1 or isinstance(error, ChatError) and error.code == 'outcome_unknown':
+                    raise
+                submitted = getattr(self.local, 'submitted', False)
+                if submitted:
+                    retryable = isinstance(error, GenerationFailed) and error.retryable
+                else:
+                    # Only model-specific refusals; an unreachable Dashboard or bad token is
+                    # not the model's fault and must surface as it is.
+                    retryable = (isinstance(error, ChatError) and error.code == 'model_not_confirmed') or (
+                        type(error) is RuntimeError and str(error).startswith('Dashboard rejected'))
+                if not retryable:
+                    raise
+                if effective is not None:
+                    self.resolver.health.failure(effective.provider, effective.model)
+                if submitted and self.local.stored:
+                    # Nothing ran on this turn; release the guard so the next model may take it.
+                    self.save_binding(session_id, self.local.stored, 'ready')
+                continue
+            if effective is not None and self.resolver is not None:
+                self.resolver.health.success(effective.provider, effective.model)
+                if getattr(self.local, 'effective_model', None) and index:
+                    self.local.effective_model['failover_from'] = [c.model for c in candidates[:index]]
+            return answer
+        raise ChatError('model_unavailable', 'Nous ücretsiz modellerinin hiçbiri şu an yanıt vermedi; biraz sonra yeniden deneyin.')
+
+    def _reply_once(self, bot, messages, effective, first_turn):
         session_id = self.local.session_id
         binding = self.binding(session_id)
         if binding and binding['state'] != 'ready':
@@ -178,13 +233,15 @@ class DashboardEngine(ChatEngine):
                     raise ChatError('model_not_confirmed','Hermes çalışma zamanının model/sağlayıcı bilgisi doğrulanamadı; görev gönderilmedi.')
                 self.local.effective_model=dict(provider=info['provider'],model=info['model'],binding=bot.model_binding)
             prompt = messages[-1]['content']
-            if not binding:
+            if first_turn:
                 prompt = ('Bu görüşmedeki rol ve üslup talimatları:\n' + messages[0]['content'] +
                           '\nTelefon işlemlerinde mevcut cihaz izinlerine uy. Yapmadığın eylemi yapılmış gösterme.\n\nKullanıcının isteği:\n' + prompt)
             self.save_binding(session_id, stored, 'inflight')
+            self.local.stored = stored
             if hasattr(rpc, 'events') and isinstance(rpc.events, list):
                 rpc.events.clear()
             rpc.socket.settimeout(130)
+            self.local.submitted = True
             rpc.call('prompt.submit', {'session_id': runtime, 'text': prompt, 'submission_id': uuid.uuid4().hex})
             answer = rpc.answer(runtime)
             self.save_binding(session_id, stored, 'ready')

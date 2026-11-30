@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -285,7 +286,9 @@ internal fun BotDefinitionEditor(bot: JsonObject, catalog: List<JsonObject>, bus
     var persona by remember(bot) { mutableStateOf(bot.text("persona")) }
     var model by remember(bot) { mutableStateOf(bot.text("model_override").ifBlank { bot.text("model") }) }
     var provider by remember(bot) { mutableStateOf(bot.text("provider_override")) }
-    var inherit by remember(bot) { mutableStateOf(bot.text("model_binding") != "override" && model.isBlank()) }
+    // "nous_free" = canlı Nous ücretsiz havuzu + otomatik yedek; yeni bot bununla başlar.
+    var binding by remember(bot) { mutableStateOf(initialModelBinding(bot.text("model_binding"), model, bot.text("id").isBlank())) }
+    val inherit = binding != "override"
     var think by remember(bot) { mutableStateOf(bot.text("think_mode").ifBlank { "off" }) }
     var welcome by remember(bot) { mutableStateOf(bot.text("welcome_message")) }
     var voiceId by remember(bot) { mutableStateOf(bot.text("voice_id")) }
@@ -304,16 +307,26 @@ internal fun BotDefinitionEditor(bot: JsonObject, catalog: List<JsonObject>, bus
             tools = if (checked) tools + tool.text("key") else tools - tool.text("key")
         }); Text(tool.text("label"))
     } }
-    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-        Switch(inherit,{inherit=it},enabled=!busy)
-        Text("Hermes varsayılanını kullan",Modifier.padding(start=8.dp))
+    Text(S.t2("Model", "Model"), style = MaterialTheme.typography.labelSmall, color = HermesColors.TextSecondary)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        listOf(
+            "nous_free" to S.t2("Nous ücretsiz", "Nous free"),
+            "inherit" to S.t2("Hermes varsayılanı", "Hermes default"),
+            "override" to S.t2("Özel model", "Custom model"),
+        ).forEach { (key, label) ->
+            FilterChip(selected = binding == key, enabled = !busy, onClick = { binding = key }, label = { Text(label) })
+        }
     }
-    Text(if(inherit) "Sağlayıcı, model ve düşünme düzeyi her çağrıda Hermes’ten alınır." else "Bu botun modeli global değişiklikleri izlemez.",style=MaterialTheme.typography.bodySmall)
+    Text(when(binding) {
+        "nous_free" -> S.t2("Nous'un ücretsiz modelleri sırayla denenir; biri yanıt vermezse otomatik olarak sıradakine geçilir.", "Nous free models are tried in order; if one fails the next one takes over automatically.")
+        "inherit" -> "Sağlayıcı, model ve düşünme düzeyi her çağrıda Hermes’ten alınır."
+        else -> "Bu botun modeli global değişiklikleri izlemez."
+    },style=MaterialTheme.typography.bodySmall)
     if(!inherit) {
         OutlinedTextField(provider,{provider=it},label={Text("Sağlayıcı")},enabled=!busy,singleLine=true)
         OutlinedTextField(model, { model = it }, label = { Text("Model") }, enabled = !busy,singleLine=true)
         Row { listOf("off", "low", "medium", "high").forEach { mode -> FilterChip(selected = think == mode, enabled = !busy, onClick = { think = mode }, label = { Text(mode) }) } }
-        TextButton(onClick={inherit=true;provider="";model=""}) { Text("Sıfırla → Hermes varsayılanı") }
+        TextButton(onClick={binding="inherit";provider="";model=""}) { Text("Sıfırla → Hermes varsayılanı") }
     }
     Spacer(Modifier.height(4.dp))
     Text(S.t2("Çalışma Yeri", "Execution Target"), style = MaterialTheme.typography.labelSmall, color = HermesColors.TextSecondary)
@@ -350,7 +363,7 @@ internal fun BotDefinitionEditor(bot: JsonObject, catalog: List<JsonObject>, bus
                 val definition=botDefinition(name, emoji, persona, if(inherit) "" else model, think, welcome, tools, executionTarget)
                 onSave(buildJsonObject {
                     definition.forEach { (key,value)->put(key,value) }
-                    put("model_binding",if(inherit) "inherit" else "override")
+                    put("model_binding",binding)
                     put("provider_override",if(inherit) JsonNull else JsonPrimitive(provider))
                     put("model_override",if(inherit) JsonNull else JsonPrimitive(model))
                     put("reasoning_override",if(inherit) JsonNull else JsonPrimitive(think))
@@ -362,4 +375,12 @@ internal fun BotDefinitionEditor(bot: JsonObject, catalog: List<JsonObject>, bus
         }) { Text(S.t2("Kaydet", "Save")) }
         TextButton(enabled = !busy, onClick = onCancel) { Text(S.t2("Vazgeç", "Cancel")) }
     }
+}
+
+/** Saved binding wins; a brand-new bot with no model starts on the Nous free pool. */
+internal fun initialModelBinding(saved: String, model: String, isNew: Boolean): String = when {
+    saved in setOf("nous_free", "inherit", "override") -> if (saved == "inherit" && model.isNotBlank()) "override" else saved
+    model.isNotBlank() -> "override"
+    isNew -> "nous_free"
+    else -> "inherit"
 }

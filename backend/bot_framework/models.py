@@ -148,7 +148,7 @@ class Bot:
     # ---- doğrulama -----------------------------------------------------
     def validate(self) -> None:
         """Geçersizse BotValidationError fırlatır; geçerliyse None."""
-        if self.model_binding not in ('inherit', 'override'):
+        if self.model_binding not in ('inherit', 'override', 'nous_free'):
             raise BotValidationError('model_binding_invalid', 'Model politikası geçersiz.')
         if self.execution_target not in ('server', 'phone', 'hybrid'):
             raise BotValidationError('execution_target_invalid', 'Çalışma hedefi geçersiz.')
@@ -161,6 +161,8 @@ class Bot:
                 raise BotValidationError('model_policy_invalid', 'Model seçimi geçersiz.')
         if self.model_binding == 'inherit' and any((self.provider_override,self.model_override,self.reasoning_override,self.model)):
             raise BotValidationError('inherit_override_conflict','Devralınan botta özel model seçimi olamaz.')
+        if self.model_binding == 'nous_free' and any((self.provider_override,self.model_override,self.reasoning_override,self.model)):
+            raise BotValidationError('nous_free_override_conflict','Nous ücretsiz model havuzundaki botta özel model seçimi olamaz.')
         if self.fallback_policy not in ('none','hermes_default'):
             raise BotValidationError('fallback_invalid','Geçersiz geri dönüş politikası.')
         for values in (self.approval_never,self.approval_ask):
