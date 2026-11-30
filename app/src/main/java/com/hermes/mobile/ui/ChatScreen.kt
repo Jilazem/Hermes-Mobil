@@ -639,10 +639,14 @@ fun ChatScreen(
                                     speakBusy = voice.speak.phase ==
                                         com.hermes.mobile.data.VoiceSpeakLogic.Phase.Downloading,
                                 )
-                                is ChatRow.Tools -> ToolActivityRow(
-                                    row.entries,
-                                    label = if (S.lang == Lang.TR) DETAIL_ROW_TR else DETAIL_ROW_EN,
-                                )
+                                is ChatRow.Tools -> Column {
+                                    ToolActivityRow(
+                                        row.entries,
+                                        label = if (S.lang == Lang.TR) DETAIL_ROW_TR else DETAIL_ROW_EN,
+                                    )
+                                    // Images the tools looked at stay visible, as on Hermes Desktop.
+                                    ToolImages(row.entries)
+                                }
                             }
                         }
                     }

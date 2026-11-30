@@ -236,3 +236,34 @@ private fun ToolEntryDetail(order: Int, entry: ToolEntry, expandedByDefault: Boo
         }
     }
 }
+
+/**
+ * Images a tool worked on (vision_analyze's image_url, a browser screenshot path, a web image
+ * link), pulled from the tool arguments/results so they show under the activity row without
+ * expanding it, as Hermes Desktop does. Absolute server paths load through the authenticated
+ * media route; web images load as public links. At most [limit], in order of appearance.
+ */
+internal fun toolImageRefs(details: List<String>, limit: Int = 4): List<String> {
+    val path = Regex("""(?<![\w.~])/(?:[^\s"'`<>\\]+/)+[^\s"'`<>\\/]+\.(?:png|jpe?g|webp|gif)\b""", RegexOption.IGNORE_CASE)
+    val url = Regex("""https?://[^\s"'`<>\\]+?\.(?:png|jpe?g|webp|gif)(?:\?[^\s"'`<>\\]*)?(?=[\s"'`<>\\,)\]}]|$)""", RegexOption.IGNORE_CASE)
+    val found = LinkedHashSet<String>()
+    for (raw in details) {
+        val text = raw.replace("\\/", "/")
+        val links = url.findAll(text).toList()
+        // A path inside a link (host part or tail) is that link, not a server file.
+        val paths = path.findAll(text).filter { p -> links.none { l -> p.range.first <= l.range.last && l.range.first <= p.range.last } }
+        (links + paths).sortedBy { it.range.first }.forEach { found += it.value.trimEnd(',', '.', ';', ':', ')') }
+        if (found.size >= limit) break
+    }
+    return found.take(limit)
+}
+
+/** The images from [entries] shown inline under the tool row (nothing when there are none). */
+@Composable
+fun ToolImages(entries: List<ToolEntry>, modifier: Modifier = Modifier) {
+    val refs = remember(entries) { toolImageRefs(entries.mapNotNull { it.detail }) }
+    if (refs.isEmpty()) return
+    Column(modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        refs.forEach { ref -> MarkdownText(markdown = "![${ref.substringAfterLast('/').substringBefore('?')}]($ref)", selectable = false) }
+    }
+}

@@ -361,11 +361,20 @@ data class HistoryMessage(
     val name: String? = null,
     val context: String? = null,
     val reasoning: String? = null,
+    /**
+     * Full tool arguments (the server ships them next to the 80-char `context` preview). Carried
+     * into the tool row's detail so images a tool used (vision_analyze's image_url, screenshot
+     * paths) can show under the row, and the expanded call is not cut short.
+     */
+    val args: kotlinx.serialization.json.JsonElement? = null,
 ) {
     /** Ortak render yoluna sokmak için `SessionMessage`'a çevirir. */
     fun toSessionMessage(): SessionMessage = SessionMessage(
         role = role,
-        content = if (role == "tool") context else text,
+        content = if (role == "tool") listOfNotNull(
+            context?.takeIf { it.isNotBlank() },
+            args?.takeUnless { it is kotlinx.serialization.json.JsonNull }?.toString(),
+        ).joinToString("\n\n").ifBlank { null } else text,
         toolName = name,
         reasoning = reasoning,
     )
