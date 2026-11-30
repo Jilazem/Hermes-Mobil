@@ -16,6 +16,17 @@ internal fun webCandidates(profile:ServerProfile):List<String> = listOf(
 
 internal fun webAllows(url:String,entries:List<String>):Boolean = webOrigin(url)?.let{origin->entries.any{webOrigin(it)==origin}} ?: false
 
+/**
+ * Dashboard'un "Nous Research" girişi (OAuth) bu sabit HTTPS sayfasına 302 ile yönlenir ve
+ * /auth/callback ile sunucuya döner. WebView bu sayfayı engellediğinde giriş hiç tamamlanmıyor,
+ * oturum çerezi yazılmıyordu (telefon, 30.11.2026). Yalnız ana sayfa GEZİNMESİ için izinlidir;
+ * dosya seçici, medya izni, indirme ve görünüm betiği hâlâ yalnız [webAllows] adreslerinde çalışır.
+ */
+internal val WEB_SIGN_IN_ORIGINS=setOf("https://portal.nousresearch.com:443")
+
+internal fun webAllowsNavigation(url:String,entries:List<String>):Boolean =
+    webAllows(url,entries) || webOrigin(url)?.let{it in WEB_SIGN_IN_ORIGINS} == true
+
 /** Do not send Back into a failed alternate origin or an old sign-in page. */
 internal fun webCanReturnTo(previous:String?,current:String?,entries:List<String>):Boolean = runCatching {
     if(previous==null || current==null || !webAllows(previous,entries) || !webAllows(current,entries))return false

@@ -19,6 +19,25 @@ class HermesWebPolicyTest {
         assertFalse(webAllows("https://example.org:8443/",entries))
         assertFalse(webAllows("https://user:password@example.org/",entries))
     }
+    @Test fun nousSignInPageIsNavigableButNotTrustedAsWorkspace(){
+        val entries=listOf("http://192.168.1.101:9150/#/","https://example.org/#/")
+        val portal="https://portal.nousresearch.com/oauth/authorize?response_type=code&state=x"
+        assertTrue(webAllowsNavigation(portal,entries))
+        assertTrue(webAllowsNavigation("https://portal.nousresearch.com/login",entries))
+        // Giriş sayfası çalışma alanı sayılmaz: dosya, medya izni, indirme ve betik yok.
+        assertFalse(webAllows(portal,entries))
+        // Yalnız tam origin: alt alan, benzer ad, düz HTTP, başka port, userinfo reddedilir.
+        for(url in listOf(
+            "https://evil.portal.nousresearch.com/",
+            "https://portal.nousresearch.com.evil.test/",
+            "http://portal.nousresearch.com/",
+            "https://portal.nousresearch.com:8443/",
+            "https://user:pw@portal.nousresearch.com/",
+            "https://accounts.google.com/o/oauth2/auth",
+        ))assertFalse(url,webAllowsNavigation(url,entries))
+        // Sunucu adresleri gezinmede de izinli kalır.
+        assertTrue(webAllowsNavigation("https://example.org/auth/callback?code=c",entries))
+    }
     @Test fun unsafeSchemesAndPublicCleartextAreRejected(){
         for(url in listOf("javascript:alert(1)","file:///sdcard/file","content://private/item","http://example.org/"))assertNull(webOrigin(url))
         assertNotNull(webOrigin("http://192.168.1.101:9150/"))

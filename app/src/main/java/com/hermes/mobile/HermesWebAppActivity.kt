@@ -136,12 +136,12 @@ class HermesWebAppActivity:ComponentActivity() {
         }
         web.webViewClient=object:WebViewClient(){
             override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse? {
-                if(request.isForMainFrame && !webAllows(request.url.toString(),entries))
+                if(request.isForMainFrame && !webAllowsNavigation(request.url.toString(),entries))
                     return WebResourceResponse("text/plain","UTF-8",403,"Forbidden",emptyMap(),java.io.ByteArrayInputStream("Bu adresi tarayıcıda açın.".toByteArray()))
                 return null
             }
             override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean {
-                if(webAllows(request.url.toString(),entries))return false
+                if(webAllowsNavigation(request.url.toString(),entries))return false
                 if(request.isForMainFrame && request.hasGesture())external(request.url.toString())
                 return true
             }
