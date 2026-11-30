@@ -430,9 +430,10 @@ class HermesWebAppActivity:ComponentActivity() {
     }
     private fun applyAppearance(){
         if(!webAllows(web.url.orEmpty(),entries))return
-        // Only static local CSS. Never credentials, messages or a native JS bridge.
+        // Only static local CSS and a local-only tagging script. Nothing is read out of the page; no native JS bridge.
         val css=org.json.JSONObject.quote(appearance.stylesheet(compact))
         web.evaluateJavascript("(()=>{let s=document.getElementById('hermes-mobile-appearance');if(!s){s=document.createElement('style');s.id='hermes-mobile-appearance';document.head.appendChild(s)}s.textContent=$css;})()",null)
+        web.evaluateJavascript(com.hermes.mobile.data.HermesWebAppearance.loopTagScript,null)
     }
     private fun finishMediaPermission(){
         val request=permission ?: return;permission=null
