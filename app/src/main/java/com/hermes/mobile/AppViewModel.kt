@@ -319,6 +319,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val temiz = title.trim().take(60)
         if (temiz.isEmpty()) return
         mutateFlags { f -> f.copy(renames = f.renames + (id to temiz)) }
+        // Sunucudaki kayda da yaz: Hermes Desktop aynı başlığı görür. Yerel ad hemen
+        // görünür; sunucu reddederse kullanıcıya yalnız bu cihazda değiştiği söylenir.
+        val profile = _state.value.active ?: return
+        if (profile.token.isBlank()) return
+        viewModelScope.launch {
+            val ok = runCatching { HermesClient(profile).renameSession(id, temiz) }
+                .onFailure { com.hermes.mobile.data.DiagLog.w("session", "rename sunucuda başarısız: ${it.message?.take(120)}") }
+                .isSuccess
+            if (ok) loadActiveDetails() else _state.update {
+                it.copy(error = com.hermes.mobile.ui.tr(
+                    "Ad sunucuda değiştirilemedi — yalnızca bu cihazda değişti",
+                    "Rename failed on the server — changed on this device only",
+                ))
+            }
+        }
     }
 
     /**

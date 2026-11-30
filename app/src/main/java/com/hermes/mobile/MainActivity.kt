@@ -1479,7 +1479,17 @@ private fun HermesApp(
                         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) { Text("Web sohbet açılıyor…") }
                     }
                     Tab.Chat -> if (showHome) {
+                        val openSpeed by chatViewModel.speed.collectAsStateWithLifecycle()
+                        val speedSep = if (com.hermes.mobile.ui.S.lang == com.hermes.mobile.ui.Lang.TR) ',' else '.'
+                        fun isOpenChat(row: com.hermes.mobile.ui.DrawerRow) =
+                            chat.sessionId != null && (chat.sessionId == row.liveId || chat.sessionId == row.dbId ||
+                                (chat.storedSessionId != null && chat.storedSessionId == row.dbId))
                         HomeFeedScreen(
+                            busyOf = { row -> row.working || (isOpenChat(row) && (chat.agentBusy || chat.sending)) },
+                            speedOf = { row ->
+                                openSpeed?.takeIf { it.active && !it.finished && isOpenChat(row) }
+                                    ?.let { "≈" + com.hermes.mobile.SpeedFormat.rate(it.tokensPerSecond, speedSep) + " t/s" }
+                            },
                             loadError=state.error ?: live.error,
                             // Each home category must receive the full set before applying its own filter.
                             rows = drawerAllRows,

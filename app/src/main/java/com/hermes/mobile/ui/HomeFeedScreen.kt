@@ -120,6 +120,8 @@ fun HomeFeedScreen(
     onDelete: (DrawerRow) -> Unit = {},
     loadError: String? = null,
     onOpenWeb: (() -> Unit)? = null,
+    busyOf: (DrawerRow) -> Boolean = { it.working },
+    speedOf: (DrawerRow) -> String? = { null },
 ) {
     var viewMode by rememberSaveable { mutableStateOf(HomeViewMode.Cards) }
     var filter by rememberSaveable { mutableStateOf(HomeFilter.All) }
@@ -131,22 +133,17 @@ fun HomeFeedScreen(
     val feed = remember(rows, filter, query, showSystemAndSubagents) { homeFeed(rows, filter, query, sourceOf, showSystemAndSubagents) }
     val liveCount = remember(rows) { rows.count { !it.archived && isLiveRow(it) } }
     val liveEvents by LiveBotEventStore.events.collectAsStateWithLifecycle()
-    val filteredEvents = remember(liveEvents, filter, query) { chatOnlyLiveEvents(filterLiveEvents(liveEvents, filter, query)) }
+    // Canlı akış en yeniden en eskiye: yeni olay listenin TEPESİNE gelir.
+    val filteredEvents = remember(liveEvents, filter, query) { chatOnlyLiveEvents(filterLiveEvents(liveEvents, filter, query)).asReversed() }
     val cardsListState = rememberLazyListState()
     val streamListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var unreadCount by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var lastEventsSize by remember { androidx.compose.runtime.mutableIntStateOf(filteredEvents.size) }
 
+    // "Yeni uç" artık listenin tepesi: kullanıcı en üstteyse yeni olaylar kendiliğinden görünür.
     val isAtBottom by remember {
-        derivedStateOf {
-            val total = streamListState.layoutInfo.totalItemsCount
-            if (total == 0) true
-            else {
-                val lastVis = streamListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVis >= total - 2
-            }
-        }
+        derivedStateOf { streamListState.firstVisibleItemIndex <= 1 }
     }
 
     LaunchedEffect(filteredEvents.size, viewMode) {
@@ -157,7 +154,7 @@ fun HomeFeedScreen(
         if (isAtBottom) {
             unreadCount = 0
             if (filteredEvents.isNotEmpty()) {
-                streamListState.animateScrollToItem(filteredEvents.lastIndex)
+                streamListState.animateScrollToItem(0)
             }
         } else {
             val diff = filteredEvents.size - lastEventsSize
@@ -303,6 +300,8 @@ fun HomeFeedScreen(
                                 onCzip = { onCzip(row) },
                                 onRename = { title -> onRename(row, title) },
                                 onDelete = { onDelete(row) },
+                                busy = busyOf(row),
+                                speed = speedOf(row),
                             )
                         } else {
                             TopicCard(
@@ -317,6 +316,8 @@ fun HomeFeedScreen(
                                 onCzip = { onCzip(row) },
                                 onRename = { title -> onRename(row, title) },
                                 onDelete = { onDelete(row) },
+                                busy = busyOf(row),
+                                speed = speedOf(row),
                             )
                         }
                     }
@@ -366,7 +367,7 @@ fun HomeFeedScreen(
                             scope.launch {
                                 unreadCount = 0
                                 if (filteredEvents.isNotEmpty()) {
-                                    streamListState.animateScrollToItem(filteredEvents.lastIndex)
+                                    streamListState.animateScrollToItem(0)
                                 }
                             }
                         },
@@ -374,8 +375,8 @@ fun HomeFeedScreen(
                         color = MaterialTheme.colorScheme.primary,
                         shadowElevation = 6.dp,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 16.dp),
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp),
                     ) {
                         Row(
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -383,7 +384,7 @@ fun HomeFeedScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "$unreadCount ${if (en) "New Events" else "Yeni Olay"} ↓",
+                                text = "$unreadCount ${if (en) "New Events" else "Yeni Olay"} ↑",
                                 color = androidx.compose.ui.graphics.Color.White,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
@@ -583,6 +584,8 @@ private fun TopicCard(
     onCzip: () -> Unit,
     onRename: (String) -> Unit = {},
     onDelete: () -> Unit = {},
+    busy: Boolean = row.working,
+    speed: String? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
@@ -590,7 +593,6 @@ private fun TopicCard(
     var deleting by remember { mutableStateOf(false) }
     TopicRenameDeleteDialogs(row.title, renaming, deleting, { renaming = false }, { deleting = false }, onRename, onDelete)
     val en = S.lang == Lang.EN
-    val borderColor = if (row.working) HermesColors.Online.copy(alpha = 0.55f) else HermesColors.Border
 
     Box {
         Column(
@@ -598,7 +600,7 @@ private fun TopicCard(
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.large)
                 .background(HermesColors.SurfaceCard)
-                .border(1.dp, borderColor, MaterialTheme.shapes.large)
+                .workingBorder(busy, MaterialTheme.shapes.large, HermesColors.Border)
                 .combinedClickable(
                     onClick = onOpen,
                     onLongClick = {
@@ -647,7 +649,7 @@ private fun TopicCard(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SourceBadgeIcon(source, en = en)
-                if (row.working) Badge(S.t2("çalışıyor", "working"), HermesColors.Online)
+                if (busy) Badge(speed ?: S.t2("çalışıyor", "working"), HermesColors.Online)
                 else if (row.dot == "yellow") Badge(S.t2("yanıt bekliyor", "waiting"), HermesColors.Busy)
                 if (messageCount > 0) {
                     Text(
@@ -837,6 +839,8 @@ private fun StreamItemCard(
     onCzip: () -> Unit,
     onRename: (String) -> Unit = {},
     onDelete: () -> Unit = {},
+    busy: Boolean = row.working,
+    speed: String? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
@@ -844,7 +848,6 @@ private fun StreamItemCard(
     var deleting by remember { mutableStateOf(false) }
     TopicRenameDeleteDialogs(row.title, renaming, deleting, { renaming = false }, { deleting = false }, onRename, onDelete)
     val en = S.lang == Lang.EN
-    val borderColor = if (row.working) HermesColors.Online.copy(alpha = 0.55f) else HermesColors.Border
 
     Box {
         Column(
@@ -852,7 +855,7 @@ private fun StreamItemCard(
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.large)
                 .background(HermesColors.SurfaceCard)
-                .border(1.dp, borderColor, MaterialTheme.shapes.large)
+                .workingBorder(busy, MaterialTheme.shapes.large, HermesColors.Border)
                 .combinedClickable(
                     onClick = onOpen,
                     onLongClick = {
@@ -931,7 +934,7 @@ private fun StreamItemCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SourceBadgeIcon(source, en = en)
-                if (row.working) Badge(S.t2("çalışıyor", "working"), HermesColors.Online)
+                if (busy) Badge(speed ?: S.t2("çalışıyor", "working"), HermesColors.Online)
                 else if (row.dot == "yellow") Badge(S.t2("yanıt bekliyor", "waiting"), HermesColors.Busy)
                 if (messageCount > 0) {
                     Text(

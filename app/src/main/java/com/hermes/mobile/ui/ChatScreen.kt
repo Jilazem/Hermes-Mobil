@@ -1489,8 +1489,14 @@ private fun ChatItemView(
             ConversationNoteKind.Context -> S.t2("Bağlam notu", "Context note")
             ConversationNoteKind.BackgroundTask -> S.t2("Arka plan görevi", "Background task")
         }
-        Column(Modifier.fillMaxWidth().background(HermesColors.SurfaceDim, MaterialTheme.shapes.medium).padding(8.dp)) {
-            TextButton(onClick = { expanded = !expanded }) { Text((if (expanded) "▾ " else "▸ ") + label) }
+        // Tek ince satır: bu not bilgi amaçlıdır, sohbetten yer çalmamalı; dokununca açılır.
+        Column(Modifier.fillMaxWidth()) {
+            Text(
+                (if (expanded) "▾ " else "▸ ") + label,
+                color = HermesColors.TextFaint,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 4.dp),
+            )
             if (expanded) {
                 MarkdownText(noteText, color = HermesColors.TextMuted, fontSize = MaterialTheme.typography.bodySmall.fontSize, onOpenLink = onOpenLink)
                 val entry = ChatTextEntry(item.key, if (item is ChatItem.User) "user" else "assistant", noteText)

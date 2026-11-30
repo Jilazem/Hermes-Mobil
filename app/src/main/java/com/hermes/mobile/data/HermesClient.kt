@@ -181,13 +181,16 @@ class HermesClient(private val profile: ServerProfile) {
         }
 
     /** DELETE — postRaw ile aynı adres sırası ve hata işleyişi (K10c). */
-    private suspend fun deleteRaw(path: String): String =
+    private suspend fun deleteRaw(path: String): String = methodRaw("DELETE", path, null)
+
+    /** DELETE / PATCH — postRaw ile aynı adres sırası ve hata işleyişi. */
+    private suspend fun methodRaw(method: String, path: String, jsonBody: String?): String =
         withContext(Dispatchers.IO) {
             var lastError: Exception? = null
             var busyError: HermesApiException? = null
             for (base in urlOrder()) {
                 try {
-                    http.newCall(request(base, path).delete().build()).execute().use { res ->
+                    http.newCall(request(base, path).method(method, jsonBody?.toRequestBody(JSON_MEDIA)).build()).execute().use { res ->
                         val text = res.body?.string().orEmpty()
                         if (res.isSuccessful) AddressHealth.noteSuccess(profile.id, base)
                         ServerProfile.remember(profile.id, base)
@@ -197,7 +200,7 @@ class HermesClient(private val profile: ServerProfile) {
                 } catch (e: HermesApiException) {
                     // K16: yoğunluk (429/502/503) → sıradaki (uzak) adres.
                     if (!e.isBusy) throw e
-                    DiagLog.w("http", "DELETE $path · $base YOGUN (${e.code}) — siradaki adres deneniyor")
+                    DiagLog.w("http", "$method $path · $base YOGUN (${e.code}) — siradaki adres deneniyor")
                     busyError = e
                 } catch (e: IOException) {
                     lastError = e
@@ -205,7 +208,7 @@ class HermesClient(private val profile: ServerProfile) {
                 }
             }
             busyError?.let {
-                DiagLog.e("http", "DELETE $path - tüm adresler yogun (${it.code})")
+                DiagLog.e("http", "$method $path - tüm adresler yogun (${it.code})")
                 throw it
             }
             ServerProfile.forget(profile.id)
@@ -235,6 +238,18 @@ class HermesClient(private val profile: ServerProfile) {
         } catch (e: HermesApiException) {
             if (e.code != 404) throw e
         }
+    }
+
+    /**
+     * Oturum başlığını sunucuda değiştirir (PATCH /api/sessions/{id} {"title"}) —
+     * Hermes Desktop'un kenar çubuğu aynı kaydı okur, ad orada da değişir.
+     */
+    suspend fun renameSession(id: String, title: String) {
+        val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("title", kotlinx.serialization.json.JsonPrimitive(title))
+        }.toString()
+        methodRaw("PATCH", "/api/sessions/$encoded", body)
     }
 
     /**

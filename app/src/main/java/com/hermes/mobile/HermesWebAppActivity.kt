@@ -44,6 +44,8 @@ class HermesWebAppActivity:ComponentActivity() {
     private var appearance=HermesWebAppearance.HERMES
     private var compact=true
     private var toolbarExpanded=false
+    /** Tam ekran: durum ve gezinme çubukları gizli; kenardan kaydırınca geçici görünür. */
+    private var fullscreen=false
     private var connectionKey="connection-default"
     private var pendingResume:String?=null
     private var pageProblem:String?=null
@@ -92,6 +94,7 @@ class HermesWebAppActivity:ComponentActivity() {
         appearance=HermesWebAppearance.fromStored(appearancePrefs.getString("style",null))
         compact=appearancePrefs.getBoolean("compact",true)
         toolbarExpanded=appearancePrefs.getBoolean("toolbar-expanded",false)
+        fullscreen=appearancePrefs.getBoolean("fullscreen",false)
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(Color.parseColor(appearance.background))}
         ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->val bars=insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout());val ime=insets.getInsets(WindowInsetsCompat.Type.ime());view.setPadding(bars.left,bars.top,bars.right,maxOf(bars.bottom,ime.bottom));insets}
         toolbar=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL;setPadding(dp(4),0,dp(4),0)}
@@ -244,7 +247,7 @@ class HermesWebAppActivity:ComponentActivity() {
         androidx.core.view.WindowInsetsControllerCompat(window,window.decorView).apply{
             isAppearanceLightStatusBars=false;isAppearanceLightNavigationBars=false
             systemBarsBehavior=androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            show(WindowInsetsCompat.Type.systemBars())
+            if(fullscreen)hide(WindowInsetsCompat.Type.systemBars()) else show(WindowInsetsCompat.Type.systemBars())
         }
     }
     private fun chooseAppearance(){
@@ -264,7 +267,12 @@ class HermesWebAppActivity:ComponentActivity() {
             SheetRow("Yenile"){triedOrigins.clear();web.reload()},
             SheetRow("Tarayıcıda aç"){external(web.url ?: entries.firstOrNull().orEmpty())}
         )
-        if(!fromEdge)rows.add(1,SheetRow("Hızlı panel","Sağdan çekerek de açabilirsin"){showMenu(fromEdge=true)})
+        rows.add(0,SheetRow(if(fullscreen)"Tam ekrandan çık" else "Tam ekran",if(fullscreen)"Durum ve gezinme çubuklarını geri getir" else "Çubuklar gizlenir · menü için sağ kenardan kaydır",fullscreen){
+            fullscreen=!fullscreen;appearancePrefs.edit().putBoolean("fullscreen",fullscreen).apply()
+            if(fullscreen && toolbarExpanded){toolbarExpanded=false;appearancePrefs.edit().putBoolean("toolbar-expanded",false).apply()}
+            updateChrome();updateToolbarVisibility()
+        })
+        if(!fromEdge)rows.add(2,SheetRow("Hızlı panel","Sağdan çekerek de açabilirsin"){showMenu(fromEdge=true)})
         rows+=SheetRow(if(toolbarExpanded)"Üst çubuğu gizle" else "Üst çubuğu göster","Sohbet için daha geniş alan"){
             toolbarExpanded=!toolbarExpanded;appearancePrefs.edit().putBoolean("toolbar-expanded",toolbarExpanded).apply();updateToolbarVisibility()
         }
@@ -454,5 +462,6 @@ class HermesWebAppActivity:ComponentActivity() {
     override fun onSaveInstanceState(outState:Bundle){web.saveState(outState);super.onSaveInstanceState(outState)}
     override fun onPause(){if(::web.isInitialized){CookieManager.getInstance().flush();web.onPause()};super.onPause()}
     override fun onResume(){super.onResume();if(::web.isInitialized){web.onResume();updateChrome()}}
+    override fun onWindowFocusChanged(hasFocus:Boolean){super.onWindowFocusChanged(hasFocus);if(hasFocus && fullscreen && ::toolbar.isInitialized)updateChrome()}
     override fun onDestroy(){exitFullScreen();chooser?.onReceiveValue(null);permission?.deny();web.stopLoading();web.destroy();super.onDestroy()}
 }

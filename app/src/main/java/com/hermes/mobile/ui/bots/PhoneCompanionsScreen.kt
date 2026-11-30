@@ -1,23 +1,80 @@
 package com.hermes.mobile.ui.bots
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.hermes.mobile.data.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import kotlinx.coroutines.CancellationException
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -42,17 +99,15 @@ import java.util.concurrent.TimeUnit
     val scope=rememberCoroutineScope()
     fun act(block:suspend()->Unit){if(busy)return;busy=true;error="";scope.launch{try{block()}catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"İşlem tamamlanamadı"}finally{busy=false}}}
     Column(Modifier.fillMaxSize().imePadding()) {
-        Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primaryContainer,MaterialTheme.colorScheme.surface))).padding(14.dp)) {
-            Text("Cebindeki küçük ekip",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
-            Text("Botlar ve geçmiş bu telefonda. Yanıt seçtiğin yerel AI düğümünde hesaplanır; Hermes bot listesine kaydedilmez.",style=MaterialTheme.typography.bodySmall)
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { phoneCompanions.forEach { bot ->
-                FilterChip(selected=selected==bot,enabled=!busy,onClick={selected=bot},label={Text(bot.name)})
-            } }
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                StudioCompanionFace(selected.id,Modifier.size(40.dp),state=if(busy)CompanionState.Thinking else CompanionState.Idle)
-                Text(selected.role,Modifier.weight(1f).padding(start=10.dp),style=MaterialTheme.typography.bodyMedium)
-                TextButton(enabled=!busy,onClick={configure=!configure}){Text("Motor")}
+        // Tek satır: bot seçimi + Motor. Sohbet ekranın geri kalanını alır.
+        Row(Modifier.fillMaxWidth().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
+            StudioCompanionFace(selected.id,Modifier.size(28.dp),state=if(busy)CompanionState.Thinking else CompanionState.Idle)
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                phoneCompanions.forEach { bot ->
+                    FilterChip(selected=selected==bot,enabled=!busy,onClick={selected=bot},label={Text(bot.name)})
+                }
             }
+            TextButton(enabled=!busy,onClick={configure=!configure}){Text("Motor")}
         }
         if(configure || url.isBlank() || model.isBlank()) Column(Modifier.padding(horizontal=14.dp)) {
             Text("Yerel AI bağlantısı",style=MaterialTheme.typography.titleSmall)
@@ -79,7 +134,7 @@ import java.util.concurrent.TimeUnit
         if(error.isNotBlank())Text(error,Modifier.padding(12.dp),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
         if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());Text("${selected.name} çalışıyor…",Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.labelSmall)}
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            if(history.isEmpty())item{Text("Merhaba! Bir fikir, kısa bir plan veya incelememi istediğin metni paylaşabilirsin.",color=MaterialTheme.colorScheme.onSurfaceVariant)}
+            if(history.isEmpty())item{Text("Merhaba! ${selected.role}. Bir fikir, kısa bir plan veya incelememi istediğin metni paylaşabilirsin. Botlar ve geçmiş bu telefonda; yanıt yerel AI düğümünde hesaplanır.",color=MaterialTheme.colorScheme.onSurfaceVariant)}
             items(history){m->Surface(shape=RoundedCornerShape(16.dp),color=if(m.role=="user")MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant){Column(Modifier.padding(12.dp)){Text(if(m.role=="user")"Sen" else selected.name,style=MaterialTheme.typography.labelSmall);com.hermes.mobile.ui.MarkdownText(m.text,onOpenLink=onOpenLink)}}}
         }
         Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
