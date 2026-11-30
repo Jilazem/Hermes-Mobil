@@ -590,6 +590,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun shareText(text: String) {
         if (text.isBlank()) return
+        DiagLog.i("ShareHandoff", "taslağa metin: ${text.length} kr")
         _sharedText.value = text
     }
 

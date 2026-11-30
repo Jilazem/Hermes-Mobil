@@ -462,6 +462,7 @@ class MainActivity : ComponentActivity() {
         // 30.11.2026: every share opens a NEW topic straight away (no target screen to tick
         // through): file attached, text in the composer, ready for the user's instruction.
         // Order matters: the fresh session first (it clears attachments), then the share.
+        DiagLog.i("ShareHandoff", "paylaşım: metin=${sharedText?.length ?: 0} dosya=${sharedFile != null}")
         chatViewModel.newSession()
         chatViewModel.pickShareTarget(
             sessionId = null,
@@ -607,8 +608,10 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(state.active?.id, state.active?.token) {
                     // Kayıtlı oturum bu profile aitse bağlantı kurulunca geri dön.
                     val saved = settings.lastSession.split("|", limit = 2)
+                    // A share that came with this launch opened a new topic; do not jump back over it.
                     chatViewModel.restoreSessionId =
-                        if (saved.size == 2 && saved[0] == state.active?.id && saved[1].isNotBlank())
+                        if (chatViewModel.openChatRequest.value == 0 &&
+                            saved.size == 2 && saved[0] == state.active?.id && saved[1].isNotBlank())
                             saved[1] else null
                     chatViewModel.bind(state.active)
                     voiceViewModel.bind(state.active)
@@ -951,6 +954,9 @@ private fun HermesApp(
     var lastSessionRestored by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(settings.lastSession, state.sessions, live.sessions) {
         if (lastSessionRestored) return@LaunchedEffect
+        // A share that arrived with this launch already opened a new topic; restoring the last
+        // conversation now would replace it (the share would land in the old chat).
+        if (chatViewModel.openChatRequest.value > 0) { lastSessionRestored = true; return@LaunchedEffect }
         if (state.sessions.isEmpty() && live.sessions.isEmpty()) return@LaunchedEffect
         val pid = viewModel.state.value.active?.id ?: return@LaunchedEffect
         val saved = settings.lastSession.split("|", limit = 2)
@@ -1521,7 +1527,9 @@ private fun HermesApp(
                         com.hermes.mobile.ui.ConversationMediaScope(state.active) {
                         androidx.compose.runtime.CompositionLocalProvider(com.hermes.mobile.ui.LocalClarifyResponder provides { key: String, answer: String -> chatViewModel.answerClarify(key, answer) }) {
                         ChatScreen(
-                        sharedText = sharedText,
+                        // Held until the profile is known: the composer's saved state is keyed by
+                        // profile+session, so text dropped in before the profile loaded vanished.
+                        sharedText = sharedText.takeIf { state.active != null },
                         onSharedTextConsumed = chatViewModel::consumeSharedText,
                         state = chat,
                         fullChatFlow = settings.fullChatFlow,
