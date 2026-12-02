@@ -57,7 +57,7 @@ private val IMAGE_ENVELOPE = Regex(
 )
 
 internal fun expandImageEnvelopes(text: String): String {
-    if (!text.contains("[The user sent an image")) return text
+    if (!text.contains("[The user sent an image") || !text.contains("vision_analyze with image_url:")) return text
     return IMAGE_ENVELOPE.replace(text) { m ->
         val path = m.groupValues[1]
         if (isServerMediaPath(path)) "\nMEDIA:$path\n" else m.value

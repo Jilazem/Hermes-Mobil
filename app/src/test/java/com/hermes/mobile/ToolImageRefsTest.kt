@@ -35,4 +35,15 @@ class ToolImageRefsTest {
         val many = (1..9).joinToString(" ") { "/tmp/k$it.png" }
         assertEquals(4, toolImageRefs(listOf(many)).size)
     }
+
+    @Test fun slashHeavyAndBase64OutputsFinishLinearWithoutBacktrackingFreeze() {
+        // Regression for live main-thread freeze (2^N backtracking when inner segment matched '/'):
+        val deepNonImage = "/" + (1..80).joinToString("/") { "seg_$it" } + "/not_an_image.txt with hint foo.png"
+        val slashHeavyBase64 = "data:image/png;base64," + "iVBORw0KGgoAAAANSUhEUgAA/9j/4AAQSkZJRgABAQ/".repeat(4_000) + " tail /var/tmp/ok.webp"
+        val startNs = System.nanoTime()
+        val refs = toolImageRefs(listOf(deepNonImage, slashHeavyBase64))
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
+        assertEquals(listOf("/var/tmp/ok.webp"), refs)
+        assertTrue("Expected linear <150ms execution, took ${elapsedMs}ms", elapsedMs < 150)
+    }
 }

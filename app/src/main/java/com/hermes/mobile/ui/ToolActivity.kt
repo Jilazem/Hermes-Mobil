@@ -227,8 +227,11 @@ private fun ToolEntryDetail(order: Int, entry: ToolEntry, expandedByDefault: Boo
         AnimatedVisibility(open && hasDetail) {
             Column {
                 Spacer(Modifier.height(6.dp))
+                val full = entry.detail.orEmpty()
+                val shown = if (full.length <= MAX_INLINE_TOOL_DETAIL_CHARS) full
+                else full.take(MAX_INLINE_TOOL_DETAIL_CHARS) + "\n… (${full.length - MAX_INLINE_TOOL_DETAIL_CHARS} krkt kısaltıldı)"
                 Text(
-                    entry.detail.orEmpty(),
+                    shown,
                     style = MonoTextStyle,
                     color = HermesColors.TextMuted,
                 )
@@ -237,6 +240,27 @@ private fun ToolEntryDetail(order: Int, entry: ToolEntry, expandedByDefault: Boo
     }
 }
 
+private const val MAX_INLINE_TOOL_DETAIL_CHARS = 16_000
+
+private val TOOL_IMAGE_EXT_HINT = Regex("""\.(?:png|jpe?g|webp|gif)\b""", RegexOption.IGNORE_CASE)
+
+// NOTE: Inner segment MUST exclude '/' (`[^\s"'`<>\\/]+`) — otherwise `(segment/)+` causes
+// 2^N catastrophic backtracking on long slash-heavy tool outputs (base64, paths, JSON) and freezes UI!
+private val TOOL_IMAGE_PATH_REGEX = Regex(
+    """(?<![\w.~])/(?:[^\s"'`<>\\/]+/)+[^\s"'`<>\\/]+\.(?:png|jpe?g|webp|gif)\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val TOOL_IMAGE_URL_CANDIDATE_REGEX = Regex(
+    """https?://[^\s"'`<>\\]+""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val TOOL_IMAGE_URL_EXT_REGEX = Regex(
+    """^https?://[^\s"'`<>\\?]+\.(?:png|jpe?g|webp|gif)(?:\?[^\s"'`<>\\]*)?$""",
+    RegexOption.IGNORE_CASE,
+)
+
 /**
  * Images a tool worked on (vision_analyze's image_url, a browser screenshot path, a web image
  * link), pulled from the tool arguments/results so they show under the activity row without
@@ -244,15 +268,21 @@ private fun ToolEntryDetail(order: Int, entry: ToolEntry, expandedByDefault: Boo
  * media route; web images load as public links. At most [limit], in order of appearance.
  */
 internal fun toolImageRefs(details: List<String>, limit: Int = 4): List<String> {
-    val path = Regex("""(?<![\w.~])/(?:[^\s"'`<>\\]+/)+[^\s"'`<>\\/]+\.(?:png|jpe?g|webp|gif)\b""", RegexOption.IGNORE_CASE)
-    val url = Regex("""https?://[^\s"'`<>\\]+?\.(?:png|jpe?g|webp|gif)(?:\?[^\s"'`<>\\]*)?(?=[\s"'`<>\\,)\]}]|$)""", RegexOption.IGNORE_CASE)
     val found = LinkedHashSet<String>()
     for (raw in details) {
-        val text = raw.replace("\\/", "/")
-        val links = url.findAll(text).toList()
+        if (raw.isEmpty() || !TOOL_IMAGE_EXT_HINT.containsMatchIn(raw)) continue
+        val text = if ("\\/" in raw) raw.replace("\\/", "/") else raw
+        val links = TOOL_IMAGE_URL_CANDIDATE_REGEX.findAll(text).mapNotNull { m ->
+            val clean = m.value.trimEnd(',', '.', ';', ':', ')', ']', '}')
+            if (TOOL_IMAGE_URL_EXT_REGEX.matches(clean)) clean to (m.range.first until (m.range.first + clean.length))
+            else null
+        }.toList()
         // A path inside a link (host part or tail) is that link, not a server file.
-        val paths = path.findAll(text).filter { p -> links.none { l -> p.range.first <= l.range.last && l.range.first <= p.range.last } }
-        (links + paths).sortedBy { it.range.first }.forEach { found += it.value.trimEnd(',', '.', ';', ':', ')') }
+        val paths = TOOL_IMAGE_PATH_REGEX.findAll(text)
+            .filter { p -> links.none { (_, r) -> p.range.first <= r.last && r.first <= p.range.last } }
+            .map { it.value.trimEnd(',', '.', ';', ':', ')') to it.range }
+            .toList()
+        (links + paths).sortedBy { it.second.first }.forEach { (ref, _) -> found += ref }
         if (found.size >= limit) break
     }
     return found.take(limit)
