@@ -1,5 +1,12 @@
 package com.hermes.mobile.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -131,12 +138,18 @@ fun HomeFeedScreen(
     val en = S.lang == Lang.EN
 
     val feed = remember(rows, filter, query, showSystemAndSubagents) { homeFeed(rows, filter, query, sourceOf, showSystemAndSubagents) }
+    val filterCounts = remember(rows, showSystemAndSubagents) { homeFilterCounts(rows, sourceOf, showSystemAndSubagents) }
     val liveCount = remember(rows) { rows.count { !it.archived && isLiveRow(it) } }
     val liveEvents by LiveBotEventStore.events.collectAsStateWithLifecycle()
     // Canlı akış en yeniden en eskiye: yeni olay listenin TEPESİNE gelir.
     val filteredEvents = remember(liveEvents, filter, query) { chatOnlyLiveEvents(filterLiveEvents(liveEvents, filter, query)).asReversed() }
     val cardsListState = rememberLazyListState()
     val streamListState = rememberLazyListState()
+    val activeListState = if (viewMode == HomeViewMode.Stream) streamListState else cardsListState
+    val showScrollToTop by remember(activeListState) {
+        derivedStateOf { activeListState.firstVisibleItemIndex >= 4 }
+    }
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var unreadCount by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var lastEventsSize by remember { androidx.compose.runtime.mutableIntStateOf(filteredEvents.size) }
@@ -204,16 +217,66 @@ fun HomeFeedScreen(
             }
         }
 
-        loadError?.takeIf{it.isNotBlank()}?.let { message ->
-            Text(S.t2("Sohbet listesi güncellenemedi: ","Could not refresh chats: ")+message,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(12.dp),style=MaterialTheme.typography.bodySmall)
+        AnimatedVisibility(
+            visible = !loadError.isNullOrBlank(),
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Surface(
+                color = HermesColors.Danger.copy(alpha = 0.12f),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .border(1.dp, HermesColors.Danger.copy(alpha = 0.35f), MaterialTheme.shapes.medium),
+            ) {
+                Row(
+                    Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = HermesColors.Danger,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        S.t2("Sohbet listesi güncellenemedi: ", "Could not refresh chats: ") + loadError.orEmpty(),
+                        color = HermesColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(enabled = !refreshing, onClick = onRefresh) {
+                        Text(S.t2("Tekrar dene", "Retry"), color = HermesColors.Danger)
+                    }
+                }
+            }
         }
-        if (searching) {
+        AnimatedVisibility(
+            visible = searching,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 placeholder = { Text(S.t2("Konularda ara…", "Search topics…")) },
+                leadingIcon = {
+                    Icon(Icons.Default.Search, contentDescription = null, tint = HermesColors.TextMuted, modifier = Modifier.size(18.dp))
+                },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = S.t2("Aramayı temizle", "Clear search"), tint = HermesColors.TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else null,
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 shape = MaterialTheme.shapes.large,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = HermesColors.TextPrimary,
@@ -251,7 +314,7 @@ fun HomeFeedScreen(
             )
             Spacer(Modifier.width(4.dp))
             HomeFilter.entries.forEach { f ->
-                val n = homeFilterCount(rows, f, sourceOf, showSystemAndSubagents)
+                val n = filterCounts[f] ?: 0
                 val label = (if (en) f.labelEn else f.labelTr) + if (n > 0) " $n" else ""
                 FilterPill(label, selected = filter == f) { filter = f }
             }
@@ -389,6 +452,37 @@ fun HomeFeedScreen(
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                                 ),
+                            )
+                        }
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showScrollToTop,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 12.dp),
+                ) {
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { activeListState.animateScrollToItem(0) }
+                        },
+                        shape = CircleShape,
+                        color = HermesColors.SurfaceOverlay,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .border(1.dp, HermesColors.BorderStrong, CircleShape),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.KeyboardArrowUp,
+                                contentDescription = S.t2("Yukarı çık", "Scroll to top"),
+                                tint = HermesColors.TextPrimary,
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }

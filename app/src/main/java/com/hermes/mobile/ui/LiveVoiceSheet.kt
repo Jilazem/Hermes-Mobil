@@ -25,7 +25,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.PhoneInTalk
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Icon
@@ -152,7 +152,7 @@ fun LiveVoiceSheet(
                         AudioRouter.Route.Bluetooth -> Icons.Default.Bluetooth
                         AudioRouter.Route.Wired -> Icons.Default.Headset
                         AudioRouter.Route.Earpiece -> Icons.Default.PhoneInTalk
-                        AudioRouter.Route.Speaker -> Icons.Default.VolumeUp
+                        AudioRouter.Route.Speaker -> Icons.AutoMirrored.Filled.VolumeUp
                     },
                     contentDescription = S.audioOut,
                     tint = HermesColors.Midground,

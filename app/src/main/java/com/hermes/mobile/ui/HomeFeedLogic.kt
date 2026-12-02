@@ -200,6 +200,52 @@ fun homeFilterCount(
     showSystemAndSubagents: Boolean = false,
 ): Int = homeFeed(rows, filter, "", sourceOf, showSystemAndSubagents).size
 
+/**
+ * Tek geçişte tüm [HomeFilter] sayaçlarını sıralama yapmadan hesaplar.
+ * UI'daki çip şeridinin her recomposition'da 9 kez tam sıralama yapmasını önler.
+ */
+fun homeFilterCounts(
+    rows: List<DrawerRow>,
+    sourceOf: (DrawerRow) -> String?,
+    showSystemAndSubagents: Boolean = false,
+): Map<HomeFilter, Int> {
+    val counts = java.util.EnumMap<HomeFilter, Int>(HomeFilter::class.java)
+    for (f in HomeFilter.entries) counts[f] = 0
+    fun inc(f: HomeFilter) { counts[f] = (counts[f] ?: 0) + 1 }
+
+    for (row in rows) {
+        if (row.archived || isEmptyConversationRow(row)) continue
+        val isSubagent = row.isChild ||
+            !row.parentId.isNullOrBlank() ||
+            com.hermes.mobile.data.SubagentTreeStore.parentOf(row.dbId) != null ||
+            com.hermes.mobile.data.SubagentTreeStore.parentOf(row.liveId) != null
+        if (isSubagent) continue
+
+        val src = sourceOf(row)
+        val origin = classifySessionOrigin(row, src)
+        if (origin == SessionOrigin.TERMINAL) {
+            inc(HomeFilter.Terminal)
+            continue
+        }
+
+        val scheduledOnly = !showSystemAndSubagents &&
+            !row.pinned && !row.followed && !origin.isUserTopic
+        if (scheduledOnly) {
+            if (origin == SessionOrigin.SCHEDULED_AUTOMATION) inc(HomeFilter.Scheduled)
+            continue
+        }
+
+        inc(HomeFilter.All)
+        if (isLiveRow(row)) inc(HomeFilter.Working) else inc(HomeFilter.Completed)
+        if (row.dot == "red") inc(HomeFilter.Errors)
+        if (origin == SessionOrigin.USER_INITIATED_BOT_TASK || (origin.isUserTopic && !isNoticeSource(src))) inc(HomeFilter.MyBots)
+        if (row.pinned) inc(HomeFilter.Pinned)
+        if (origin == SessionOrigin.USER_CREATED) inc(HomeFilter.Chats)
+        if (isScheduledSource(src) || origin == SessionOrigin.SCHEDULED_AUTOMATION) inc(HomeFilter.Scheduled)
+    }
+    return counts
+}
+
 /** Saate göre selamlama (yerel saat, 0-23). */
 fun homeGreeting(hour: Int, en: Boolean): String = when (hour) {
     in 5..11 -> if (en) "Good morning" else "Günaydın"

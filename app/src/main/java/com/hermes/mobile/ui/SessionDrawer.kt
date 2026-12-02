@@ -46,7 +46,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -366,7 +366,7 @@ fun SessionDrawerContent(
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                    Icon(Icons.Default.Undo, null, tint = HermesColors.Midground, modifier = Modifier.size(14.dp))
+                    Icon(Icons.AutoMirrored.Filled.Undo, null, tint = HermesColors.Midground, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(S.t2("Geri al", "Undo"), color = HermesColors.Midground, style = MaterialTheme.typography.bodySmall)
                 }
@@ -1188,7 +1188,7 @@ private fun ArchiveSwipeRow(
                 )
                 Spacer(Modifier.width(8.dp))
                 Icon(
-                    if (archivedMode) Icons.Default.Undo else Icons.Default.Archive,
+                    if (archivedMode) Icons.AutoMirrored.Filled.Undo else Icons.Default.Archive,
                     contentDescription = S.t2("Arşivlendi", "Archived"),
                     tint = if (archivedMode) HermesColors.Online else HermesColors.Danger,
                     modifier = Modifier.size(18.dp),

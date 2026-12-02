@@ -27,12 +27,12 @@ import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Subject
+import androidx.compose.material.icons.automirrored.filled.Subject
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,7 +65,7 @@ private fun iconFor(section: PanelSection): ImageVector = when (section) {
     PanelSection.Terminal -> Icons.Default.Terminal
     PanelSection.Spark -> Icons.Default.Bolt
     PanelSection.Files -> Icons.Default.Folder
-    PanelSection.Logs -> Icons.Default.Subject
+    PanelSection.Logs -> Icons.AutoMirrored.Filled.Subject
     PanelSection.Diag -> Icons.Default.BugReport
     PanelSection.Cron -> Icons.Default.Schedule
     PanelSection.Skills -> Icons.Default.Tune
@@ -451,7 +451,7 @@ private fun FileRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            if (entry.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+            if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
             contentDescription = null,
             tint = if (entry.isDirectory) HermesColors.Midground else HermesColors.TextFaint,
             modifier = Modifier.size(17.dp),

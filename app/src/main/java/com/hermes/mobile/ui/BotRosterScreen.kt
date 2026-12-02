@@ -424,7 +424,7 @@ private fun BotEditorSheet(
                     readOnly = true,
                     label = { Text(S.t2("Hermes profili", "Hermes profile")) },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(profileMenu) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor(),
+                    modifier = Modifier.fillMaxWidth().menuAnchor(androidx.compose.material3.MenuAnchorType.PrimaryNotEditable),
                 )
                 ExposedDropdownMenu(
                     expanded = profileMenu,

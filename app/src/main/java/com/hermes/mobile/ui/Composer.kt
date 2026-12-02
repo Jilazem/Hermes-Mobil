@@ -24,7 +24,7 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Stop
@@ -280,7 +280,7 @@ fun ChatComposer(
                     DropdownMenuItem(
                         text = { Text("Dosya / video", color = HermesColors.TextPrimary) },
                         leadingIcon = {
-                            Icon(Icons.Default.InsertDriveFile, null, tint = HermesColors.Midground)
+                            Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, tint = HermesColors.Midground)
                         },
                         onClick = { attachMenu = false; onPickFile() },
                     )
@@ -571,7 +571,7 @@ private fun AttachmentChip(att: PendingAttachment, onRemove: (String) -> Unit) {
 
             else -> Icon(
                 if (att.kind == AttachmentKind.Image) Icons.Default.Image
-                else Icons.Default.InsertDriveFile,
+                else Icons.AutoMirrored.Filled.InsertDriveFile,
                 contentDescription = null,
                 tint = HermesColors.Online,
                 modifier = Modifier.size(14.dp),

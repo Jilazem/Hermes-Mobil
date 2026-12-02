@@ -84,7 +84,7 @@ class ProfileChipLogicTest {
         // Çip tıklaması → selectedProfile = profil adı (kalıcı).
         val chosen = "bilirkisi"
         // Varsayılan (ROUTER_CHIP) → null (boş / sunucunun varsayılanı).
-        assertEquals(null, "Yönlendirici chip seçildi".let { null })
+        assertNull("Yönlendirici chip seçildi".let { null })
         // Profil çipi seçildiyse → o profil adı kalıcı değer.
         assertEquals("bilirkisi", createSessionProfileArg(chosen))
         // Bir sonraki createSession aynı profili kullanır.

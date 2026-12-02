@@ -663,7 +663,7 @@ class GatewayWsClient(
         ) ?: error("Canlı oturum listesi alınamadı")
         return runCatching {
             require(result.jsonObject["sessions"] is kotlinx.serialization.json.JsonArray) { "Canlı oturum listesi geçersiz" }
-            Json { ignoreUnknownKeys = true }
+            json
                 .decodeFromJsonElement(ActiveSessionsResponse.serializer(), result)
                 .sessions
         }.onFailure {
@@ -692,7 +692,7 @@ class GatewayWsClient(
             timeoutMs = 30_000,
         ) ?: return emptyList()
         return runCatching {
-            Json { ignoreUnknownKeys = true; isLenient = true }
+            json
                 .decodeFromJsonElement(SessionHistoryResponse.serializer(), result)
                 .messages
                 .map { it.toSessionMessage() }

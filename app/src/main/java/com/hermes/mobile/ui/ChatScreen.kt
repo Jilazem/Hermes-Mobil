@@ -57,7 +57,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -1598,7 +1598,7 @@ private fun ChatItemView(
                             Icon(
                                 when {
                                     speaking -> Icons.Default.Stop
-                                    else -> Icons.Default.VolumeUp
+                                    else -> Icons.AutoMirrored.Filled.VolumeUp
                                 },
                                 contentDescription = if (speaking)
                                     S.t2("Sesi durdur", "Stop the audio")
@@ -1976,7 +1976,7 @@ private fun AssistantBanner(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                Icons.Default.VolumeUp,
+                Icons.AutoMirrored.Filled.VolumeUp,
                 contentDescription = null,
                 tint = if (autoRead) HermesColors.Midground else HermesColors.TextFaint,
                 modifier = Modifier.size(14.dp),

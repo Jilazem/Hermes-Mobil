@@ -1,6 +1,8 @@
 package com.hermes.mobile.ui
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Computer
@@ -55,8 +57,8 @@ fun sourceIcon(source: String?): SourceIcon? = when (source?.trim()?.lowercase()
 }
 
 private fun SourceIcon.vector(): ImageVector = when (this) {
-    SourceIcon.Telegram -> Icons.Default.Send
-    SourceIcon.Chat -> Icons.Default.Chat
+    SourceIcon.Telegram -> Icons.AutoMirrored.Filled.Send
+    SourceIcon.Chat -> Icons.AutoMirrored.Filled.Chat
     SourceIcon.Schedule -> Icons.Default.Schedule
     SourceIcon.Terminal -> Icons.Default.Terminal
     SourceIcon.Web -> Icons.Default.Public

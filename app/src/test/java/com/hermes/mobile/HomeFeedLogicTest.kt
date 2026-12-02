@@ -5,6 +5,8 @@ import com.hermes.mobile.ui.HomeFilter
 import com.hermes.mobile.ui.czipHandoffPrompt
 import com.hermes.mobile.ui.czipPackPath
 import com.hermes.mobile.ui.homeFeed
+import com.hermes.mobile.ui.homeFilterCount
+import com.hermes.mobile.ui.homeFilterCounts
 import com.hermes.mobile.ui.homeGreeting
 import com.hermes.mobile.ui.isLongSession
 import org.junit.Assert.assertEquals
@@ -110,5 +112,38 @@ class HomeFeedLogicTest {
         assertTrue(czipHandoffPrompt("/p.hkp", "T").contains("czip oku /p.hkp"))
         assertTrue(isLongSession(200))
         assertFalse(isLongSession(199))
+    }
+
+    @Test
+    fun `homeFilterCounts matches homeFilterCount for every filter`() {
+        val sources = mapOf(
+            "u1" to "desktop",
+            "u2" to "local",
+            "bot1" to "user",
+            "cron1" to "cron",
+            "term1" to "cli",
+            "sys1" to "system",
+        )
+        val rows = listOf(
+            row("u1", 10.0, working = true, dot = "green"),
+            row("u2", 20.0, pinned = true, dot = "red"),
+            row("bot1", 30.0, title = "Rapor Görevi", dot = "grey"),
+            row("cron1", 40.0, dot = "grey"),
+            row("term1", 50.0, dot = "grey"),
+            row("sys1", 60.0, working = true, dot = "green"),
+            row("arch1", 70.0, archived = true, dot = "grey"),
+        )
+        val srcOf: (DrawerRow) -> String? = { sources[it.key] }
+
+        for (showSys in listOf(false, true)) {
+            val map = homeFilterCounts(rows, srcOf, showSystemAndSubagents = showSys)
+            for (f in HomeFilter.entries) {
+                assertEquals(
+                    "Mismatch for $f (showSys=$showSys)",
+                    homeFilterCount(rows, f, srcOf, showSystemAndSubagents = showSys),
+                    map[f],
+                )
+            }
+        }
     }
 }

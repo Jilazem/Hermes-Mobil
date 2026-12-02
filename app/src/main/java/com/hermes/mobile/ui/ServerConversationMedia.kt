@@ -64,7 +64,7 @@ internal fun ServerConversationMedia(raw: String, kind: MediaKind, label: String
         }
     }
     LaunchedEffect(url, server?.token, requestLoad) {
-        if (requestLoad == 0 || url == null || server == null) return@LaunchedEffect
+        if (url == null || server == null) return@LaunchedEffect
         loading = true; error = null
         try {
             val cap = if (requestLoad == 1) AUTO_MEDIA_LIMIT else Long.MAX_VALUE

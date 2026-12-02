@@ -36,7 +36,8 @@ class CrashGuardTest {
     fun stackTraceSinirliCerCeve() {
         val deep = try {
             // derin yığın üret
-            fun recurse(n: Int): Int = if (n == 0) 1 / 0 else 1 + recurse(n - 1)
+            val zero = 0
+            fun recurse(n: Int): Int = if (n == 0) 1 / zero else 1 + recurse(n - 1)
             recurse(40)
             RuntimeException("ulasilmaz")
         } catch (e: ArithmeticException) {

@@ -138,9 +138,10 @@ class SessionFlowTur19Test {
         // D-11: üretilen rapor — ham-id sızıntı denetimi çıktısı (SABİT ad:
         // her yeniden koşu aynı dosyayı tazeler; denetim için deterministik).
         // (tur17 kalıbı: gradle test CWD'si app/ olabilir — repo kokunu bul.)
-        val repoRoot = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+        val userDir = System.getProperty("user.dir") ?: "."
+        val repoRoot = generateSequence(File(userDir)) { it.parentFile }
             .firstOrNull { File(it, "settings.gradle.kts").exists() }
-            ?: File(System.getProperty("user.dir"))
+            ?: File(userDir)
         val outDir = File(repoRoot, "denetim/tur19").apply { mkdirs() }
         val outFile = File(outDir, "ham-id-sizinti-denetimi.txt")
         outFile.writeText(
