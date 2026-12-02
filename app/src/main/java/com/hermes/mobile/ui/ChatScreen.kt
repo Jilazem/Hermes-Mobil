@@ -1483,7 +1483,7 @@ private fun ChatItemView(
 ) {
     val noteText = when (item) { is ChatItem.User -> item.text; is ChatItem.Assistant -> item.text; else -> null }
     val noteKind = noteText?.let(::conversationNoteKind)
-    if (noteKind != null && noteText != null && !fullFlow) {
+    if (noteKind != null && !fullFlow) {
         var expanded by rememberSaveable(item.key) { mutableStateOf(false) }
         val label = when (noteKind) {
             ConversationNoteKind.Context -> S.t2("Bağlam notu", "Context note")

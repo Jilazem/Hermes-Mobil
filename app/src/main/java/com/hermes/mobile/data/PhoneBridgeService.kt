@@ -157,11 +157,7 @@ class PhoneBridgeService : Service() {
         val tap = if (state == BridgeState.TAKEN_OVER) {
             val reconnectIntent = Intent(this, PhoneBridgeService::class.java).setAction(ACTION_RECONNECT)
             val piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-            if (Build.VERSION.SDK_INT >= 26) {
-                android.app.PendingIntent.getForegroundService(this, 1, reconnectIntent, piFlags)
-            } else {
-                android.app.PendingIntent.getService(this, 1, reconnectIntent, piFlags)
-            }
+            android.app.PendingIntent.getForegroundService(this, 1, reconnectIntent, piFlags)
         } else {
             open
         }

@@ -185,7 +185,8 @@ internal fun LegacyBotFrameworkScreen(onOpenSettings: () -> Unit = {}) {
                         editing = null; selected = null; session = null; refresh()
                     } })
                 selected != null -> {
-                    Text("${selected!!.text("emoji")} ${selected!!.text("name")}")
+                    val activeBot = requireNotNull(selected)
+                    Text("${activeBot.text("emoji")} ${activeBot.text("name")}")
                     Row {
                         TextButton(enabled = !busy, onClick = { selected = null; session = null }) { Text(S.t2("Liste", "List")) }
                         TextButton(enabled = !busy, onClick = { session = null }) { Text(S.t2("Yeni sohbet", "New chat")) }
@@ -198,18 +199,21 @@ internal fun LegacyBotFrameworkScreen(onOpenSettings: () -> Unit = {}) {
                         Text(com.hermes.mobile.ui.bots.BotLocalization.roleDisplayName(msg.text("role")), style = MaterialTheme.typography.labelMedium)
                         MarkdownText(msg.text("content").ifBlank { msg.text("text") })
                     } }
-                    var message by remember(selected) { mutableStateOf("") }
+                    var message by remember(activeBot) { mutableStateOf("") }
                     OutlinedTextField(message, { message = it }, label = { Text(S.t2("Mesaj", "Message")) }, enabled = !busy)
-                    Button(enabled = !busy && message.isNotBlank(), onClick = { act {
-                        val result = requireNotNull(api).request("POST", "/api/bots/${botApiSegment(selected!!.text("id"))}/chat", buildJsonObject {
-                            put("message", message)
-                            session?.let { put("session_id", it.text("session_id").ifBlank { it.text("id") }) }
-                        })
-                        val confirmed = botChatSession(result)
-                        require(botSessionId(confirmed).isNotBlank() && confirmed["messages"] is JsonArray) { "Sunucu sohbet sonucunu doğrulamadı" }
-                        session = confirmed; message = ""
-                        history = requireNotNull(api).request("GET", "/api/sessions?bot_id=${botApiSegment(selected!!.text("id"))}").rows("sessions")
-                    } }) { Text(S.t2("Gönder", "Send")) }
+                    Button(enabled = !busy && message.isNotBlank(), onClick = {
+                        val botId = activeBot.text("id")
+                        act {
+                            val result = requireNotNull(api).request("POST", "/api/bots/${botApiSegment(botId)}/chat", buildJsonObject {
+                                put("message", message)
+                                session?.let { put("session_id", it.text("session_id").ifBlank { it.text("id") }) }
+                            })
+                            val confirmed = botChatSession(result)
+                            require(botSessionId(confirmed).isNotBlank() && confirmed["messages"] is JsonArray) { "Sunucu sohbet sonucunu doğrulamadı" }
+                            session = confirmed; message = ""
+                            history = requireNotNull(api).request("GET", "/api/sessions?bot_id=${botApiSegment(botId)}").rows("sessions")
+                        }
+                    }) { Text(S.t2("Gönder", "Send")) }
                 }
                 else -> {
                     Row {

@@ -1,1 +1,0 @@
-Starting: Intent { cmp=com.hermes.mobile.v2/com.hermes.mobile.AssistantAlias }

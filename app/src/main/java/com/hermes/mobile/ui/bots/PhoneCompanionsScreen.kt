@@ -114,12 +114,13 @@ import java.util.concurrent.TimeUnit
             OutlinedTextField(url,{url=it},Modifier.fillMaxWidth(),label={Text("OpenAI uyumlu yerel adres")},singleLine=true,enabled=!busy)
             Row {
                 TextButton(enabled=!busy && profile!=null,onClick={
-                    val host=runCatching{java.net.URI(profile!!.activeUrl?:profile.normalizedUrl).host}.getOrNull()
+                    val p=profile ?: return@TextButton
+                    val host=runCatching{java.net.URI(p.activeUrl?:p.normalizedUrl).host}.getOrNull()
                     if(host!=null && isPrivateHost(host))url="http://$host:8888" else error="Yerel ağ adresini yukarıya gir."
                 }){Text("Hermes yerel düğümü")}
                 TextButton(enabled=!busy && url.isNotBlank(),onClick={act{
                     val endpoint=java.net.URI(url.trim());require(endpoint.scheme in listOf("http","https") && endpoint.host!=null && endpoint.userInfo==null && endpoint.query==null && isPrivateHost(endpoint.host)){"Yalnız yerel ağdaki AI adresini kullan."}
-                    models=withContext(Dispatchers.IO){val client=SharedHttp.client.newBuilder().connectTimeout(8,TimeUnit.SECONDS).callTimeout(12,TimeUnit.SECONDS).build();client.newCall(okhttp3.Request.Builder().url(url.trimEnd('/')+"/v1/models").build()).execute().use{r->check(r.isSuccessful){"Model listesi alınamadı: HTTP ${r.code}"};val data=kotlinx.serialization.json.Json.parseToJsonElement(r.body!!.string()) as kotlinx.serialization.json.JsonObject;(data["data"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull{(it as? kotlinx.serialization.json.JsonObject)?.get("id")?.let{v->(v as? kotlinx.serialization.json.JsonPrimitive)?.content}}}}
+                    models=withContext(Dispatchers.IO){val client=SharedHttp.client.newBuilder().connectTimeout(8,TimeUnit.SECONDS).callTimeout(12,TimeUnit.SECONDS).build();client.newCall(okhttp3.Request.Builder().url(url.trimEnd('/')+"/v1/models").build()).execute().use{r->check(r.isSuccessful){"Model listesi alınamadı: HTTP ${r.code}"};val bodyStr=checkNotNull(r.body){"Boş model yanıtı"}.string();val data=kotlinx.serialization.json.Json.parseToJsonElement(bodyStr) as kotlinx.serialization.json.JsonObject;(data["data"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull{(it as? kotlinx.serialization.json.JsonObject)?.get("id")?.let{v->(v as? kotlinx.serialization.json.JsonPrimitive)?.content}}}}
                     require(models.isNotEmpty()){"Yerel model listesi boş"}
                 }}){Text("Modelleri getir")}
             }

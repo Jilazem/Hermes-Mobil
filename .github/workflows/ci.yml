@@ -1,4 +1,4 @@
-# Test kapısı: her push/PR'da 863 unit test koşar, kırmızıysa merge olmaz.
+# Test kapısı: her push/PR'da tüm Android JUnit + Python backend testleri koşar.
 name: test-kapisi
 
 on:
@@ -14,5 +14,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: 'gradle'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: android-actions/setup-android@v3
-      - run: ./gradlew :app:testDebugUnitTest --console=plain
+      - name: Run Python backend tests
+        run: |
+          python -m pip install --upgrade pip pytest anyio
+          python -m pytest backend/bot_framework/tests -q
+      - name: Run Android unit tests
+        run: ./gradlew :app:testDebugUnitTest --console=plain

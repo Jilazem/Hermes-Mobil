@@ -217,7 +217,7 @@ private fun ToolEntryDetail(order: Int, entry: ToolEntry, expandedByDefault: Boo
             )
             if (hasDetail) {
                 Text(
-                    "${entry.detail!!.length} krkt",
+                    "${entry.detail.orEmpty().length} krkt",
                     color = HermesColors.TextFaint,
                     style = MaterialTheme.typography.labelSmall,
                 )

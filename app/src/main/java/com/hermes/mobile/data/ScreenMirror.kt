@@ -191,12 +191,10 @@ object ScreenMirror {
             }
         }
         val nm = context.getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(
-                // P2: izin bildirimi HIGH kanaldan düşer; ön plan kanalı ayrı (LOW).
-                NotificationChannel(MirrorProjectionService.CHANNEL_CONSENT, "Android Auto yansıtma izni", NotificationManager.IMPORTANCE_HIGH),
-            )
-        }
+        nm.createNotificationChannel(
+            // P2: izin bildirimi HIGH kanaldan düşer; ön plan kanalı ayrı (LOW).
+            NotificationChannel(MirrorProjectionService.CHANNEL_CONSENT, "Android Auto yansıtma izni", NotificationManager.IMPORTANCE_HIGH),
+        )
         val pi = PendingIntent.getActivity(
             context, 7710,
             Intent(context, MirrorConsentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -223,7 +221,7 @@ class MirrorConsentActivity : ComponentActivity() {
             val i = Intent(this, MirrorProjectionService::class.java)
                 .putExtra(MirrorProjectionService.EXTRA_CODE, r.resultCode)
                 .putExtra(MirrorProjectionService.EXTRA_DATA, r.data)
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            startForegroundService(i)
         } else {
             DiagLog.w("mirror", "ekran paylaşım izni verilmedi")
         }
@@ -293,14 +291,12 @@ class MirrorProjectionService : Service() {
             return START_NOT_STICKY
         }
         ScreenMirror.onProjection(p, this)
+        // P7: eski kilit hâlâ tutuluyorsa önce bırak (çift acquire sayacı şişirir).
+        wake?.takeIf { it.isHeld }?.release()
         @Suppress("DEPRECATION")
         wake = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE, "hermes:mirror")
-            .apply {
-                // P7: eski kilit hâlâ tutuluyorsa önce bırak (çift acquire sayacı şişirir).
-                wake?.takeIf { it.isHeld }?.release()
-                acquire(4 * 60 * 60 * 1000L)
-            }
+            .apply { acquire(4 * 60 * 60 * 1000L) }
         return START_NOT_STICKY
     }
 
@@ -312,9 +308,7 @@ class MirrorProjectionService : Service() {
 
     private fun notification(): Notification {
         val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(NotificationChannel(CHANNEL_FG, "Android Auto yansıtma", NotificationManager.IMPORTANCE_LOW))
-        }
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_FG, "Android Auto yansıtma", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(
             this, 7711,
             Intent(this, MirrorProjectionService::class.java).setAction(ACTION_STOP),

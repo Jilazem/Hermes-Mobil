@@ -4,7 +4,6 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.TileService
-import androidx.annotation.RequiresApi
 import com.hermes.mobile.MainActivity
 
 /**
@@ -14,7 +13,6 @@ import com.hermes.mobile.MainActivity
  * açmak, sekmeye gitmek yerine tek dokunuş. Kilit ekranından da çalışır
  * (`isLocked` durumunda sistem önce kilidi açtırır).
  */
-@RequiresApi(Build.VERSION_CODES.N)
 class VoiceTileService : TileService() {
 
     // The deprecated overload is reachable only below API 34.

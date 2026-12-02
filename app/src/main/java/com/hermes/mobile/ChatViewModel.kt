@@ -2729,7 +2729,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (photos.isEmpty()) return
         runCatching {
             withContext(Dispatchers.IO) {
-                val jpegs = photos.mapNotNull { downscaledJpeg(it.contentBase64!!) }
+                val jpegs = photos.mapNotNull { it.contentBase64?.let(::downscaledJpeg) }
                 val ids = listOfNotNull(sid, runCatching { gw.storedSessionId(sid) }.getOrNull())
                 com.hermes.mobile.data.SentImageStore.save(getApplication<android.app.Application>().filesDir, ids, text, jpegs)
             }
@@ -2766,7 +2766,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             val last = msgs.lastOrNull { it.isAssistant && !it.content.isNullOrBlank() }
                 ?: return@launch
-            val text = last.content!!.trim()
+            val text = last.content.orEmpty().trim()
 
             val shown = _state.value.items.any {
                 it is ChatItem.Assistant && !it.streaming && it.text.trim() == text

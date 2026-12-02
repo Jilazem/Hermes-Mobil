@@ -147,7 +147,6 @@ class DrivingModeService : Service() {
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         manager.createNotificationChannel(
@@ -194,8 +193,7 @@ class DrivingModeService : Service() {
             val intent = Intent(context, DrivingModeService::class.java)
                 .putExtra(EXTRA_READY, ready)
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent)
-                else context.startService(intent)
+                context.startForegroundService(intent)
             } catch (e: Exception) {
                 if (continuation.isActive) continuation.resumeWithException(e)
             }
@@ -207,11 +205,7 @@ class DrivingModeService : Service() {
 
         fun start(context: Context) {
             val intent = Intent(context, DrivingModeService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            context.startForegroundService(intent)
         }
 
         fun stop(context: Context, owner: String) {

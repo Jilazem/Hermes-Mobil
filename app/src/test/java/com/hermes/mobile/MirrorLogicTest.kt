@@ -7,10 +7,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Android Auto yansñtma: araÇõ ƒÅ" telefon koordinat eYlemesi ve sÇ¬rÇ¬Y korumasñ. */
+/** Android Auto yansÄ±tma: araÃ§ â†” telefon koordinat eÅŸlemesi ve sÃ¼rÃ¼ÅŸ korumasÄ±. */
 class MirrorLogicTest {
 
-    // Dikey telefon 1080x2400, yatay araÇõ 1920x720 ƒÅ' ÇôlÇõek 0.3, yan bantlar 798 px.
+    // Dikey telefon 1080x2400, yatay araÃ§ 1920x720 â†’ Ã¶lÃ§ek 0.3, yan bantlar 798 px.
     @Test
     fun `dikey telefon yatay aracta ortalanir ve dokunus tasinir`() {
         val f = MirrorLogic.fit(1920, 720, 1080, 2400)
@@ -29,7 +29,7 @@ class MirrorLogicTest {
 
     @Test
     fun `kaydirma parmak yonunde ve ekrana kirpilir`() {
-        // Parmak yukarñ (distanceY pozitif) ƒÅ' telefonda da yukarñ kaydñrma: y2 < y1.
+        // Parmak yukarÄ± (distanceY pozitif) â†’ telefonda da yukarÄ± kaydÄ±rma: y2 < y1.
         val s = MirrorLogic.scrollSwipe(0f, 60f, 1920, 720, 1080, 2400)!!
         assertEquals(540, s[0]); assertEquals(1200, s[1])
         assertEquals(1000, s[3])

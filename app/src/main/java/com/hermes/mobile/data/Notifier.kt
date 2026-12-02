@@ -86,11 +86,7 @@ object Notifier {
 
     private fun replyServicePendingIntent(context: Context, intent: Intent): PendingIntent {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        return if (android.os.Build.VERSION.SDK_INT >= 26) {
-            PendingIntent.getForegroundService(context, 0, intent, flags)
-        } else {
-            PendingIntent.getService(context, 0, intent, flags)
-        }
+        return PendingIntent.getForegroundService(context, 0, intent, flags)
     }
 
     /**

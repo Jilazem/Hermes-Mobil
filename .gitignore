@@ -25,6 +25,7 @@ __pycache__/
 
 # Local audit and generated evidence scratch
 05-GEICICI/
+00-DENETIM-KANITLAR/
 denetim/
 kanit/
 docs/shots/*.tmp

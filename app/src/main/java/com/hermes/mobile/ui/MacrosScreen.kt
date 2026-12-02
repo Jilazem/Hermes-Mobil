@@ -56,14 +56,14 @@ fun MacrosScreen(onBack: () -> Unit) {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             runCatching { withContext(Dispatchers.IO) {
-                val raw = context.contentResolver.openInputStream(uri)!!.use { MacroRules.read(it) }
+                val raw = checkNotNull(context.contentResolver.openInputStream(uri)) { "Dosya açılamadı" }.use { MacroRules.read(it) }
                 MacroRules.import(raw)
             } }.onSuccess { review = it }.onFailure { message = it.message ?: "Dosya okunamadı" }
         }
     }
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
-            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)!!.use { it.write(MacroRules.export(rules).toByteArray()) } } }
+            runCatching { withContext(Dispatchers.IO) { checkNotNull(context.contentResolver.openOutputStream(uri)) { "Hedef dosya açılamadı" }.use { it.write(MacroRules.export(rules).toByteArray()) } } }
                 .onSuccess { message = "Makrolar dışa aktarıldı; içe aktarılınca duraklatılmış açılır." }.onFailure { message = "Dışa aktarılamadı" }
         }
     }

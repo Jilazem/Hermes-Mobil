@@ -219,18 +219,25 @@ private fun BotWorkspaceContent(profile: ServerProfile?, onOpenSettings: () -> U
                     refresh()
                 } })
                 tab == 3 -> HermesProfileBots(profile, hermesProfiles, onRefreshHermes, onOpenHermes)
-                editing != null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (editing!!.text("id").isBlank()) S.t2("Yeni ajan", "New agent") else S.t2("Ajanı düzenle", "Edit agent"), style = MaterialTheme.typography.titleLarge)
-                    BotDefinitionEditor(requireNotNull(editing), catalog, busy, error, onCancel = { editing = null }, onSave = { definition -> act {
-                        val id = editing?.text("id").orEmpty()
-                        requireNotNull(api).request(if (id.isEmpty()) "POST" else "PATCH", "/api/bots" + if (id.isEmpty()) "" else "/${botApiSegment(id)}", definition)
-                        editing = null; refresh()
-                    } })
+                editing != null -> {
+                    val activeEdit = requireNotNull(editing)
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(if (activeEdit.text("id").isBlank()) S.t2("Yeni ajan", "New agent") else S.t2("Ajanı düzenle", "Edit agent"), style = MaterialTheme.typography.titleLarge)
+                        BotDefinitionEditor(activeEdit, catalog, busy, error, onCancel = { editing = null }, onSave = { definition -> act {
+                            val id = activeEdit.text("id")
+                            requireNotNull(api).request(if (id.isEmpty()) "POST" else "PATCH", "/api/bots" + if (id.isEmpty()) "" else "/${botApiSegment(id)}", definition)
+                            editing = null; refresh()
+                        } })
+                    }
                 }
-                selected != null -> key(api?.storageKey, selected!!.text("id")) {
-                    BotConversationPane(requireNotNull(selected), session, history, busy, api, prefs,
-                        onSession = { session = it }, onHistory = { history = it }, onAct = ::act,
-                        onInspect = { inspect = it }, onTask = { draft -> taskTarget = selected!!.text("id"); taskDraft = draft; selected = null; session = null; tab = 1 })
+                selected != null -> {
+                    val activeBot = requireNotNull(selected)
+                    val activeBotId = activeBot.text("id")
+                    key(api?.storageKey, activeBotId) {
+                        BotConversationPane(activeBot, session, history, busy, api, prefs,
+                            onSession = { session = it }, onHistory = { history = it }, onAct = ::act,
+                            onInspect = { inspect = it }, onTask = { draft -> taskTarget = activeBotId; taskDraft = draft; selected = null; session = null; tab = 1 })
+                    }
                 }
                 tab == 2 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     IntegratedPhoneWorkspace(profile, onOpenSettings, onOpenMola) { draft ->

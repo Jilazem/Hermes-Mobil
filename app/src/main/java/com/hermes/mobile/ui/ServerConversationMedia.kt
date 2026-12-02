@@ -64,11 +64,12 @@ internal fun ServerConversationMedia(raw: String, kind: MediaKind, label: String
         }
     }
     LaunchedEffect(url, server?.token, requestLoad) {
-        if (url == null || server == null) return@LaunchedEffect
+        val activeUrl = url ?: return@LaunchedEffect
+        val token = server?.token.orEmpty()
         loading = true; error = null
         try {
             val cap = if (requestLoad == 1) AUTO_MEDIA_LIMIT else Long.MAX_VALUE
-            file = withContext(Dispatchers.IO) { cacheServerMedia(context.cacheDir, url, server.token, kind, cap) { count,total -> scope.launch { transferred=count;totalBytes=total } } }
+            file = withContext(Dispatchers.IO) { cacheServerMedia(context.cacheDir, activeUrl, token, kind, cap) { count,total -> scope.launch { transferred=count;totalBytes=total } } }
             tooLarge = 0
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: MediaTooLargeForAutoLoad) { tooLarge = e.bytes }
