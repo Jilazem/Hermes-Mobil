@@ -131,11 +131,18 @@ class PhoneTools(
 
         /** Tasker paket adı — `taskerm`, `tasker` değil. */
         const val TASKER_PKG = "net.dinglisch.android.taskerm"
+
+        /** `execWithTimeout` varsayılan zaman aşımı — eşzamanlı sözleşmeyi ANR'a karşı sınırlar. */
+        const val DEFAULT_EXEC_TIMEOUT_MS: Long = 10_000L
     }
 
     /** Preserve messaging admission/delivery failures as failures in the remote bridge protocol. */
     fun executeOutcome(name: String, args: JsonObject): FullControl.Outcome {
         fun arg(key: String) = (args[key] as? JsonPrimitive)?.content.orEmpty()
+        if (AgentKillSwitch.isTripped)
+            return FullControl.fail(
+                "Acil durdurma (kill switch) tetiklendi — hiçbir eylem çalıştırılmaz. Sıfırlama ayarlardan yapılır.",
+            )
         return try {
             when (name) {
                 "phone_messages" -> MessageInbox.readOutcome(context, arg("app"), arg("chat"), arg("limit").toIntOrNull() ?: 10)
@@ -149,6 +156,11 @@ class PhoneTools(
 
     /** Bir aracı çalıştırır ve modele dönecek metni üretir. */
     fun execute(name: String, args: JsonObject): String {
+        if (AgentKillSwitch.isTripped)
+            return tr(
+                "Acil durdurma (kill switch) tetiklendi — hiçbir eylem çalıştırılmaz. Sıfırlama ayarlardan yapılır.",
+                "Emergency stop (kill switch) is tripped — no action executed. Reset it in settings.",
+            )
         if (name in SHIZUKU_TOOL_NAMES && !SettingsStore(context).current().shizukuEnabled)
             return tr("Derin telefon denetimi kapalı. Ayarlar → Telefon denetimi bölümünden aç.", "Deep phone control is off. Enable it in Settings → Phone control.")
         fun arg(key: String): String =
@@ -522,12 +534,35 @@ class PhoneTools(
             "disable" else "enable"
 
     /**
+     * runBlocking yerine güvenli zaman aşımlı yürütme.
+     *
+     * `execute()` eşzamanlı sözleşmesini bozmadan: IO bağlamında çalışır ve
+     * [timeoutMs] sonunda [kotlinx.coroutines.withTimeout] ile kesilir;
+     * süresiz bekleyerek (ANR riski ile) main iş parçacığını kilitlemez.
+     * Not: eşzamanlı sözleşmede main thread yine sonucu bekler, ancak
+     * bekleme en fazla [timeoutMs] sürer; `bridge.exec` kendi içinde
+     * `Dispatchers.IO`'ya geçer.
+     */
+    private fun execWithTimeout(
+        timeoutMs: Long = DEFAULT_EXEC_TIMEOUT_MS,
+        block: suspend () -> Result<String>,
+    ): Result<String> = try {
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.withTimeout(timeoutMs) { block() }
+        }
+    } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+        Result.failure(IllegalStateException("İşlem ${timeoutMs} ms içinde tamamlanamadı", e))
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /**
      * Shizuku ile kabuk komutu çalıştırır.
      *
-     * `runBlocking` bilinçli: `execute()` eşzamanlı bir sözleşmeye sahip (hem
-     * Gemini araç çağrısı hem yerel niyet katmanı sonucu bekliyor) ve komutlar
-     * milisaniyeler sürüyor. Bunu askıya alınabilir yapmak iki çağrı yolunu da
-     * yeniden yazmayı gerektirirdi.
+     * `execWithTimeout` kullanılır: `execute()` eşzamanlı bir sözleşmeye sahip
+     * (hem Gemini araç çağrısı hem yerel niyet katmanı sonucu bekliyor) ve
+     * komutlar zaman aşımı ile sınırlı; askıya alınabilir yapmak iki çağrı
+     * yolunu da yeniden yazmayı gerektirirdi.
      */
     private fun shell(command: String, label: String): String {
         val bridge = shizuku ?: return tr(
@@ -538,7 +573,7 @@ class PhoneTools(
             "Shizuku hazır değil — uygulamasını açıp servisi başlat.",
             "Shizuku isn't ready — open its app and start the service.",
         )
-        val out = kotlinx.coroutines.runBlocking { bridge.exec(command) }
+        val out = execWithTimeout { bridge.exec(command) }
         return out.fold(
             onSuccess = {
                 tr(
@@ -557,7 +592,7 @@ class PhoneTools(
         val mode = if (onOff(state) == "enable") "priority" else "off"
         val bridge = shizuku ?: return tr("Shizuku gerekiyor.", "Shizuku required.")
         if (!bridge.isReady) return tr("Shizuku hazır değil.", "Shizuku isn't ready.")
-        val out = kotlinx.coroutines.runBlocking {
+        val out = execWithTimeout {
             bridge.exec("cmd notification set_dnd $mode")
         }
         return out.fold(
@@ -582,7 +617,7 @@ class PhoneTools(
         if (command.isBlank()) return tr("Komut verilmedi.", "No command given.")
         val bridge = shizuku ?: return tr("Shizuku gerekiyor.", "Shizuku required.")
         if (!bridge.isReady) return tr("Shizuku hazır değil.", "Shizuku isn't ready.")
-        return kotlinx.coroutines.runBlocking { bridge.exec(command) }
+        return execWithTimeout { bridge.exec(command) }
             .fold(onSuccess = { it.take(1500) }, onFailure = { "hata: ${it.message}" })
     }
 

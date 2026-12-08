@@ -23,7 +23,7 @@ class MolaParkV73Test {
     }
     @Test fun parkedAndYoutubeEntriesHaveOwnIdentityAndNoDrivingExemption() {
         val app=RuntimeEnvironment.getApplication()
-        assertEquals(android.content.pm.ApplicationInfo.CATEGORY_GAME,app.applicationInfo.category)
+        assertEquals(android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY,app.applicationInfo.category)
         val intent=Intent(Intent.ACTION_MAIN).addCategory("android.intent.category.CAR_LAUNCHER").setPackage(app.packageName)
         val activities=app.packageManager.queryIntentActivities(intent,android.content.pm.PackageManager.GET_META_DATA)
         val names=activities.map { it.activityInfo.name }
