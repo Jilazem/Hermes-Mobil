@@ -78,6 +78,7 @@ class XHistoryEngineTest {
         assertTrue(XHistoryEngine.hasXAuthCookie("guest_id=v1; auth_token=abcdef1234567890; ct0=xyz"))
         assertFalse(XHistoryEngine.hasXAuthCookie("guest_id=v1; ct0=xyz"))
         assertTrue(XHistoryEngine.isXLoginRedirectUrl("https://x.com/i/flow/login?redirect_after_login=%2Fi%2Fhistory"))
+        assertTrue(XHistoryEngine.isXLoginRedirectUrl("https://x.com/i/jf/onboarding/web?redirect_after_login=%2Fi%2Fhistory"))
         assertFalse(XHistoryEngine.isXLoginRedirectUrl("https://x.com/i/history"))
 
         // Enjeksiyon guvenligi: rakam disi karakterler temizlenir

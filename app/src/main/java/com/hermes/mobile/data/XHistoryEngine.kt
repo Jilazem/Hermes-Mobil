@@ -330,11 +330,13 @@ object XHistoryEngine {
         }
     }
 
-    /** WebView oturum yoksa X'in yönlendirdiği login adreslerini tanır. */
+    /** WebView oturum yoksa X'in yönlendirdiği login/onboarding adreslerini tanır. */
     fun isXLoginRedirectUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val low = url.lowercase(Locale.ROOT)
         return low.contains("/i/flow/login") ||
+            low.contains("/i/jf/onboarding") ||
+            low.contains("redirect_after_login") ||
             low.contains("x.com/login") ||
             low.contains("twitter.com/login") ||
             low.contains("/account/access")
