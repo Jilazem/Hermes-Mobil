@@ -19,9 +19,23 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.DynamicFeed
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material3.Surface
+import com.hermes.mobile.data.PROJECT_DOMAIN_ALL
+import com.hermes.mobile.data.ProjectRepository
+import com.hermes.mobile.data.db.ProjectEntity
+import com.hermes.mobile.ui.AssignSessionProjectDialog
+import com.hermes.mobile.ui.FeedScreen
+import com.hermes.mobile.ui.ProjectCreateDialog
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -188,14 +202,36 @@ class MainActivity : ComponentActivity() {
      */
     /** Jarvis kurulumu: önce mikrofon izni, sonra asistan rolü (iki diyalog üst üste binmesin). */
     private var roleAfterMic = false
+    /** v9 HOTFIX: mikrofon izni istendikten sonra kullanıcı onaylarsa otomatik yürütülecek ses eylemi. */
+    private var pendingMicAction: (() -> Unit)? = null
 
     private val requestMicQuiet = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) {
-        // izin verilince kullanıcı bas-konuş yapar; Jarvis kurulumundaysak rol diyaloğuna geç.
+    ) { granted ->
+        val next = pendingMicAction
+        pendingMicAction = null
+        if (granted) {
+            next?.invoke()
+        } else if (next != null) {
+            android.widget.Toast.makeText(
+                this,
+                com.hermes.mobile.ui.tr("Mikrofon izni verilmedi", "Microphone permission denied"),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
         if (roleAfterMic) {
             roleAfterMic = false
             launchAssistantRoleRequest()
+        }
+    }
+
+    /** İzin varsa eylemi hemen çalıştırır, yoksa izin isteyip onaylanınca otomatik yürütür. */
+    private fun runWithMicPermission(action: () -> Unit) {
+        if (hasMicPermission()) {
+            action()
+        } else {
+            pendingMicAction = action
+            requestMicQuiet.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -719,6 +755,7 @@ class MainActivity : ComponentActivity() {
                     onPickImage = { pickImage.launch("image/*") },
                     onPickFile = { pickFile.launch(arrayOf("*/*")) },
                     onNeedMic = ::ensureMicPermission,
+                    onRunWithMic = ::runWithMicPermission,
                     onNeedCamera = ::ensureCameraPermission,
                     onNeedNotification = ::ensureNotificationPermission,
                     onOpenFile = { ref -> openServerFile(state.active, ref) },
@@ -779,28 +816,37 @@ class MainActivity : ComponentActivity() {
  */
 private enum class Tab(val icon: ImageVector) {
     Chat(Icons.AutoMirrored.Filled.Message),
+    Feed(Icons.Default.DynamicFeed),
+    Bots(Icons.Default.SmartToy),
+    Control(Icons.Default.Tune),
+    // İç yönlendirme ve derin bağlantı uyumluluğu için korunan ikincil hedefler:
     Web(Icons.Default.Language),
     Notifications(Icons.Default.NotificationsNone),
     Following(Icons.Default.StarOutline),
     Panel(Icons.Default.GridView),
     Settings(Icons.Default.Tune),
-    Bots(Icons.Default.GridView),
     Modules(Icons.Default.Extension),
     Tasks(Icons.Default.TaskAlt),
     Phone(Icons.Default.PhoneAndroid),
 }
 
+private val CONTROL_SUB_TABS = setOf(
+    Tab.Control, Tab.Settings, Tab.Tasks, Tab.Phone, Tab.Panel, Tab.Notifications, Tab.Following, Tab.Modules,
+)
+
 /** Etiketler dile göre çözülüyor, o yüzden enum sabiti olamaz. */
 @Composable
 private fun Tab.label(): String = when (this) {
-    Tab.Chat -> S.t2("Sohbetler", "Chats")
+    Tab.Chat -> S.t2("Sohbet", "Chat")
+    Tab.Feed -> S.t2("Akış", "Feed")
+    Tab.Bots -> S.t2("Asistanlar", "Assistants")
+    Tab.Control -> S.t2("Kontrol", "Control")
     Tab.Web -> "Web"
     Tab.Tasks -> S.t2("Görevler", "Tasks")
     Tab.Phone -> S.t2("Telefon", "Phone")
     Tab.Notifications -> S.t2("Bildirimler", "Notifications")
     Tab.Following -> S.t2("Takip", "Following")
     Tab.Panel -> S.tabPanel
-    Tab.Bots -> S.t2("Botlar", "Bots")
     Tab.Modules -> S.t2("Modüller", "Modules")
     Tab.Settings -> S.tabSettings
 }
@@ -821,6 +867,7 @@ private fun HermesApp(
     onPickImage: () -> Unit,
     onPickFile: () -> Unit,
     onNeedMic: () -> Boolean,
+    onRunWithMic: (() -> Unit) -> Unit = { it() },
     onNeedCamera: () -> Boolean,
     onNeedNotification: () -> Unit,
     onOpenFile: (FileRef) -> Unit,
@@ -845,10 +892,30 @@ private fun HermesApp(
     onMakeDefaultAssistant: () -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf(Tab.Chat) }
+    var lastControlTab by rememberSaveable { mutableStateOf(Tab.Settings) }
     val chatSavedState = rememberSaveableStateHolder()
     // Sohbet açılış ekranıdır; oturumlar ☰ çekmecesinde yer alır.
     var showHome by rememberSaveable { mutableStateOf(true) }
     var phoneMacrosOpen by rememberSaveable { mutableStateOf(false) }
+
+    // v9 Paket 1F: 2+1 Proje Ağacı (Room tabanlı)
+    val projectCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val projectRepo = remember(projectCtx) { ProjectRepository(projectCtx) }
+    val projectScope = rememberCoroutineScope()
+    val projects by projectRepo.observeProjects().collectAsStateWithLifecycle(initialValue = emptyList())
+    val sessionProjectMap by projectRepo.observeSessionMap().collectAsStateWithLifecycle(initialValue = emptyMap())
+    var selectedDomain by rememberSaveable { mutableStateOf(PROJECT_DOMAIN_ALL) }
+    var selectedProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingProjectIdForNewChat by rememberSaveable { mutableStateOf<String?>(null) }
+    var createProjectDialog by remember { mutableStateOf<Pair<String, ProjectEntity?>?>(null) }
+    var assignSessionDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    LaunchedEffect(chat.storedSessionId, chat.sessionId, pendingProjectIdForNewChat) {
+        val targetPid = pendingProjectIdForNewChat ?: return@LaunchedEffect
+        val sid = chat.storedSessionId?.takeIf { it.isNotBlank() } ?: chat.sessionId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        projectRepo.assignSession(sid, targetPid)
+        pendingProjectIdForNewChat = null
+    }
     // Tur-11: sesli mesaj durumu (kayıt sayacı + seslendirme fazı) ve sesle
     // yazılan metin. HermesApp gövdesinde toplanıyor: ChatScreen çağrısı bu
     // kapsamda (setContent lambda'sındaki val'lar burada görünmez).
@@ -932,11 +999,13 @@ private fun HermesApp(
         detail != null -> "Oturum detayı"
         else -> when (tab) {
             Tab.Chat -> "Sohbet"
+            Tab.Feed -> "Akış"
+            Tab.Bots -> "Asistanlar"
+            Tab.Control -> "Kontrol"
             Tab.Web -> "Web sohbet"
             Tab.Notifications -> "Bildirimler"
             Tab.Following -> "Takip"
             Tab.Panel -> "Pano"
-            Tab.Bots -> "Botlar"
             Tab.Tasks -> "Görevler"
             Tab.Phone -> "Telefon"
             Tab.Modules -> "Modüller"
@@ -1194,13 +1263,28 @@ private fun HermesApp(
     // tekrar kaydedilmemeli — son kaydeden kazanır kuralı çıkışı öne alırdı.)
 
     val studioWide=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp>=840
-    val mainTabs=listOf(Tab.Chat,Tab.Web,Tab.Bots,Tab.Tasks,Tab.Phone,Tab.Settings)
+    // v9 4 sekmeli temiz alt bar: Sohbet | Akış | Asistanlar | Kontrol
+    val mainTabs=listOf(Tab.Chat,Tab.Feed,Tab.Bots,Tab.Control)
+    LaunchedEffect(tab) {
+        if (tab in CONTROL_SUB_TABS && tab != Tab.Control) {
+            lastControlTab = tab
+        }
+    }
     Row(Modifier.fillMaxSize()) {
     if(studioWide && detail==null && !voice.driving && !cameraFullScreen && !serversScreen && !shareTargetVisible) {
         androidx.compose.material3.NavigationRail {
-            mainTabs.forEach { entry -> androidx.compose.material3.NavigationRailItem(
-                selected=tab==entry,onClick={tab=entry;if(entry==Tab.Chat)showHome=true},
-                icon={Icon(entry.icon,entry.label())},label={Text(entry.label())}) }
+            mainTabs.forEach { entry ->
+                val isSelected = if (entry == Tab.Control) tab in CONTROL_SUB_TABS else tab == entry
+                androidx.compose.material3.NavigationRailItem(
+                    selected = isSelected,
+                    onClick = {
+                        if (entry == Tab.Chat) showHome = true
+                        tab = if (entry == Tab.Control) lastControlTab else entry
+                    },
+                    icon = { Icon(entry.icon, entry.label()) },
+                    label = { Text(entry.label()) },
+                )
+            }
         }
     }
     Scaffold(
@@ -1211,18 +1295,18 @@ private fun HermesApp(
             // büyük durum göstergesi kalmalı.
             if (!studioWide && (tab != Tab.Chat || showHome) && detail == null && !voice.driving && !cameraFullScreen && !serversScreen && !shareTargetVisible && !WindowInsets.isImeVisible) {
                 NavigationBar(containerColor = HermesColors.Surface) {
-                    // Ana gezinme: sohbet akışı, bildirim kutusu ve takip edilen oturumlar.
                     mainTabs.forEach { entry ->
+                        val isSelected = if (entry == Tab.Control) tab in CONTROL_SUB_TABS else tab == entry
                         NavigationBarItem(
-                            selected = tab == entry,
+                            selected = isSelected,
                             onClick = {
                                 // Sohbetteyken "Sohbet" sekmesine tekrar dokunmak duvara döndürür.
                                 if (entry == Tab.Chat) showHome = true
-                                tab = entry
+                                tab = if (entry == Tab.Control) lastControlTab else entry
                             },
                             icon = {
                                 BadgedBox(badge = {
-                                    if (entry == Tab.Notifications && unreadCount > 0) Badge { Text(if (unreadCount > 99) "99+" else unreadCount.toString()) }
+                                    if (entry == Tab.Control && unreadCount > 0) Badge { Text(if (unreadCount > 99) "99+" else unreadCount.toString()) }
                                 }) { Icon(entry.icon, contentDescription = entry.label()) }
                             },
                             label = {
@@ -1469,7 +1553,39 @@ private fun HermesApp(
                     onCancel = chatViewModel::cancelPendingShare,
                 )
             } else {
-                when (tab) {
+                val activeTab = if (tab == Tab.Control) lastControlTab else tab
+                Column(Modifier.fillMaxSize()) {
+                    if (activeTab in CONTROL_SUB_TABS) {
+                        ControlHubBar(
+                            active = activeTab,
+                            unreadNotifications = unreadCount,
+                            onSelect = { chosen ->
+                                phoneMacrosOpen = false
+                                tab = chosen
+                            },
+                            onOpenWeb = {
+                                appContext.startActivity(HermesWebAppActivity.intent(appContext))
+                            },
+                        )
+                    }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (activeTab) {
+                    Tab.Feed -> FeedScreen(
+                        profile = state.active,
+                        cronSessions = state.sessions,
+                        onTransferToChat = { prompt ->
+                            chatViewModel.newSession()
+                            chatViewModel.send(prompt)
+                            tab = Tab.Chat
+                            showHome = false
+                        },
+                        onOpenCronSession = { sid, title ->
+                            chatViewModel.continueSession(sid, sid, title)
+                            tab = Tab.Chat
+                            showHome = false
+                        },
+                    )
+                    Tab.Control -> Unit
                     Tab.Web -> {
                         LaunchedEffect(Unit) {
                             appContext.startActivity(HermesWebAppActivity.intent(appContext))
@@ -1511,8 +1627,20 @@ private fun HermesApp(
                                 showHome = false
                             },
                             onNewChat = { text ->
+                                val activeProj = selectedProjectId?.let { pid -> projects.firstOrNull { it.id == pid } }
+                                pendingProjectIdForNewChat = activeProj?.id
                                 chatViewModel.newSession()
-                                chatViewModel.send(text)
+                                if (activeProj != null) {
+                                    val ctx = ProjectRepository.contextFor(activeProj, projects)
+                                    if (ctx.defaultProfile.isNotBlank()) {
+                                        chatViewModel.selectedProfileValue = ctx.defaultProfile
+                                    }
+                                    if (ctx.defaultModel.contains('/')) {
+                                        val parts = ctx.defaultModel.split('/', limit = 2)
+                                        chatViewModel.selectModel(parts[0], parts[1])
+                                    }
+                                }
+                                if (text.isNotBlank()) chatViewModel.send(text)
                                 showHome = false
                             },
                             onVoice = { if (onNeedMic()) jarvisOpen = true },
@@ -1529,6 +1657,37 @@ private fun HermesApp(
                             },
                             onRename = { row, title -> viewModel.renameSession(row.dbId.ifBlank { row.liveId }, title) },
                             onDelete = { row -> viewModel.deleteSession(row.dbId.ifBlank { row.liveId }) },
+                            onOpenWeb = { appContext.startActivity(HermesWebAppActivity.intent(appContext)) },
+                            projects = projects,
+                            sessionProjectMap = sessionProjectMap,
+                            selectedDomain = selectedDomain,
+                            selectedProjectId = selectedProjectId,
+                            onSelectDomain = { selectedDomain = it },
+                            onSelectProject = { selectedProjectId = it },
+                            onRequestCreateProject = { dom, parent -> createProjectDialog = dom to parent },
+                            onTogglePinProject = { proj ->
+                                projectScope.launch { projectRepo.togglePin(proj.id, !proj.pinned) }
+                            },
+                            onDeleteProject = { proj ->
+                                projectScope.launch { projectRepo.deleteProject(proj.id) }
+                            },
+                            onRequestAssignProject = { row ->
+                                val sid = row.dbId.ifBlank { row.liveId }
+                                assignSessionDialog = sid to row.title
+                            },
+                            onStartProjectChat = { proj ->
+                                val ctx = ProjectRepository.contextFor(proj, projects)
+                                pendingProjectIdForNewChat = proj.id
+                                chatViewModel.newSession()
+                                if (ctx.defaultProfile.isNotBlank()) {
+                                    chatViewModel.selectedProfileValue = ctx.defaultProfile
+                                }
+                                if (ctx.defaultModel.contains('/')) {
+                                    val parts = ctx.defaultModel.split('/', limit = 2)
+                                    chatViewModel.selectModel(parts[0], parts[1])
+                                }
+                                showHome = false
+                            },
                         )
                     } else {
                         // Tur-16: sol ray KALDIRILDI — oturum değişimi soldan
@@ -1657,6 +1816,19 @@ private fun HermesApp(
                         onOpenWebDashboard = {
                             appContext.startActivity(HermesWebAppActivity.intent(appContext,chat.storedSessionId ?: chat.sessionId))
                         },
+                        projectBreadcrumb = remember(chat.storedSessionId, chat.sessionId, pendingProjectIdForNewChat, sessionProjectMap, projects) {
+                            val sid = chat.storedSessionId?.takeIf { it.isNotBlank() } ?: chat.sessionId
+                            ProjectRepository.breadcrumbFor(sid, sessionProjectMap, projects)?.formatted()
+                                ?: ProjectRepository.breadcrumbForProject(pendingProjectIdForNewChat, projects)?.formatted()
+                        },
+                        onAssignProject = {
+                            val sid = chat.storedSessionId?.takeIf { it.isNotBlank() } ?: chat.sessionId
+                            if (!sid.isNullOrBlank()) {
+                                assignSessionDialog = sid to chat.topic.ifBlank { "Sohbet" }
+                            } else {
+                                createProjectDialog = (if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain) to null
+                            }
+                        },
                         onOpenFile = onOpenFile,
                         savedPrompts = savedPrompts,
                         onSavePrompt = viewModel::kaydetPrompt,
@@ -1675,11 +1847,11 @@ private fun HermesApp(
                         voiceSpeakLevel = voiceSpeakLevel,
                         voicePrefill = voicePrefillState,
                         onVoicePrefillConsumed = chatViewModel::consumeVoicePrefill,
-                        onVoiceHoldStart = chatViewModel::voiceHoldStart,
+                        onVoiceHoldStart = { onRunWithMic(chatViewModel::voiceHoldStart) },
                         onVoiceHoldRelease = chatViewModel::voiceHoldRelease,
                         onVoiceCancel = chatViewModel::voiceCancel,
-                        // JARVIS-2 (tur24): tek dokunuş = döngüyü aç/kapat.
-                        onVoiceQuickTap = chatViewModel::toggleJarvisLoop,
+                        // JARVIS-2 / v9 HOTFIX: ayrı Canlı Jarvis düğmesi + mikrofon izin kapısı.
+                        onVoiceQuickTap = { onRunWithMic(chatViewModel::toggleJarvisLoop) },
                         jarvisLoopActive = jarvisLoopPhase.phase !=
                             com.hermes.mobile.data.JarvisLoopLogic.Phase.Off,
                         onSpeak = chatViewModel::speak,
@@ -1858,6 +2030,60 @@ private fun HermesApp(
                         localHealth = localHealthState,
                     )
                 }
+                } // Box(Modifier.weight(1f))
+                } // Column(ControlHubBar + content)
+            }
+
+            createProjectDialog?.let { (initialDom, parentProj) ->
+                ProjectCreateDialog(
+                    initialDomain = initialDom,
+                    parentProject = parentProj,
+                    onDismiss = { createProjectDialog = null },
+                    onConfirm = { dom, parentId, name, model, prof, note ->
+                        projectScope.launch {
+                            val created = if (parentId != null) {
+                                projectRepo.createSubProject(
+                                    parentProjectId = parentId,
+                                    name = name,
+                                    defaultModel = model,
+                                    defaultProfile = prof,
+                                    systemNote = note,
+                                )
+                            } else {
+                                projectRepo.createProject(
+                                    domain = dom,
+                                    name = name,
+                                    defaultModel = model,
+                                    defaultProfile = prof,
+                                    systemNote = note,
+                                )
+                            }
+                            selectedDomain = created.domain
+                            selectedProjectId = created.id
+                        }
+                        createProjectDialog = null
+                    },
+                )
+            }
+
+            assignSessionDialog?.let { (sid, title) ->
+                AssignSessionProjectDialog(
+                    sessionTitle = title,
+                    projects = projects,
+                    currentProjectId = sessionProjectMap[sid],
+                    onAssign = { pid ->
+                        projectScope.launch {
+                            if (pid == null) projectRepo.unassignSession(sid)
+                            else projectRepo.assignSession(sid, pid)
+                        }
+                        assignSessionDialog = null
+                    },
+                    onCreateNew = {
+                        assignSessionDialog = null
+                        createProjectDialog = (if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain) to null
+                    },
+                    onDismiss = { assignSessionDialog = null },
+                )
             }
 
             // Tur-2 K3(a): "sik sik kapaniyor" artik sessiz değil — çökme
@@ -2058,5 +2284,71 @@ private fun CrashRecoveryBanner() {
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+/**
+ * Kontrol sekmesi üst şeridi (v9 4 sekmeli kabuk):
+ * Alt bar 4 temiz sekmeye inerken Ayarlar, Görevler, Telefon, Pano, Bildirimler,
+ * Takip ve Web arayüzünün tamamı tek dokunuşla erişilebilir kalır.
+ */
+@Composable
+private fun ControlHubBar(
+    active: Tab,
+    unreadNotifications: Int,
+    onSelect: (Tab) -> Unit,
+    onOpenWeb: () -> Unit,
+) {
+    val entries = listOf(
+        Tab.Settings,
+        Tab.Tasks,
+        Tab.Phone,
+        Tab.Panel,
+        Tab.Notifications,
+        Tab.Following,
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(HermesColors.Surface)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        entries.forEach { entry ->
+            val selected = active == entry
+            val badge = if (entry == Tab.Notifications && unreadNotifications > 0) " ($unreadNotifications)" else ""
+            Surface(
+                onClick = { onSelect(entry) },
+                shape = RoundedCornerShape(18.dp),
+                color = if (selected) HermesColors.Midground else HermesColors.SurfaceCard,
+                modifier = Modifier.border(
+                    1.dp,
+                    if (selected) HermesColors.Midground else HermesColors.Border,
+                    RoundedCornerShape(18.dp),
+                ),
+            ) {
+                Text(
+                    text = entry.label() + badge,
+                    color = if (selected) HermesColors.OnAccent else HermesColors.TextSecondary,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+        }
+        Surface(
+            onClick = onOpenWeb,
+            shape = RoundedCornerShape(18.dp),
+            color = HermesColors.SurfaceDim,
+            modifier = Modifier.border(1.dp, HermesColors.Border, RoundedCornerShape(18.dp)),
+        ) {
+            Text(
+                text = "Web ↗",
+                color = HermesColors.Midground,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
     }
 }

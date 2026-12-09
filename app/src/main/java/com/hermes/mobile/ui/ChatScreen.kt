@@ -248,6 +248,8 @@ fun ChatScreen(
     onOpenChildSession: (String) -> Unit = {},
     onBackToFeed: (() -> Unit)? = null,
     onOpenWebDashboard: (() -> Unit)? = null,
+    projectBreadcrumb: String? = null,
+    onAssignProject: (() -> Unit)? = null,
 ) {
     // Sheet burada açılıyor: taslak `draft` bu kompozablda, "satıra dokun →
     // taslağı doldur" akışı (onUsePrompt) ancak burada çalışabilir.
@@ -489,6 +491,13 @@ fun ChatScreen(
         }
     }) {
     Column(Modifier.fillMaxSize().imePadding()) {
+
+        if (!projectBreadcrumb.isNullOrBlank()) {
+            ChatProjectBreadcrumbBar(
+                breadcrumb = projectBreadcrumb,
+                onClick = { onAssignProject?.invoke() },
+            )
+        }
 
         val a11yRunning = remember(textContext) {
             com.hermes.mobile.data.HermesAccessibilityService.isRunning()

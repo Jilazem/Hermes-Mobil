@@ -64,7 +64,12 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
+import com.hermes.mobile.data.PROJECT_DOMAIN_ALL
+import com.hermes.mobile.data.ProjectRepository
+import com.hermes.mobile.data.db.ProjectEntity
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -129,6 +134,17 @@ fun HomeFeedScreen(
     onOpenWeb: (() -> Unit)? = null,
     busyOf: (DrawerRow) -> Boolean = { it.working },
     speedOf: (DrawerRow) -> String? = { null },
+    projects: List<ProjectEntity> = emptyList(),
+    sessionProjectMap: Map<String, String> = emptyMap(),
+    selectedDomain: String = PROJECT_DOMAIN_ALL,
+    selectedProjectId: String? = null,
+    onSelectDomain: (String) -> Unit = {},
+    onSelectProject: (String?) -> Unit = {},
+    onRequestCreateProject: (domain: String, parentProject: ProjectEntity?) -> Unit = { _, _ -> },
+    onTogglePinProject: (ProjectEntity) -> Unit = {},
+    onDeleteProject: (ProjectEntity) -> Unit = {},
+    onRequestAssignProject: (DrawerRow) -> Unit = {},
+    onStartProjectChat: (ProjectEntity) -> Unit = {},
 ) {
     var viewMode by rememberSaveable { mutableStateOf(HomeViewMode.Cards) }
     var filter by rememberSaveable { mutableStateOf(HomeFilter.All) }
@@ -137,7 +153,18 @@ fun HomeFeedScreen(
     var draft by rememberSaveable { mutableStateOf("") }
     val en = S.lang == Lang.EN
 
-    val feed = remember(rows, filter, query, showSystemAndSubagents) { homeFeed(rows, filter, query, sourceOf, showSystemAndSubagents) }
+    val baseFeed = remember(rows, filter, query, showSystemAndSubagents) { homeFeed(rows, filter, query, sourceOf, showSystemAndSubagents) }
+    val feed = remember(baseFeed, sessionProjectMap, projects, selectedDomain, selectedProjectId) {
+        ProjectRepository.filterByProject(
+            items = baseFeed,
+            sessionKeysOf = { r -> listOf(r.dbId, r.liveId, r.key).filter { it.isNotBlank() } },
+            sessionMap = sessionProjectMap,
+            projects = projects,
+            selectedDomain = selectedDomain,
+            selectedProjectId = selectedProjectId,
+        )
+    }
+    val projectNameById = remember(projects) { projects.associate { it.id to it.name } }
     val filterCounts = remember(rows, showSystemAndSubagents) { homeFilterCounts(rows, sourceOf, showSystemAndSubagents) }
     val liveCount = remember(rows) { rows.count { !it.archived && isLiveRow(it) } }
     val liveEvents by LiveBotEventStore.events.collectAsStateWithLifecycle()
@@ -211,6 +238,11 @@ fun HomeFeedScreen(
                     contentDescription = S.t2("Ara", "Search"),
                     tint = HermesColors.TextSecondary,
                 )
+            }
+            if (onOpenWeb != null) {
+                IconButton(onClick = onOpenWeb) {
+                    Icon(Icons.Default.Language, "Web", tint = HermesColors.TextSecondary)
+                }
             }
             IconButton(onClick = onOpenServers) {
                 Icon(Icons.Default.Dns, S.t2("Sunucular", "Servers"), tint = HermesColors.TextSecondary)
@@ -288,6 +320,19 @@ fun HomeFeedScreen(
             )
         }
 
+        // ── 2+1 Proje Ağacı Şeridi (Alan Çipleri + Proje / Opsiyonel Alt-Proje) ──
+        ProjectTreeBar(
+            projects = projects,
+            selectedDomain = selectedDomain,
+            selectedProjectId = selectedProjectId,
+            onSelectDomain = onSelectDomain,
+            onSelectProject = onSelectProject,
+            onRequestCreateProject = onRequestCreateProject,
+            onTogglePinProject = onTogglePinProject,
+            onDeleteProject = onDeleteProject,
+            onStartProjectChat = onStartProjectChat,
+        )
+
         // ── Görünüm Modu ve Süzgeç Çipleri ──────────────────────────────────
         Row(
             Modifier
@@ -350,6 +395,9 @@ fun HomeFeedScreen(
                     }
                 } else {
                     items(feed, key = { "home-${it.key}" }) { row ->
+                        val assignedProjectName = listOf(row.dbId, row.liveId, row.key)
+                            .firstNotNullOfOrNull { sessionProjectMap[it] }
+                            ?.let { projectNameById[it] }
                         if (viewMode == HomeViewMode.Stream) {
                             StreamItemCard(
                                 row = row,
@@ -363,6 +411,8 @@ fun HomeFeedScreen(
                                 onCzip = { onCzip(row) },
                                 onRename = { title -> onRename(row, title) },
                                 onDelete = { onDelete(row) },
+                                onAssignProject = { onRequestAssignProject(row) },
+                                projectName = assignedProjectName,
                                 busy = busyOf(row),
                                 speed = speedOf(row),
                             )
@@ -379,6 +429,8 @@ fun HomeFeedScreen(
                                 onCzip = { onCzip(row) },
                                 onRename = { title -> onRename(row, title) },
                                 onDelete = { onDelete(row) },
+                                onAssignProject = { onRequestAssignProject(row) },
+                                projectName = assignedProjectName,
                                 busy = busyOf(row),
                                 speed = speedOf(row),
                             )
@@ -678,6 +730,8 @@ private fun TopicCard(
     onCzip: () -> Unit,
     onRename: (String) -> Unit = {},
     onDelete: () -> Unit = {},
+    onAssignProject: () -> Unit = {},
+    projectName: String? = null,
     busy: Boolean = row.working,
     speed: String? = null,
 ) {
@@ -752,12 +806,18 @@ private fun TopicCard(
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
+                if (!projectName.isNullOrBlank()) Badge("📁 $projectName", HermesColors.Midground)
                 if (long) Badge(S.t2("uzun · czip", "long · czip"), HermesColors.Midground)
             }
 
             SubagentBranchList(row.childRows, onOpenChild)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(S.t2("Projeye taşı", "Move to project")) },
+                leadingIcon = { Icon(Icons.Default.Folder, null) },
+                onClick = { menu = false; onAssignProject() },
+            )
             DropdownMenuItem(
                 text = { Text(if (row.pinned) S.t2("Sabitlemeyi kaldır", "Unpin") else S.t2("Sabitle", "Pin")) },
                 onClick = { menu = false; onTogglePin() },
@@ -933,6 +993,8 @@ private fun StreamItemCard(
     onCzip: () -> Unit,
     onRename: (String) -> Unit = {},
     onDelete: () -> Unit = {},
+    onAssignProject: () -> Unit = {},
+    projectName: String? = null,
     busy: Boolean = row.working,
     speed: String? = null,
 ) {
@@ -1037,6 +1099,7 @@ private fun StreamItemCard(
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
+                if (!projectName.isNullOrBlank()) Badge("📁 $projectName", HermesColors.Midground)
                 if (long) Badge(S.t2("uzun · czip", "long · czip"), HermesColors.Midground)
             }
 
@@ -1044,6 +1107,11 @@ private fun StreamItemCard(
         }
 
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(S.t2("Projeye taşı", "Move to project")) },
+                leadingIcon = { Icon(Icons.Default.Folder, null) },
+                onClick = { menu = false; onAssignProject() },
+            )
             DropdownMenuItem(
                 text = { Text(if (row.pinned) S.t2("Sabitlemeyi kaldır", "Unpin") else S.t2("Sabitle", "Pin")) },
                 onClick = { menu = false; onTogglePin() },
