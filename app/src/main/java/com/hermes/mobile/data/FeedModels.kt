@@ -121,11 +121,14 @@ data class FeedCardItem(
     val publishedAtMs: Long,
     val saved: Boolean,
     val dismissed: Boolean,
+    val aiTriage: XHistoryAiTriage? = null,
+    val pageKey: String = "",
 )
 
 fun FeedItemEntity.toCardItem(): FeedCardItem {
     val images = runCatching { FeedJson.decodeFromString<List<String>>(imageUrlsJson) }
         .getOrDefault(emptyList())
+    val (triage, cleanThread) = XHistoryEngine.decodeThreadTriage(threadText)
     return FeedCardItem(
         id = id,
         source = source,
@@ -133,7 +136,7 @@ fun FeedItemEntity.toCardItem(): FeedCardItem {
         handle = handle,
         title = title,
         summary = summary,
-        threadText = threadText,
+        threadText = cleanThread,
         mediaType = mediaType,
         imageUrls = images,
         sourceUrl = sourceUrl,
@@ -141,6 +144,8 @@ fun FeedItemEntity.toCardItem(): FeedCardItem {
         publishedAtMs = publishedAtMs,
         saved = saved,
         dismissed = dismissed,
+        aiTriage = triage,
+        pageKey = pageKey,
     )
 }
 
@@ -171,6 +176,10 @@ fun buildFeedTransferPrompt(item: FeedCardItem): String = buildString {
     }
     appendLine()
     if (item.title.isNotBlank()) appendLine("Başlık: ${item.title}")
+    item.aiTriage?.let { tr ->
+        appendLine("İlk Değerlendirme: ${tr.verdict} — ${tr.comment}")
+        if (tr.action.isNotBlank()) appendLine("Önerilen Aksiyon: ${tr.action}")
+    }
     if (item.summary.isNotBlank()) appendLine(item.summary)
     if (item.threadText.isNotBlank()) {
         appendLine()

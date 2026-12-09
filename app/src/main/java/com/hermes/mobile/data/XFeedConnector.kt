@@ -32,6 +32,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 @Serializable
 enum class XConnectionMode {
     AUTO,
+    X_HISTORY,
     MAC_BRIDGE,
     RSS_BRIDGE,
     X_API_V2,
@@ -41,6 +42,15 @@ enum class XConnectionMode {
 @Serializable
 data class XFeedConnectionConfig(
     val mode: XConnectionMode = XConnectionMode.AUTO,
+    /** Kullanıcının X hesap geçmişi / yer işaretleri adresi (`https://x.com/i/history` veya `/i/bookmarks`). */
+    @SerialName("history_url") val historyUrl: String = XHistoryEngine.DEFAULT_HISTORY_URL,
+    /** Yeni X History gönderilerini yerel LLM ile otomatik özetle ve işimize yarar mı değerlendir. */
+    @SerialName("auto_analyze_history") val autoAnalyzeHistory: Boolean = true,
+    /** Akışa güvenle aktarıldıktan sonra X sayfasındaki işaretten (`removeBookmark`) de kaldır. */
+    @SerialName("remove_from_x_after_import") val removeFromXAfterImport: Boolean = false,
+    /** Kalıcı "incelendi" defteri — aynı tweet asla ikinci kez incelenmez. */
+    @SerialName("processed_history_ids") val processedHistoryIds: List<String> = emptyList(),
+    @SerialName("last_history_sync_at_ms") val lastHistorySyncAtMs: Long = 0L,
     /** Başında `@` olmadan normalize edilmiş takip edilen X kullanıcı adları. */
     val handles: List<String> = emptyList(),
     /** Örn. `https://rsshub.app` veya `https://xcancel.com` veya yerel Mac RSSHub adresi. */
@@ -54,8 +64,16 @@ data class XFeedConnectionConfig(
     @SerialName("last_sync_summary") val lastSyncSummary: String = "",
 ) {
     val hasToken: Boolean get() = xApiBearerToken.isNotBlank()
+    val effectiveHistoryUrl: String
+        get() = historyUrl.trim().takeIf { it.startsWith("https://x.com/") || it.startsWith("https://twitter.com/") }
+            ?: XHistoryEngine.DEFAULT_HISTORY_URL
     val hasActiveSource: Boolean
-        get() = handles.isNotEmpty() || rssBridgeBaseUrl.isNotBlank() || customFeedUrls.isNotEmpty() || hasToken
+        get() = mode == XConnectionMode.X_HISTORY ||
+            processedHistoryIds.isNotEmpty() ||
+            handles.isNotEmpty() ||
+            rssBridgeBaseUrl.isNotBlank() ||
+            customFeedUrls.isNotEmpty() ||
+            hasToken
 }
 
 /** X bağlantı ayarlarını Google Tink AEAD [SecretStore] içinde şifreli saklar. */
@@ -70,6 +88,8 @@ class XFeedConfigStore(private val secrets: SecretStore) {
 
     fun save(config: XFeedConnectionConfig) {
         val normalized = config.copy(
+            historyUrl = config.effectiveHistoryUrl,
+            processedHistoryIds = XHistoryEngine.mergeProcessedIds(emptyList(), config.processedHistoryIds),
             handles = config.handles.mapNotNull(XFeedConnector::normalizeXHandle).distinct(),
             rssBridgeBaseUrl = config.rssBridgeBaseUrl.trim().trimEnd('/'),
             customFeedUrls = config.customFeedUrls.map { it.trim() }.filter { it.startsWith("http") }.distinct(),

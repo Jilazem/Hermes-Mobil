@@ -33,6 +33,7 @@ class FeedRepository(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val xConfigStore: XFeedConfigStore? = null,
     private val xConnector: XFeedConnector = XFeedConnector(http, nowMs),
+    private val xAnalyzer: XHistoryAiAnalyzer = XHistoryAiAnalyzer(http),
 ) {
     constructor(context: Context) : this(
         dao = HermesDatabase.get(context).feedDao(),
@@ -60,6 +61,173 @@ class FeedRepository(
             dao.upsertFreshItems(listOf(entity))
             entity.toCardItem()
         }
+    }
+
+    /**
+     * `https://x.com/i/history` (veya `/i/bookmarks`) oturumlu WebView'dan çıkarılan gönderileri
+     * işler:
+     * 1. Daha önce incelenmiş (`processedHistoryIds`) kayıtları kesin olarak atlar (tekrar inceleme YOK).
+     * 2. Kısaltılmış gönderileri `api.fxtwitter.com` ile tam metin + HD görsele zenginleştirir.
+     * 3. `autoAnalyzeHistory` açıksa Mac/node1 yerel LLM (`/node-api/v1`) ile Türkçe triyaj yapar.
+     * 4. Room'a kaydeder ve işlenen tweet ID'lerini kalıcı deftere yazar.
+     */
+    suspend fun ingestXHistoryPosts(
+        extracted: List<XHistoryRawPost>,
+        profile: ServerProfile?,
+        onProgress: (XHistorySyncProgress) -> Unit = {},
+    ): XHistorySyncOutcome = withContext(Dispatchers.IO) {
+        val cfg = loadXConfig()
+        val (fresh, skippedSeen) = XHistoryEngine.filterUnseenPosts(
+            extracted = extracted,
+            processedIds = cfg.processedHistoryIds,
+            maxBatch = XHistoryEngine.MAX_IMPORT_PER_SYNC,
+        )
+        if (fresh.isEmpty()) {
+            val outcome = XHistorySyncOutcome(
+                scannedCount = extracted.size,
+                skippedSeenCount = skippedSeen,
+                importedCount = 0,
+            )
+            saveXConfig(
+                cfg.copy(
+                    lastHistorySyncAtMs = nowMs(),
+                    lastSyncAtMs = nowMs(),
+                    lastSyncSummary = outcome.summary(),
+                )
+            )
+            return@withContext outcome
+        }
+
+        val aiEndpoint = if (cfg.autoAnalyzeHistory) {
+            onProgress(XHistorySyncProgress("AI hazırlanıyor", "Yerel model keşfediliyor…", 0, fresh.size))
+            xAnalyzer.discoverEndpoint(profile)
+        } else null
+
+        val importedIds = mutableListOf<String>()
+        var analyzedCount = 0
+        var workingProcessed = cfg.processedHistoryIds
+
+        fresh.forEachIndexed { idx, post ->
+            onProgress(
+                XHistorySyncProgress(
+                    stage = if (aiEndpoint != null) "İnceleniyor (${idx + 1}/${fresh.size})" else "Aktarılıyor (${idx + 1}/${fresh.size})",
+                    detail = "@${post.cleanHandle.ifBlank { "x" }}",
+                    processed = idx + 1,
+                    total = fresh.size,
+                )
+            )
+            val needsFxEnrich = post.text.isBlank() ||
+                post.text.endsWith("…") ||
+                post.text.endsWith("...") ||
+                post.imageUrls.isEmpty()
+            val fxEntity = if (needsFxEnrich) {
+                xConnector.fetchTweetByUrl(post.canonicalUrl).getOrNull()
+            } else null
+
+            val triage = if (aiEndpoint != null) {
+                xAnalyzer.analyzePost(
+                    post = post,
+                    endpoint = aiEndpoint,
+                    authToken = profile?.token,
+                    overrideText = fxEntity?.summary,
+                )
+            } else null
+            if (triage != null) analyzedCount++
+
+            val entity = XHistoryEngine.toFeedEntity(
+                post = post,
+                triage = triage,
+                enrichedFromFx = fxEntity,
+                fallbackNowMs = nowMs(),
+            )
+            dao.upsertFreshItems(listOf(entity))
+            importedIds += post.cleanId
+            workingProcessed = XHistoryEngine.mergeProcessedIds(workingProcessed, listOf(post.cleanId))
+            saveXConfig(
+                cfg.copy(
+                    processedHistoryIds = workingProcessed,
+                    lastHistorySyncAtMs = nowMs(),
+                    lastSyncAtMs = nowMs(),
+                )
+            )
+        }
+
+        val outcome = XHistorySyncOutcome(
+            scannedCount = extracted.size,
+            skippedSeenCount = skippedSeen,
+            importedCount = importedIds.size,
+            analyzedCount = analyzedCount,
+            importedTweetIds = importedIds,
+        )
+        saveXConfig(
+            loadXConfig().copy(
+                processedHistoryIds = workingProcessed,
+                lastHistorySyncAtMs = nowMs(),
+                lastSyncAtMs = nowMs(),
+                lastSyncSummary = outcome.summary(),
+            )
+        )
+        persistLocalStateBackup()
+        outcome
+    }
+
+    /** Akıştaki herhangi bir X kartını tek dokunuşla yerel AI triyajından geçirir. */
+    suspend fun analyzeExistingCard(
+        item: FeedCardItem,
+        profile: ServerProfile?,
+    ): Result<FeedCardItem> = withContext(Dispatchers.IO) {
+        val endpoint = xAnalyzer.discoverEndpoint(profile)
+            ?: return@withContext Result.failure(IllegalStateException("Yerel inceleme sunucusuna (/node-api) ulaşılamadı."))
+        val post = XHistoryRawPost(
+            tweetId = item.id.removePrefix("x-").filter { it.isDigit() }.ifBlank { "0" },
+            handle = item.handle.removePrefix("@"),
+            author = item.author,
+            text = item.summary.ifBlank { item.title },
+            quoteText = item.threadText,
+            mediaType = item.mediaType,
+            imageUrls = item.imageUrls,
+            sourceUrl = item.sourceUrl,
+            publishedAtMs = item.publishedAtMs,
+        )
+        val triage = xAnalyzer.analyzePost(post, endpoint, profile?.token)
+            ?: return@withContext Result.failure(IllegalStateException("Model inceleme yanıtı çözümlenemedi."))
+        val updated = FeedItemEntity(
+            id = item.id,
+            source = item.source,
+            author = item.author,
+            handle = item.handle,
+            title = triage.whatItDoes.ifBlank { item.title },
+            summary = item.summary,
+            threadText = XHistoryEngine.encodeThreadWithTriage(triage, item.threadText),
+            mediaType = item.mediaType,
+            imageUrlsJson = FeedJson.encodeToString(item.imageUrls),
+            sourceUrl = item.sourceUrl,
+            sessionId = item.sessionId,
+            pageKey = item.pageKey.ifBlank { "x-history" },
+            publishedAtMs = item.publishedAtMs,
+            saved = item.saved,
+            dismissed = item.dismissed,
+            updatedAtMs = nowMs(),
+        )
+        dao.upsertFreshItems(listOf(updated))
+        Result.success(updated.toCardItem())
+    }
+
+    /** Kullanıcının talebiyle kalıcı "incelendi" defterini sıfırlar (geçmişi baştan taramak için). */
+    fun resetProcessedHistoryIds() {
+        val cfg = loadXConfig()
+        saveXConfig(
+            cfg.copy(
+                processedHistoryIds = emptyList(),
+                lastSyncSummary = "İncelenen X geçmişi defteri sıfırlandı",
+            )
+        )
+    }
+
+    /** X'ten kaldırma tamamlandığında son özet metnini günceller. */
+    fun recordHistorySyncSummary(summary: String) {
+        val cfg = loadXConfig()
+        saveXConfig(cfg.copy(lastSyncSummary = summary, lastHistorySyncAtMs = nowMs(), lastSyncAtMs = nowMs()))
     }
 
     fun observeX(): Flow<List<FeedCardItem>> =
