@@ -772,7 +772,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             // Döngü kendi motoruyla okur — eşzamanlı çalma + taze altyazı.
             voiceMsg.stopSpeaking()
             _captions.value = emptyList()
-            _jarvisMode.value = !voicePrefs.emaEnabled
+            _jarvisMode.value = true
             jarvisLoop.start()
             Notifier.jarvisListening(getApplication(), true)
             DiagLog.i("jarvis-loop", "dongu acildi")

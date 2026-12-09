@@ -21,15 +21,25 @@ import java.io.File
  */
 class AndroidVoiceRecorder(private val context: Context) : RecorderPort {
 
+    private val lock = Any()
     private var recorder: MediaRecorder? = null
     private var target: File? = null
+    private var lastReleasedAtMs: Long = 0L
 
-    override fun start(target: File): Boolean {
+    override fun start(target: File): Boolean = synchronized(lock) {
+        // Önceki kaydedici hâlâ açıksa temizle; AudioFlinger serbest bırakma penceresini bekle.
+        if (recorder != null) cancelLocked()
+        val sinceRelease = android.os.SystemClock.elapsedRealtime() - lastReleasedAtMs
+        if (lastReleasedAtMs > 0L && sinceRelease in 0L until RELEASE_COOLDOWN_MS) {
+            runCatching { Thread.sleep(RELEASE_COOLDOWN_MS - sinceRelease) }
+        }
         this.target = target
         val opus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val file = if (opus) target else File(target.parentFile, target.nameWithoutExtension + ".m4a")
-        return runCatching {
+        var created: MediaRecorder? = null
+        runCatching {
             val r = newRecorder()
+            created = r
             r.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             r.setOutputFormat(
                 if (opus) MediaRecorder.OutputFormat.OGG else MediaRecorder.OutputFormat.MPEG_4,
@@ -49,8 +59,13 @@ class AndroidVoiceRecorder(private val context: Context) : RecorderPort {
             true
         }.getOrElse { e ->
             DiagLog.e("voice", "kayit baslatilamadi", e)
-            runCatching { recorder?.release() }
+            // KRİTİK: `recorder` henüz atanmadan prepare()/start() fırlattıysa `created` serbest bırakılmalı!
+            runCatching { created?.reset() }
+            runCatching { created?.release() }
+            runCatching { file.delete() }
             recorder = null
+            this.target = null
+            lastReleasedAtMs = android.os.SystemClock.elapsedRealtime()
             false
         }
     }
@@ -60,37 +75,53 @@ class AndroidVoiceRecorder(private val context: Context) : RecorderPort {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context)
         else MediaRecorder()
 
-    override fun stop(): RecorderPort.Recorded? {
+    override fun stop(): RecorderPort.Recorded? = synchronized(lock) {
         val r = recorder ?: return null
         recorder = null
         val file = target
-        return runCatching {
+        target = null
+        runCatching {
             // stop() istisna atarsa dosya bozuktur: yüklemeye gönderme.
             r.stop()
             r.release()
-            val f = file?.takeIf { it.exists() && it.length() > 0 } ?: return null
+            lastReleasedAtMs = android.os.SystemClock.elapsedRealtime()
+            val f = file?.takeIf { it.exists() && it.length() > 0 } ?: return@synchronized null
             RecorderPort.Recorded(f, mimeOf(f))
         }.getOrElse { e ->
             DiagLog.e("voice", "kayit durdurulamadi", e)
             runCatching { r.release() }
+            runCatching { file?.delete() }
+            lastReleasedAtMs = android.os.SystemClock.elapsedRealtime()
             null
         }
     }
 
-    override fun cancel() {
+    override fun cancel() = synchronized(lock) { cancelLocked() }
+
+    private fun cancelLocked() {
         val r = recorder ?: return
         recorder = null
+        val file = target
+        target = null
         runCatching { r.stop() }
         runCatching { r.release() }
+        runCatching { file?.delete() }
+        lastReleasedAtMs = android.os.SystemClock.elapsedRealtime()
     }
 
     /**
      * JARVIS-2 VAD: tepe genlik seviyesi — cihaz durmuşsa 0
      * (tepe genlik (getMaxAmplitude) kayıtlıyken çağrılmalı; try/catch güvenlik ağı).
      */
-    override fun amplitude(): Int = runCatching {
-        if (recorder == null) 0 else recorder!!.maxAmplitude.coerceIn(0, 32_767)
-    }.getOrDefault(0)
+    override fun amplitude(): Int = synchronized(lock) {
+        runCatching {
+            recorder?.maxAmplitude?.coerceIn(0, 32_767) ?: 0
+        }.getOrDefault(0)
+    }
+
+    companion object {
+        private const val RELEASE_COOLDOWN_MS = 80L
+    }
 
     private fun mimeOf(file: File): String =
         when (file.extension.lowercase()) {

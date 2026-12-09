@@ -61,8 +61,6 @@ import androidx.compose.ui.text.font.FontWeight
 import com.hermes.mobile.data.SLASH_COMMANDS
 import com.hermes.mobile.data.VoiceRecordLogic
 import com.hermes.mobile.ui.theme.HermesColors
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -376,15 +374,15 @@ fun ChatComposer(
                     },
                 )
 
-                // Boş taslakta mikrofon = BAS-KONUŞ (tur-11). Canlı sesli sohbet
-                // (Gemini Live) ek menüsündeki "Canlı ses" satırına taşındı.
-                else -> HoldToTalkButton(
+                // v9 HOTFIX: Çift MediaRecorder yarışını önlemek için Normal Dikte (tek dokunuş
+                // Başlat/Bitir + X İptal) ve Canlı Jarvis Döngüsü (GraphicEq) net olarak ayrıldı.
+                else -> VoiceActionButtons(
                     state = voiceRecord,
                     enabled = enabled,
-                    onHoldStart = onVoiceHoldStart,
-                    onHoldRelease = onVoiceHoldRelease,
-                    onCancel = onVoiceCancel,
-                    onQuickTap = onVoiceQuickTap,
+                    onStartDictate = onVoiceHoldStart,
+                    onFinishDictate = onVoiceHoldRelease,
+                    onCancelDictate = onVoiceCancel,
+                    onToggleJarvis = onVoiceQuickTap,
                     loopActive = jarvisLoopActive,
                 )
             }
@@ -393,84 +391,104 @@ fun ChatComposer(
 }
 
 /**
- * Bas-konuş düğmesi — parmak basılıyken kayıt, bırakınca `/transcribe`.
- *
- * [detectTapGestures] `onPress` + `tryAwaitRelease`: bırakılınca `true`
- * (normal), jest iptal edilirse `false` (kaydırıp çıkma → kayıt atılır).
- * 0,8 sn'den kısa basışı [VoiceRecordLogic] zaten atıyor, bu yüzden yanlışlıkla
- * dokunma yükleme üretmez.
+ * Ses düğmeleri (v9 HOTFIX):
+ * - **Normal Dikte (`Mic` / `Stop`):** Tek dokunuşla kaydı başlatır, tekrar dokunuşla
+ *   bitirip metne çevirir (`onFinishDictate`). Kayıt sırasında solunda iptal (`✕`) görünür.
+ * - **Canlı Jarvis Döngüsü (`GraphicEq`):** Eller serbest sürekli sesli döngüyü ayrı bir
+ *   tuşla açar/kapatır; böylece 0 ms'de açılıp iptal edilen çift `MediaRecorder` yarışı
+ *   tamamen ortadan kalkar ve Jarvis modu korunur.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HoldToTalkButton(
+private fun VoiceActionButtons(
     state: VoiceRecordLogic.State,
     enabled: Boolean,
-    onHoldStart: () -> Unit,
-    onHoldRelease: () -> Unit,
-    onCancel: () -> Unit,
-    /** JARVIS-2: tek dokunuş (döngüyü aç/kapat). */
-    onQuickTap: () -> Unit = {},
-    /** Döngü şu an aktif — mikrofon döngünün; bas-konuş devre dışı. */
+    onStartDictate: () -> Unit,
+    onFinishDictate: () -> Unit,
+    onCancelDictate: () -> Unit,
+    onToggleJarvis: () -> Unit = {},
     loopActive: Boolean = false,
 ) {
     val recording = state.recording
     val busy = state.busy
-    Box(
-        Modifier
-            .size(48.dp)
-            .background(
-                when {
-                    recording -> HermesColors.Danger
-                    busy -> HermesColors.SurfaceDim
-                    else -> HermesColors.SurfaceDim
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (recording) {
+            IconButton(
+                onClick = onCancelDictate,
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(HermesColors.SurfaceDim, CircleShape),
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = S.t2("Kaydı iptal et", "Cancel recording"),
+                    tint = HermesColors.TextSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        } else if (!busy) {
+            IconButton(
+                enabled = enabled,
+                onClick = onToggleJarvis,
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(
+                        if (loopActive) HermesColors.Online.copy(alpha = 0.2f) else HermesColors.SurfaceDim,
+                        CircleShape,
+                    )
+                    .then(
+                        if (loopActive) Modifier.border(1.dp, HermesColors.Online, CircleShape)
+                        else Modifier
+                    ),
+            ) {
+                Icon(
+                    Icons.Default.GraphicEq,
+                    contentDescription = if (loopActive)
+                        S.t2("Canlı Jarvis'i kapat", "Stop live Jarvis")
+                    else S.t2("Canlı Jarvis modu", "Live Jarvis mode"),
+                    tint = if (loopActive) HermesColors.Online else HermesColors.TextMuted,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(MaterialTheme.shapes.medium)
+                .background(
+                    when {
+                        recording -> HermesColors.Danger
+                        else -> HermesColors.SurfaceDim
+                    },
+                    MaterialTheme.shapes.medium,
+                )
+                .clickable(enabled = enabled && !busy && !loopActive) {
+                    if (recording) onFinishDictate() else onStartDictate()
                 },
-                MaterialTheme.shapes.medium,
-            )
-            .pointerInput(enabled, busy, loopActive) {
-                if (!enabled || busy) return@pointerInput
-                if (loopActive) {
-                    // JARVIS-2 (tur24): döngü AÇIKKEN dokunuş yalnız döngüyü
-                    // kapatır — holdStart/cancel çağrılmaz (mikrofon döngünün;
-                    // karıştırmak kaydı bozardı).
-                    detectTapGestures(onTap = { onQuickTap() })
-                    return@pointerInput
-                }
-                detectTapGestures(
-                    onPress = {
-                        val t0 = android.os.SystemClock.elapsedRealtime()
-                        onHoldStart()
-                        val released = tryAwaitRelease()
-                        val held = android.os.SystemClock.elapsedRealtime() - t0
-                        // JARVIS-2 (tur24): 0,8 sn'den KISA tek dokunuş = döngüyü
-                        // aç. Bas-konuşun kısa-basış iptal yolu aynen korunur:
-                        // kayıt İPTAL edilir, yükleme YOK. Uzun bası = eski akış.
-                        if (released && held < 800L) {
-                            onCancel()
-                            onQuickTap()
-                        } else if (released) {
-                            onHoldRelease()
-                        } else {
-                            onCancel()
-                        }
+            contentAlignment = Alignment.Center,
+        ) {
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(19.dp),
+                    strokeWidth = 2.dp,
+                    color = HermesColors.Busy,
+                )
+            } else {
+                Icon(
+                    if (recording) Icons.Default.Stop else Icons.Default.Mic,
+                    contentDescription = if (recording)
+                        S.t2("Kaydı bitir ve metne çevir", "Finish recording and transcribe")
+                    else S.t2("Sesli dikte başlat", "Start voice dictation"),
+                    tint = when {
+                        recording -> HermesColors.Background
+                        loopActive -> HermesColors.TextFaint.copy(alpha = 0.45f)
+                        else -> HermesColors.TextFaint
                     },
                 )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (busy) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(19.dp),
-                strokeWidth = 2.dp,
-                color = HermesColors.Busy,
-            )
-        } else {
-            Icon(
-                if (recording) Icons.Default.Stop else Icons.Default.Mic,
-                contentDescription = if (recording)
-                    S.t2("Kaydı bitir", "Finish recording")
-                else S.t2("Basılı tut, konuş", "Hold to talk"),
-                tint = if (recording) HermesColors.Background else HermesColors.TextFaint,
-            )
+            }
         }
     }
 }
