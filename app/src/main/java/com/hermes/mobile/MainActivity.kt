@@ -263,6 +263,22 @@ class MainActivity : ComponentActivity() {
         AssistantModeLogic.RoleStatus(AssistantModeLogic.RoleState.None)
     )
 
+    /** UYAP Plus (com.udfpro.mobil) → Hermes Mobil gelen görev akışı (yalnız tek kullanımlık nonce ile). */
+    private val incomingUyapTask = kotlinx.coroutines.flow.MutableStateFlow<com.hermes.mobile.data.UyapIncomingTask?>(null)
+
+    private fun handleUyapTaskIntent(intent: Intent?) {
+        val i = intent ?: return
+        if (i.action != com.hermes.mobile.data.UyapBridgeContract.ACTION_UYAP_TASK) return
+        val nonce = i.getStringExtra(com.hermes.mobile.data.UyapBridgeContract.EXTRA_HANDOFF_NONCE)
+        i.removeExtra(com.hermes.mobile.data.UyapBridgeContract.EXTRA_HANDOFF_NONCE)
+        val task = com.hermes.mobile.data.UyapTaskHandoff.consume(nonce)
+        if (task != null) {
+            incomingUyapTask.value = task
+        } else {
+            DiagLog.w("UyapBridge", "reddedildi: geçersiz veya tekrarlı UYAP görev nonce'ı")
+        }
+    }
+
     private fun refreshAssistantRole() {
         assistantRole.value = AssistantRole.status(this)
     }
@@ -551,6 +567,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (openCarEntry(intent,false)) return
+        handleUyapTaskIntent(intent)
         handleShareIntent(intent)
         handleActionIntent(intent)
     }
@@ -580,6 +597,7 @@ class MainActivity : ComponentActivity() {
         com.hermes.mobile.car.MolaCarMode.enableBoth(this)
         requestBatteryExemptionOnce()
         enableEdgeToEdge()
+        handleUyapTaskIntent(intent)
         handleShareIntent(intent)
         handleActionIntent(intent)
         chatViewModel.shizuku.attach()
@@ -741,6 +759,7 @@ class MainActivity : ComponentActivity() {
                 // Tur-13: asistan rolü — Activity akışından Compose değerine.
                 // `onResume` ve sistem rol diyaloğu dönüşünde tazelenir.
                 val assistantRoleState by assistantRole.collectAsStateWithLifecycle()
+                val uyapTaskState by incomingUyapTask.collectAsStateWithLifecycle()
 
                 HermesApp(
                     onFinish = { finish() },
@@ -764,6 +783,8 @@ class MainActivity : ComponentActivity() {
                     customThemes = customThemes,
                     // Tur-13: asistan rolü — rol akışı Activity'de, burada değer.
                     assistantRoleState = assistantRoleState,
+                    incomingUyapTask = uyapTaskState,
+                    onConsumeUyapTask = { incomingUyapTask.value = null },
                     onEnterAssistantMode = ::enterAssistantMode,
                     onMakeDefaultAssistant = ::makeDefaultAssistant,
                 )
@@ -884,6 +905,8 @@ private fun HermesApp(
         com.hermes.mobile.data.AssistantModeLogic.RoleStatus(
             com.hermes.mobile.data.AssistantModeLogic.RoleState.None
         ),
+    incomingUyapTask: com.hermes.mobile.data.UyapIncomingTask? = null,
+    onConsumeUyapTask: () -> Unit = {},
     /**
      * Tur-13: asistan modunu aç (mikrofon izni sessizce istenir, kayıt
      * başlamaz). Sekmeyi çağıran ayarlar — `tab` bu composable'ın içinde.
@@ -898,6 +921,7 @@ private fun HermesApp(
     // Sohbet açılış ekranıdır; oturumlar ☰ çekmecesinde yer alır.
     var showHome by rememberSaveable { mutableStateOf(true) }
     var phoneMacrosOpen by rememberSaveable { mutableStateOf(false) }
+    var uyapFilesPickerOpen by rememberSaveable { mutableStateOf(false) }
 
     // v9 Paket 1F: 2+1 Proje Ağacı + Hermes Mac Çift Yönlü Senkron
     val projectCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -910,6 +934,25 @@ private fun HermesApp(
     var activeNewChatTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(showHome) {
         if (showHome) activeNewChatTargetId = null
+    }
+    LaunchedEffect(incomingUyapTask) {
+        val task = incomingUyapTask ?: return@LaunchedEffect
+        onConsumeUyapTask()
+        val domainTarget = ProjectRepository.domainTargetId(task.projectDomain.ifBlank { "Adliye" })
+        selectedDomain = task.projectDomain.ifBlank { "Adliye" }
+        selectedProjectId = null
+        activeNewChatTargetId = domainTarget
+        tab = Tab.Chat
+        showHome = false
+        chatViewModel.startUyapIncomingTask(
+            task = task,
+            onSessionCreated = { newSid ->
+                projectScope.launch {
+                    projectRepo.assignSession(newSid, domainTarget)
+                    if (activeNewChatTargetId == domainTarget) activeNewChatTargetId = null
+                }
+            },
+        )
     }
     var projectsSyncing by remember { mutableStateOf(false) }
     // Triple(domain, parentProject, existingToEdit)
@@ -1825,6 +1868,7 @@ private fun HermesApp(
                         },
                         onPickImage = onPickImage,
                         onPickFile = onPickFile,
+                        onPickUyapFile = { uyapFilesPickerOpen = true },
                         onRemoveAttachment = chatViewModel::removeAttachment,
                         onOpenModelPicker = {
                             chatViewModel.loadModels()
@@ -2288,6 +2332,25 @@ private fun HermesApp(
                     tab = Tab.Chat
                     onEnterAssistantMode()
                 },
+            )
+        }
+
+        if (uyapFilesPickerOpen) {
+            com.hermes.mobile.ui.UyapFilesPickerDialog(
+                onAttachFiles = { loaded, note ->
+                    loaded.forEach { (bytes, name, mime) ->
+                        chatViewModel.attachFile(bytes, name, mime)
+                    }
+                    if (note.isNotBlank()) {
+                        android.widget.Toast.makeText(
+                            appContext,
+                            "$note (${loaded.size} dosya eklendi)",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    uyapFilesPickerOpen = false
+                },
+                onDismiss = { uyapFilesPickerOpen = false },
             )
         }
 

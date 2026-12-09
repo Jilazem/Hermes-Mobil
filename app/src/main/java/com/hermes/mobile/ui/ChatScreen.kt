@@ -140,6 +140,7 @@ fun ChatScreen(
     onToggleHandsFree: () -> Unit = {},
     onPickImage: () -> Unit = {},
     onPickFile: () -> Unit = {},
+    onPickUyapFile: () -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onOpenModelPicker: () -> Unit = {},
     onSuggestion: (String) -> Unit = {},
@@ -788,6 +789,7 @@ fun ChatScreen(
             onStop = onStop,
             onPickImage = onPickImage,
             onPickFile = onPickFile,
+            onPickUyapFile = onPickUyapFile,
             onPasteUrl = {
                 // Panodaki metni taslağın sonuna ekler — URL, hata çıktısı,
                 // başka uygulamadan kopyalanan parça.

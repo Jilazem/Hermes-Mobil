@@ -92,6 +92,7 @@ fun ChatComposer(
     onStop: () -> Unit,
     onPickImage: () -> Unit,
     onPickFile: () -> Unit,
+    onPickUyapFile: () -> Unit = {},
     onDictate: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onPasteUrl: () -> Unit = {},
@@ -281,6 +282,13 @@ fun ChatComposer(
                             Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, tint = HermesColors.Midground)
                         },
                         onClick = { attachMenu = false; onPickFile() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("UYAP Plus'tan dosya iste", color = HermesColors.TextPrimary) },
+                        leadingIcon = {
+                            Icon(Icons.Default.AttachFile, null, tint = HermesColors.Online)
+                        },
+                        onClick = { attachMenu = false; onPickUyapFile() },
                     )
                     DropdownMenuItem(
                         text = { Text("Panodan yapıştır", color = HermesColors.TextPrimary) },

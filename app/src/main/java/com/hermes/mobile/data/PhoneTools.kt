@@ -76,6 +76,8 @@ class PhoneTools(
             "phone_location", "phone_clipboard_read", "phone_clipboard_write",
             // V3: WhatsApp/Telegram/SMS okuma + bildirimden yanıt.
             "phone_messages", "phone_reply",
+            // v9: UYAP Plus (com.udfpro.mobil) iki yönlü belge ve dosya köprüsü.
+            "phone_uyap_cases", "phone_uyap_files", "phone_uyap_read_file", "phone_uyap_request_files",
         )
 
         /**
@@ -100,6 +102,7 @@ class PhoneTools(
             "phone_messages",
             "phone_contacts", "phone_notifications", "phone_calendar",
             "phone_location", "phone_clipboard_read", "phone_status",
+            "phone_uyap_cases", "phone_uyap_files", "phone_uyap_read_file",
         )
 
         fun isReadTool(name: String) = name in READ_TOOL_NAMES
@@ -116,6 +119,7 @@ class PhoneTools(
             "phone_notify", "phone_speak", "phone_open_app", "phone_navigate",
             "phone_clipboard_write", "phone_dial", "phone_sms_draft",
             "phone_timer", "phone_flashlight", "phone_media",
+            "phone_uyap_request_files",
         )
 
         fun isPhoneTool(name: String) = name in TOOL_NAMES || name in SHIZUKU_TOOL_NAMES
@@ -198,6 +202,10 @@ class PhoneTools(
                 "phone_timer" -> timer(arg("minutes"))
                 "phone_open_url" -> openUrl(arg("url"))
                 "phone_share" -> share(arg("text"))
+                "phone_uyap_cases" -> uyapCases(arg("query"), arg("limit").toIntOrNull() ?: 30)
+                "phone_uyap_files" -> uyapFiles(arg("query"), arg("case_folder"), arg("limit").toIntOrNull() ?: 40)
+                "phone_uyap_read_file" -> uyapReadFile(arg("rel_path"), arg("max_chars").toIntOrNull() ?: 14_000)
+                "phone_uyap_request_files" -> uyapRequestFiles(arg("esas_no"), arg("note"))
                 // ── Shizuku gerektirenler ────────────────────────────
                 "phone_wifi" -> shell("svc wifi ${onOff(arg("state"))}", "Wi-Fi")
                 "phone_bluetooth" -> shell("svc bluetooth ${onOff(arg("state"))}", "Bluetooth")
@@ -216,6 +224,48 @@ class PhoneTools(
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
         return true
+    }
+
+    private fun uyapCases(query: String, limit: Int): String {
+        val client = UyapBridgeClient(context)
+        val res = client.listCases(query = query, limit = limit)
+        return res.fold(
+            onSuccess = { UyapBridgeClient.formatCasesForAgent(it) },
+            onFailure = { "UYAP Plus görevleri okunamadı: ${it.message}" },
+        )
+    }
+
+    private fun uyapFiles(query: String, caseFolder: String, limit: Int): String {
+        val client = UyapBridgeClient(context)
+        val res = client.listFiles(query = query, caseFolder = caseFolder, limit = limit)
+        return res.fold(
+            onSuccess = { UyapBridgeClient.formatFilesForAgent(it) },
+            onFailure = { "UYAP Plus dosyaları okunamadı: ${it.message}" },
+        )
+    }
+
+    private fun uyapReadFile(relPath: String, maxChars: Int): String {
+        if (relPath.isBlank()) return "rel_path gerekli (önce phone_uyap_files ile listele)."
+        val client = UyapBridgeClient(context)
+        val res = client.readTextPreview(relPath = relPath, maxChars = maxChars)
+        return res.fold(
+            onSuccess = { txt ->
+                if (txt.isBlank()) "Bu dosya türünden doğrudan metin çıkarılamadı ($relPath); kullanıcıdan UYAP Plus üzerinden sohbete aktarmasını isteyebilirsin."
+                else txt
+            },
+            onFailure = { "UYAP Plus dosyası okunamadı: ${it.message}" },
+        )
+    }
+
+    private fun uyapRequestFiles(esasNo: String, note: String): String {
+        val client = UyapBridgeClient(context)
+        return client.openUyapToRequestFiles(esasNo = esasNo, note = note).fold(
+            onSuccess = {
+                if (esasNo.isNotBlank()) "UYAP Plus '$esasNo' dosyaları için açıldı."
+                else "UYAP Plus dosya seçimi için açıldı."
+            },
+            onFailure = { "UYAP Plus açılamadı: ${it.message}" },
+        )
     }
 
     private fun openApp(query: String): String {

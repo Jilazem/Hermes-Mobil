@@ -73,5 +73,38 @@ object PhoneToolSpecs {
             emptyList(),
             emptyMap(),
         ),
+        "phone_uyap_cases" to spec(
+            "List active UYAP expert-witness (bilirkişi) cases from the UYAP Plus app (com.udfpro.mobil) on the user's phone, including court, case number (esasNo), deadline, and count of downloaded local documents.",
+            emptyList(),
+            mapOf(
+                "query" to "Optional filter by esasNo, court name, or notes (e.g. '2025/167').",
+                "limit" to "Max cases to return (default 30).",
+            ),
+        ),
+        "phone_uyap_files" to spec(
+            "List downloaded UYAP documents (.udf, .pdf, .tif, .zip, images) managed by UYAP Plus (com.udfpro.mobil) on the user's phone.",
+            emptyList(),
+            mapOf(
+                "query" to "Optional filename/keyword filter (e.g. 'keşif', 'rapor', '2025_167').",
+                "case_folder" to "Optional case folder filter from phone_uyap_cases.",
+                "limit" to "Max files to return (default 40).",
+            ),
+        ),
+        "phone_uyap_read_file" to spec(
+            "Read UTF-8 text preview directly from a UYAP .udf or text document in UYAP Plus using its rel_path returned by phone_uyap_files.",
+            listOf("rel_path"),
+            mapOf(
+                "rel_path" to "Relative path from phone_uyap_files (e.g. 'indirilenler/2025_167_12AH/Kesif.udf').",
+                "max_chars" to "Optional max characters (default 14000).",
+            ),
+        ),
+        "phone_uyap_request_files" to spec(
+            "Open UYAP Plus (com.udfpro.mobil) on the user's phone filtered to a requested case so the user can download or send documents directly back to Hermes.",
+            emptyList(),
+            mapOf(
+                "esas_no" to "Optional case number (e.g. '2025/167').",
+                "note" to "Optional short note describing which files are needed.",
+            ),
+        ),
     )
 }

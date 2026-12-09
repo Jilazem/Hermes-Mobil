@@ -3250,6 +3250,165 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * UYAP Plus (`com.udfpro.mobil`) üzerinden gönderilen görev ve ekli dosyaları yalıtılmış
+     * yeni bir sohbette başlatır.
+     * - `autoSend=false`: yeni oturum açar, tüm ekli dosyaları iliştirir ve taslak metni doldurur.
+     * - `autoSend=true`: önce tüm ekleri taze oturuma `file.attach` ile yükler, ardından görevi gönderir.
+     */
+    fun startUyapIncomingTask(
+        task: com.hermes.mobile.data.UyapIncomingTask,
+        onSessionCreated: ((String) -> Unit)? = null,
+    ) {
+        viewModelScope.launch {
+            val loadedAttachments = withContext(Dispatchers.IO) {
+                task.stagedFiles.mapNotNull { sf ->
+                    val file = java.io.File(sf.stagedPath)
+                    val att = runCatching {
+                        if (!file.isFile) return@runCatching null
+                        val bytes = file.readBytes()
+                        if (bytes.isEmpty()) return@runCatching null
+                        PendingAttachment(
+                            label = sf.name,
+                            kind = AttachmentKind.File,
+                            uploading = false,
+                            contentBase64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP),
+                            mime = sf.mimeType.ifBlank { guessMime(sf.name) },
+                        )
+                    }.getOrNull()
+                    runCatching { file.delete() }
+                    att
+                }
+            }
+
+            val body = task.prompt.trim()
+            if (!task.autoSend || (body.isBlank() && loadedAttachments.isNotEmpty())) {
+                newSession(onSessionCreated)
+                if (loadedAttachments.isNotEmpty()) {
+                    _state.update { it.copy(attachments = it.attachments + loadedAttachments) }
+                }
+                if (body.isNotBlank()) shareText(body)
+                return@launch
+            }
+
+            if (loadedAttachments.isEmpty()) {
+                startNewChatAndSend(body, onSessionCreated = onSessionCreated)
+                return@launch
+            }
+
+            val forbiddenIds = setOfNotNull(_state.value.sessionId, _state.value.storedSessionId)
+            sessionGeneration++
+            val myGen = sessionGeneration
+            pendingCreatedCallback = onSessionCreated?.let { myGen to it }
+            outbox.clear()
+            modelSelectionJob?.cancel()
+            reasoningChoiceJob?.cancel()
+            reasoningGeneration++
+            sessionLoadJob?.cancel()
+            newSessionJob?.cancel()
+            streamingKey = null
+            thinkingKey = null
+            streamMeter.reset()
+            _speed.value = null
+            _sessionProfile.value = null
+            onSessionChanged?.invoke("")
+
+            val bubble = userBubbleText(loadedAttachments, body)
+            val gw = client
+            if (gw == null || profile == null) {
+                _state.update {
+                    ChatState(
+                        connection = it.connection,
+                        attachments = loadedAttachments,
+                        items = listOf(
+                            ChatItem.Notice(
+                                nextKey("n"),
+                                tr(
+                                    "Sunucu bağlantısı yok — UYAP dosyaları ve görev taslağa eklendi, bağlanınca gönder.",
+                                    "Offline — UYAP files and task placed in draft; send when connected.",
+                                ),
+                            )
+                        ),
+                    )
+                }
+                if (body.isNotBlank()) shareText(body)
+                return@launch
+            }
+
+            _state.update {
+                ChatState(
+                    connection = it.connection,
+                    currentModel = preferredModel.substringAfter("|", "").takeIf { m -> m.isNotBlank() },
+                    currentProvider = preferredModel.substringBefore("|", "").takeIf { p -> p.isNotBlank() },
+                    items = listOf(ChatItem.User(nextKey("u"), bubble)),
+                    sending = true,
+                    agentBusy = true,
+                )
+            }
+
+            gw.clearResumeTarget()
+            newSessionJob = viewModelScope.launch {
+                try {
+                    if (gw.connection.value !is ConnectionState.Open) {
+                        gw.connect(fresh = true)
+                        if (!gw.awaitOpen()) error(tr("Sunucu bağlantısı kurulamadı; dosyalar taslağa alındı.", "Server unavailable; files kept in draft."))
+                    }
+                    if (sessionGeneration != myGen) return@launch
+                    val profileArg = createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP)
+                        ?: activeProfile.takeIf { it.isNotBlank() }
+                    val cwdArg = pendingProjectCwd?.trim()?.takeIf { it.isNotBlank() }
+                    pendingProjectCwd = null
+                    val binding = gw.createSessionBinding(profile = profileArg, cwd = cwdArg)
+                    check(sessionGeneration == myGen) { "Oturum değişti; gönderim iptal edildi" }
+                    check(
+                        com.hermes.mobile.data.SessionSendGuard.isIsolatedFreshSession(
+                            binding.runtimeId,
+                            binding.storedId,
+                            forbiddenIds,
+                        )
+                    ) { "Yeni oturum yalıtımı doğrulanamadı" }
+
+                    profileArg?.let { agent -> profile?.let { agentBindings.remember(it.id, binding.storedId, agent) } }
+                    _sessionProfile.value = profileArg
+                    _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }
+                    onSessionChanged?.invoke(binding.storedId)
+                    deliverSessionCreated(myGen, binding.storedId)
+                    applyPreferredModel(gw, binding.runtimeId)
+
+                    val fileNote = loadedAttachments.map { att ->
+                        val b64 = att.contentBase64 ?: error("Dosya içeriği boş: ${att.label}")
+                        val ref = gw.attachFileDataUrl(binding.runtimeId, "data:${att.mime};base64,$b64", att.label)
+                            ?: error(tr("Dosya eklenemedi: ", "Could not attach file: ") + att.label)
+                        "Ek dosya: ${att.label} → ${ref.refText}"
+                    }.joinToString("\n")
+                    val fullPrompt = listOf(fileNote, body).filter { it.isNotBlank() }.joinToString("\n\n")
+                    submitConversationPrompt(gw, binding.runtimeId, fullPrompt)
+                    DiagLog.i("UyapBridge", "UYAP görevi gönderildi: runtime=${binding.runtimeId} ek=${loadedAttachments.size}")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (sessionGeneration != myGen) return@launch
+                    _state.update {
+                        it.copy(
+                            attachments = loadedAttachments,
+                            items = it.items + ChatItem.Notice(
+                                nextKey("n"),
+                                e.message ?: tr("UYAP görevi başlatılamadı", "Could not start UYAP task"),
+                                isError = true,
+                            ),
+                            agentBusy = false,
+                        )
+                    }
+                    if (body.isNotBlank()) shareText(body)
+                } finally {
+                    if (sessionGeneration == myGen) {
+                        _state.update { it.copy(sending = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Var olan bir oturuma bağlanıp konuşmaya kaldığı yerden devam eder.
      *
      * @param liveId gateway'in süreç içi kimliği — `prompt.submit` bunu bekler

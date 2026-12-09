@@ -73,6 +73,7 @@
         <package android:name="com.google.android.apps.maps" />
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.kitsumed.shizucallrecorder" />
+        <package android:name="com.udfpro.mobil" />
     </queries>
 
     <application
@@ -351,6 +352,19 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- UYAP Plus (com.udfpro.mobil) → Hermes Mobil doğrudan görev ve dosya köprüsü -->
+        <activity
+            android:name=".UyapTaskBridgeActivity"
+            android:exported="true"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.hermes.mobile.ACTION_UYAP_TASK" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 
