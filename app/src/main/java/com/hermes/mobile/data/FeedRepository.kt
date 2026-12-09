@@ -31,18 +31,36 @@ class FeedRepository(
     private val stateFile: File,
     private val http: OkHttpClient = SharedHttp.client,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val xConfigStore: XFeedConfigStore? = null,
+    private val xConnector: XFeedConnector = XFeedConnector(http, nowMs),
 ) {
     constructor(context: Context) : this(
         dao = HermesDatabase.get(context).feedDao(),
         stateFile = File(context.applicationContext.filesDir, "feed-state.json"),
+        xConfigStore = XFeedConfigStore(context),
     )
 
     data class RefreshResult(
         val fetchedItems: Int = 0,
         val pagesLoaded: Int = 0,
         val remoteSynced: Boolean = false,
+        val summary: String = "",
         val error: String? = null,
     )
+
+    fun loadXConfig(): XFeedConnectionConfig = xConfigStore?.load() ?: XFeedConnectionConfig()
+
+    fun saveXConfig(config: XFeedConnectionConfig) {
+        xConfigStore?.save(config)
+    }
+
+    /** Tek bir X/Twitter gönderi linkini (`api.fxtwitter.com`) hemen Room'a ekler. */
+    suspend fun importXLink(rawUrl: String): Result<FeedCardItem> = withContext(Dispatchers.IO) {
+        xConnector.fetchTweetByUrl(rawUrl).map { entity ->
+            dao.upsertFreshItems(listOf(entity))
+            entity.toCardItem()
+        }
+    }
 
     fun observeX(): Flow<List<FeedCardItem>> =
         dao.observeBySource("x").map { list -> list.map { it.toCardItem() } }
@@ -124,63 +142,88 @@ class FeedRepository(
         maxPages: Int = 4,
     ): RefreshResult = withContext(Dispatchers.IO) {
         applyLocalStateBackupIfPresent()
-        val baseUrl = resolveBaseUrl(profile)
-            ?: return@withContext RefreshResult(error = null)
-        val token = profile?.token.orEmpty()
-
+        val xCfg = loadXConfig()
         var fetched = 0
         var pagesLoaded = 0
+        var remoteSynced = false
+        val summaryParts = mutableListOf<String>()
         var firstError: String? = null
 
-        val indexBody = fetchString("$baseUrl/api/feed/index", token)
-            ?: fetchString("$baseUrl/feed/feed-index.json", token)
+        // 1. Hermes Mac / Sunucu akışı (MAC_BRIDGE veya AUTO modunda)
+        val baseUrl = resolveBaseUrl(profile)
+        if (baseUrl != null && (xCfg.mode == XConnectionMode.AUTO || xCfg.mode == XConnectionMode.MAC_BRIDGE)) {
+            val token = profile?.token.orEmpty()
+            val indexBody = fetchString("$baseUrl/api/feed/index", token)
+                ?: fetchString("$baseUrl/feed/feed-index.json", token)
 
-        if (indexBody != null) {
-            val index = runCatching { FeedJson.decodeFromString<FeedIndexResponse>(indexBody) }.getOrNull()
-            val selectedPages = index?.pages
-                ?.sortedByDescending { it.updatedAtMs }
-                ?.take(maxPages)
-                .orEmpty()
-            for (page in selectedPages) {
-                val pageUrl = resolveRelativeUrl(baseUrl, page.url)
-                val pageBody = fetchString(pageUrl, token) ?: continue
-                val entities = parseFeedItemsJson(pageBody, defaultSource = page.source, pageKey = page.key)
-                if (entities.isNotEmpty()) {
-                    dao.upsertFreshItems(entities)
-                    fetched += entities.size
-                    pagesLoaded++
+            if (indexBody != null) {
+                val index = runCatching { FeedJson.decodeFromString<FeedIndexResponse>(indexBody) }.getOrNull()
+                val selectedPages = index?.pages
+                    ?.sortedByDescending { it.updatedAtMs }
+                    ?.take(maxPages)
+                    .orEmpty()
+                for (page in selectedPages) {
+                    val pageUrl = resolveRelativeUrl(baseUrl, page.url)
+                    val pageBody = fetchString(pageUrl, token) ?: continue
+                    val entities = parseFeedItemsJson(pageBody, defaultSource = page.source, pageKey = page.key)
+                    if (entities.isNotEmpty()) {
+                        dao.upsertFreshItems(entities)
+                        fetched += entities.size
+                        pagesLoaded++
+                    }
+                }
+                if (pagesLoaded > 0) summaryParts += "Mac Akışı ($fetched)"
+            } else {
+                val xBody = fetchString("$baseUrl/feed/x-feed.json", token)
+                if (xBody != null) {
+                    val entities = parseFeedItemsJson(xBody, defaultSource = "x", pageKey = "x-feed")
+                    if (entities.isNotEmpty()) {
+                        dao.upsertFreshItems(entities)
+                        fetched += entities.size
+                        pagesLoaded++
+                    }
+                }
+                val cronBody = fetchString("$baseUrl/feed/cron-feed.json", token)
+                if (cronBody != null) {
+                    val entities = parseFeedItemsJson(cronBody, defaultSource = "cron", pageKey = "cron-feed")
+                    if (entities.isNotEmpty()) {
+                        dao.upsertFreshItems(entities)
+                        fetched += entities.size
+                        pagesLoaded++
+                    }
                 }
             }
-        } else {
-            // Statik tek dosya yedekleri (henüz feed-index.json kurulmamış sunucular için)
-            val xBody = fetchString("$baseUrl/feed/x-feed.json", token)
-            if (xBody != null) {
-                val entities = parseFeedItemsJson(xBody, defaultSource = "x", pageKey = "x-feed")
-                if (entities.isNotEmpty()) {
-                    dao.upsertFreshItems(entities)
-                    fetched += entities.size
-                    pagesLoaded++
-                }
-            }
-            val cronBody = fetchString("$baseUrl/feed/cron-feed.json", token)
-            if (cronBody != null) {
-                val entities = parseFeedItemsJson(cronBody, defaultSource = "cron", pageKey = "cron-feed")
-                if (entities.isNotEmpty()) {
-                    dao.upsertFreshItems(entities)
-                    fetched += entities.size
-                    pagesLoaded++
-                }
-            }
+            remoteSynced = pullRemoteState(baseUrl, token)
         }
 
-        // Uzak favori/gizli durum senkronu (sunucu 404 dönerse sessizce geçer)
-        val remoteSynced = pullRemoteState(baseUrl, token)
+        // 2. X Bağlayıcısı (X API v2 / RSS-RSSHub Köprüsü / Özel Akış URL'leri)
+        if (xCfg.hasActiveSource && xCfg.mode != XConnectionMode.MAC_BRIDGE) {
+            val (xEntities, xReport) = xConnector.fetchConfiguredSources(xCfg)
+            if (xEntities.isNotEmpty()) {
+                dao.upsertFreshItems(xEntities)
+                fetched += xEntities.size
+                pagesLoaded++
+            }
+            val repSummary = xReport.summary()
+            if (repSummary.isNotBlank()) summaryParts += repSummary
+            if (xEntities.isEmpty() && xReport.warnings.isNotEmpty()) {
+                firstError = xReport.warnings.first()
+            }
+            saveXConfig(
+                xCfg.copy(
+                    lastSyncAtMs = nowMs(),
+                    lastSyncSummary = repSummary,
+                )
+            )
+        }
+
         persistLocalStateBackup()
 
         RefreshResult(
             fetchedItems = fetched,
             pagesLoaded = pagesLoaded,
             remoteSynced = remoteSynced,
+            summary = summaryParts.joinToString(" · "),
             error = firstError,
         )
     }

@@ -24,17 +24,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddLink
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.GifBox
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,8 +73,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -78,16 +87,20 @@ import com.hermes.mobile.data.FeedRepository
 import com.hermes.mobile.data.FeedTabFilter
 import com.hermes.mobile.data.HermesSession
 import com.hermes.mobile.data.ServerProfile
+import com.hermes.mobile.data.XConnectionMode
+import com.hermes.mobile.data.XFeedConnectionConfig
+import com.hermes.mobile.data.XFeedConnector
 import com.hermes.mobile.data.buildFeedTransferPrompt
 import com.hermes.mobile.ui.theme.HermesColors
 import kotlinx.coroutines.launch
 
 /**
- * Bağımsız Akış Sekmesi (v9 Paket 1D):
- * - Gateway WebSocket'ten bağımsız olarak Room + Coil 3 üzerinde çalışır.
+ * Bağımsız Akış Sekmesi (v9 Paket 1D + Çok Yöntemli X Bağlantısı):
+ * - Gateway WebSocket'ten bağımsız olarak Room + FTS4 + Coil 3 üzerinde çalışır.
  * - Alt sekmeler: `X Akışı` | `Cronlar` | `Kaydedilenler`.
- * - Anlık çevrimdışı FTS4 arama, tam ekran yakınlaştırılabilir görsel önizleme,
- *   Kaydet, Gizle (+ Geri Al Snackbar) ve "Sohbete Aktar" aksiyonları.
+ * - X Bağlantı Yöntemleri: Tek tık X Linki (`api.fxtwitter.com`), Takip Edilen `@handle` +
+ *   RSS/RSSHub/Nitter Köprüsü, Tink AEAD şifreli X API v2 Bearer Token, Mac Hermes Köprüsü
+ *   ve tek dokunuşla "Hermes'e X Özeti Çektir".
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,6 +115,7 @@ fun FeedScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val openExternalLink = rememberExternalLinkOpener()
+    val clipboard = LocalClipboardManager.current
 
     var activeFilter by rememberSaveable { mutableStateOf(FeedTabFilter.X) }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -109,6 +123,10 @@ fun FeedScreen(
     var refreshing by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<FeedCardItem>>(emptyList()) }
     var lightboxUrl by remember { mutableStateOf<String?>(null) }
+
+    var xConfig by remember { mutableStateOf(repo.loadXConfig()) }
+    var showXConnectDialog by remember { mutableStateOf(false) }
+    var showQuickLinkDialog by remember { mutableStateOf(false) }
 
     val xItems by repo.observeX().collectAsStateWithLifecycle(initialValue = emptyList())
     val cronItems by repo.observeCron().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -125,6 +143,7 @@ fun FeedScreen(
     LaunchedEffect(profile?.id, profile?.activeUrl) {
         refreshing = true
         repo.refreshFromServer(profile)
+        xConfig = repo.loadXConfig()
         refreshing = false
     }
 
@@ -142,6 +161,18 @@ fun FeedScreen(
         activeFilter == FeedTabFilter.X -> xItems
         activeFilter == FeedTabFilter.CRON -> cronItems
         else -> savedItems
+    }
+
+    val xStatusBadge = remember(xConfig) {
+        buildString {
+            when {
+                xConfig.hasToken && xConfig.handles.isNotEmpty() -> append("X API v2 · ${xConfig.handles.size} hesap")
+                xConfig.rssBridgeBaseUrl.isNotBlank() && xConfig.handles.isNotEmpty() -> append("RSS · ${xConfig.handles.size} hesap")
+                xConfig.customFeedUrls.isNotEmpty() -> append("Özel Akış · ${xConfig.customFeedUrls.size} URL")
+                xConfig.handles.isNotEmpty() -> append("${xConfig.handles.size} X hesabı")
+                else -> append("X Bağla")
+            }
+        }
     }
 
     Box(
@@ -165,14 +196,30 @@ fun FeedScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        S.t2(
-                            "X takibi ve zamanlanmış cron özetleri · çevrimdışı önbellekli",
-                            "X digest & scheduled cron runs · offline cached",
-                        ),
+                        xConfig.lastSyncSummary.ifBlank {
+                            S.t2(
+                                "X takibi ve zamanlanmış cron özetleri · çevrimdışı önbellekli",
+                                "X digest & scheduled cron runs · offline cached",
+                            )
+                        },
                         color = HermesColors.TextMuted,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = { showQuickLinkDialog = true }) {
+                    Icon(
+                        Icons.Default.AddLink,
+                        contentDescription = S.t2("X linki ekle", "Import X link"),
+                        tint = HermesColors.Midground,
+                    )
+                }
+                IconButton(onClick = { showXConnectDialog = true }) {
+                    Icon(
+                        Icons.Default.Link,
+                        contentDescription = S.t2("X bağlantısı ayarları", "X connection settings"),
+                        tint = if (xConfig.hasActiveSource) HermesColors.Online else HermesColors.TextSecondary,
                     )
                 }
                 IconButton(onClick = {
@@ -191,8 +238,12 @@ fun FeedScreen(
                         scope.launch {
                             refreshing = true
                             repo.ingestCronSessions(cronSessions)
-                            repo.refreshFromServer(profile)
+                            val res = repo.refreshFromServer(profile)
+                            xConfig = repo.loadXConfig()
                             refreshing = false
+                            if (res.summary.isNotBlank()) {
+                                snackbarHostState.showSnackbar(res.summary, duration = SnackbarDuration.Short)
+                            }
                         }
                     },
                 ) {
@@ -247,13 +298,14 @@ fun FeedScreen(
                 )
             }
 
-            // ── Alt Sekme Çipleri (X Akışı | Cronlar | Kaydedilenler) ──
+            // ── Alt Sekme Çipleri + Canlı X Bağlantı Rozeti ─────────────
             Row(
                 Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 FeedSegmentPill(
                     label = S.t2("X Akışı", "X Feed") + if (xItems.isNotEmpty()) " ${xItems.size}" else "",
@@ -270,6 +322,35 @@ fun FeedScreen(
                     selected = activeFilter == FeedTabFilter.SAVED,
                     onClick = { activeFilter = FeedTabFilter.SAVED },
                 )
+                Surface(
+                    onClick = { showXConnectDialog = true },
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (xConfig.hasActiveSource) HermesColors.Online.copy(alpha = 0.14f) else HermesColors.SurfaceDim,
+                    modifier = Modifier.border(
+                        1.dp,
+                        if (xConfig.hasActiveSource) HermesColors.Online.copy(alpha = 0.5f) else HermesColors.Border,
+                        RoundedCornerShape(20.dp),
+                    ),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Link,
+                            contentDescription = null,
+                            tint = if (xConfig.hasActiveSource) HermesColors.Online else HermesColors.Midground,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = xStatusBadge,
+                            color = if (xConfig.hasActiveSource) HermesColors.Online else HermesColors.Midground,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
 
             // ── Kart Listesi ────────────────────────────────────────────
@@ -280,6 +361,7 @@ fun FeedScreen(
                         refreshing = true
                         repo.ingestCronSessions(cronSessions)
                         repo.refreshFromServer(profile)
+                        xConfig = repo.loadXConfig()
                         refreshing = false
                     }
                 },
@@ -294,40 +376,47 @@ fun FeedScreen(
                 ) {
                     if (displayedItems.isEmpty()) {
                         item(key = "feed-empty") {
-                            val msg = when {
-                                searching && searchQuery.trim().length >= 2 -> S.t2(
-                                    "\"$searchQuery\" için kayıtlı akış sonucu bulunamadı.",
-                                    "No cached feed items matching \"$searchQuery\".",
+                            if (activeFilter == FeedTabFilter.X && !(searching && searchQuery.trim().length >= 2)) {
+                                XEmptyConnectCard(
+                                    hasConfig = xConfig.hasActiveSource,
+                                    onConnectX = { showXConnectDialog = true },
+                                    onImportLink = { showQuickLinkDialog = true },
+                                    onAskHermesDigest = {
+                                        onTransferToChat(XFeedConnector.buildHermesXDigestPrompt(xConfig.handles))
+                                    },
                                 )
-                                activeFilter == FeedTabFilter.X -> S.t2(
-                                    "Henüz X akışı öğesi yok. Sunucu /feed/feed-index.json veya /feed/x-feed.json yayınladığında burada görünecek.",
-                                    "No X feed items yet. They will appear once /feed/feed-index.json or /feed/x-feed.json is published.",
-                                )
-                                activeFilter == FeedTabFilter.CRON -> S.t2(
-                                    "Henüz tamamlanmış cron çalışması yok. Zamanlanmış görevler burada özetlenir.",
-                                    "No cron summaries yet. Scheduled jobs will appear here.",
-                                )
-                                else -> S.t2(
-                                    "Henüz kaydedilen akış öğesi yok. Beğendiğin kartları yer imiyle buraya sabitleyebilirsin.",
-                                    "No saved items yet. Bookmark any card to keep it here.",
+                            } else {
+                                val msg = when {
+                                    searching && searchQuery.trim().length >= 2 -> S.t2(
+                                        "\"$searchQuery\" için kayıtlı akış sonucu bulunamadı.",
+                                        "No cached feed items matching \"$searchQuery\".",
+                                    )
+                                    activeFilter == FeedTabFilter.CRON -> S.t2(
+                                        "Henüz tamamlanmış cron çalışması yok. Zamanlanmış görevler burada özetlenir.",
+                                        "No cron summaries yet. Scheduled jobs will appear here.",
+                                    )
+                                    else -> S.t2(
+                                        "Henüz kaydedilen akış öğesi yok. Beğendiğin kartları yer imiyle buraya sabitleyebilirsin.",
+                                        "No saved items yet. Bookmark any card to keep it here.",
+                                    )
+                                }
+                                EmptyState(
+                                    icon = EmptyStateIcons.NoSessions,
+                                    message = msg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    actionLabel = S.t2("Yenile", "Refresh"),
+                                    onAction = {
+                                        scope.launch {
+                                            refreshing = true
+                                            repo.ingestCronSessions(cronSessions)
+                                            repo.refreshFromServer(profile)
+                                            refreshing = false
+                                        }
+                                    },
                                 )
                             }
-                            EmptyState(
-                                icon = EmptyStateIcons.NoSessions,
-                                message = msg,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(24.dp),
-                                actionLabel = S.t2("Yenile", "Refresh"),
-                                onAction = {
-                                    scope.launch {
-                                        refreshing = true
-                                        repo.ingestCronSessions(cronSessions)
-                                        repo.refreshFromServer(profile)
-                                        refreshing = false
-                                    }
-                                },
-                            )
                         }
                     } else {
                         items(displayedItems, key = { it.id }) { item ->
@@ -381,6 +470,58 @@ fun FeedScreen(
         )
     }
 
+    // ── Tek Tık X Linki Ekleme Diyaloğu (api.fxtwitter.com, sıfır anahtar) ──
+    if (showQuickLinkDialog) {
+        val clipPrefill = remember {
+            val clipText = clipboard.getText()?.text.orEmpty()
+            if (XFeedConnector.extractXStatusRef(clipText) != null) clipText else ""
+        }
+        QuickXLinkImportDialog(
+            initialUrl = clipPrefill,
+            onDismiss = { showQuickLinkDialog = false },
+            onImport = { rawUrl, onDone ->
+                scope.launch {
+                    val res = repo.importXLink(rawUrl)
+                    if (res.isSuccess) {
+                        activeFilter = FeedTabFilter.X
+                        showQuickLinkDialog = false
+                        onDone(null)
+                        snackbarHostState.showSnackbar("X gönderisi akışa eklendi ✓", duration = SnackbarDuration.Short)
+                    } else {
+                        onDone(res.exceptionOrNull()?.message ?: "Gönderi alınamadı")
+                    }
+                }
+            },
+        )
+    }
+
+    // ── Çok Yöntemli X Bağlantı Merkezi ─────────────────────────────────────
+    if (showXConnectDialog) {
+        XConnectionSettingsDialog(
+            initialConfig = xConfig,
+            onDismiss = { showXConnectDialog = false },
+            onSaveAndSync = { updatedCfg, onStatus ->
+                repo.saveXConfig(updatedCfg)
+                xConfig = repo.loadXConfig()
+                scope.launch {
+                    val res = repo.refreshFromServer(profile)
+                    xConfig = repo.loadXConfig()
+                    val msg = when {
+                        res.fetchedItems > 0 -> "✓ Bağlandı · ${res.fetchedItems} gönderi çekildi"
+                        res.error != null -> "⚠ ${res.error}"
+                        res.summary.isNotBlank() -> res.summary
+                        else -> "Ayarlar şifreli kaydedildi ✓"
+                    }
+                    onStatus(msg)
+                }
+            },
+            onAskHermesDigest = { handles ->
+                showXConnectDialog = false
+                onTransferToChat(XFeedConnector.buildHermesXDigestPrompt(handles))
+            },
+        )
+    }
+
     lightboxUrl?.let { url ->
         FeedImageLightbox(
             url = url,
@@ -388,6 +529,443 @@ fun FeedScreen(
             onDismiss = { lightboxUrl = null },
         )
     }
+}
+
+@Composable
+private fun XEmptyConnectCard(
+    hasConfig: Boolean,
+    onConnectX: () -> Unit,
+    onImportLink: () -> Unit,
+    onAskHermesDigest: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp)
+            .clip(MaterialTheme.shapes.large)
+            .background(HermesColors.SurfaceCard)
+            .border(1.dp, HermesColors.Border, MaterialTheme.shapes.large)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = S.t2("X Akışını Bağla", "Connect X Feed"),
+            color = HermesColors.TextPrimary,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = if (hasConfig) {
+                S.t2(
+                    "Bağlı kaynaklarda henüz gönderi yok. Hemen bir X linki yapıştırabilir, kaynak ayarlarını test edebilir veya Hermes'ten canlı X özeti isteyebilirsin.",
+                    "No items fetched from connected sources yet. Paste an X link, test sources, or ask Hermes for a live X digest.",
+                )
+            } else {
+                S.t2(
+                    "4 farklı yöntemle X'i bağlayabilirsin: tek tıkla X linki ekleme (anahtarsız), @hesap + RSSHub/Nitter köprüsü, Tink şifreli X API v2 veya Hermes Mac özeti.",
+                    "Connect X in 4 ways: 1-tap X link import (no key), @handles + RSSHub/Nitter bridge, Tink-encrypted X API v2, or Hermes Mac digest.",
+                )
+            },
+            color = HermesColors.TextSecondary,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                onClick = onConnectX,
+                shape = RoundedCornerShape(12.dp),
+                color = HermesColors.Midground,
+                modifier = Modifier.weight(1f),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Link, null, tint = HermesColors.OnAccent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        S.t2("X Bağla", "Connect X"),
+                        color = HermesColors.OnAccent,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Surface(
+                onClick = onImportLink,
+                shape = RoundedCornerShape(12.dp),
+                color = HermesColors.SurfaceDim,
+                modifier = Modifier
+                    .weight(1f)
+                    .border(1.dp, HermesColors.Border, RoundedCornerShape(12.dp)),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.AddLink, null, tint = HermesColors.Midground, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        S.t2("Link Ekle", "Add Link"),
+                        color = HermesColors.TextPrimary,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+        Surface(
+            onClick = onAskHermesDigest,
+            shape = RoundedCornerShape(12.dp),
+            color = HermesColors.SurfaceDim,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, HermesColors.Border, RoundedCornerShape(12.dp)),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.AutoAwesome, null, tint = HermesColors.Online, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    S.t2("Hermes'e X Özeti Çektir", "Ask Hermes for X Digest"),
+                    color = HermesColors.TextPrimary,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickXLinkImportDialog(
+    initialUrl: String,
+    onDismiss: () -> Unit,
+    onImport: (url: String, onDone: (error: String?) -> Unit) -> Unit,
+) {
+    var url by remember(initialUrl) { mutableStateOf(initialUrl) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = HermesColors.Surface,
+        title = { Text(S.t2("X Gönderisi Ekle", "Import X Post"), color = HermesColors.TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    S.t2(
+                        "Herhangi bir x.com/.../status/... linkini yapıştır; fotoğraf, video önizleme ve alıntısıyla anahtarsız olarak akışa eklenir.",
+                        "Paste any x.com/.../status/... link to fetch full text, media and quote into your feed without an API key.",
+                    ),
+                    color = HermesColors.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it; error = null },
+                    label = { Text("https://x.com/kullanici/status/...") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!error.isNullOrBlank()) {
+                    Text(error!!, color = HermesColors.Danger, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && url.isNotBlank(),
+                onClick = {
+                    busy = true
+                    error = null
+                    onImport(url) { err ->
+                        busy = false
+                        error = err
+                    }
+                },
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(S.t2("Akışa Ekle", "Import"), color = HermesColors.Midground)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) {
+                Text(S.t2("Kapat", "Close"), color = HermesColors.TextSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun XConnectionSettingsDialog(
+    initialConfig: XFeedConnectionConfig,
+    onDismiss: () -> Unit,
+    onSaveAndSync: (XFeedConnectionConfig, onStatus: (String) -> Unit) -> Unit,
+    onAskHermesDigest: (List<String>) -> Unit,
+) {
+    var mode by remember(initialConfig) { mutableStateOf(initialConfig.mode) }
+    var handles by remember(initialConfig) { mutableStateOf(initialConfig.handles) }
+    var handleInput by remember { mutableStateOf("") }
+    var rssBase by remember(initialConfig) { mutableStateOf(initialConfig.rssBridgeBaseUrl) }
+    var customUrlText by remember(initialConfig) { mutableStateOf(initialConfig.customFeedUrls.joinToString("\n")) }
+    var bearerToken by remember(initialConfig) { mutableStateOf(initialConfig.xApiBearerToken) }
+    var testing by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf(initialConfig.lastSyncSummary) }
+
+    val quickSuggestions = listOf("OpenAI", "GoogleDeepMind", "karpathy", "AnthropicAI")
+
+    AlertDialog(
+        onDismissRequest = { if (!testing) onDismiss() },
+        containerColor = HermesColors.Surface,
+        title = {
+            Text(S.t2("X Bağlantı Merkezi", "X Connection Hub"), color = HermesColors.TextPrimary)
+        },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Bağlantı modu çipleri
+                Text(
+                    S.t2("Bağlantı Yöntemi", "Connection Method"),
+                    color = HermesColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val modes = listOf(
+                        XConnectionMode.AUTO to S.t2("Otomatik", "Auto"),
+                        XConnectionMode.RSS_BRIDGE to "RSS / RSSHub",
+                        XConnectionMode.X_API_V2 to "X API v2",
+                        XConnectionMode.MAC_BRIDGE to S.t2("Mac Köprüsü", "Mac Bridge"),
+                        XConnectionMode.LINK_ONLY to S.t2("Sadece Link", "Link Only"),
+                    )
+                    modes.forEach { (m, lbl) ->
+                        val sel = mode == m
+                        Surface(
+                            onClick = { mode = m },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (sel) HermesColors.Midground else HermesColors.SurfaceDim,
+                        ) {
+                            Text(
+                                lbl,
+                                color = if (sel) HermesColors.OnAccent else HermesColors.TextSecondary,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Takip edilen @handle hesapları
+                Text(
+                    S.t2("Takip Edilen X Hesapları (@kullanıcı)", "Followed X Handles"),
+                    color = HermesColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedTextField(
+                        value = handleInput,
+                        onValueChange = { handleInput = it },
+                        placeholder = { Text("@karpathy") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            XFeedConnector.normalizeXHandle(handleInput)?.let { norm ->
+                                if (norm !in handles) handles = handles + norm
+                                handleInput = ""
+                            }
+                        },
+                    ) {
+                        Text(S.t2("Ekle", "Add"), color = HermesColors.Midground)
+                    }
+                }
+                if (handles.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        handles.forEach { h ->
+                            Surface(
+                                onClick = { handles = handles - h },
+                                shape = RoundedCornerShape(14.dp),
+                                color = HermesColors.Midground.copy(alpha = 0.16f),
+                            ) {
+                                Text(
+                                    "@$h  ✕",
+                                    color = HermesColors.TextPrimary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        quickSuggestions.forEach { sug ->
+                            Surface(
+                                onClick = { if (sug !in handles) handles = handles + sug },
+                                shape = RoundedCornerShape(14.dp),
+                                color = HermesColors.SurfaceDim,
+                            ) {
+                                Text(
+                                    "+ @$sug",
+                                    color = HermesColors.TextSecondary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // RSS / RSSHub / Nitter köprü adresi
+                OutlinedTextField(
+                    value = rssBase,
+                    onValueChange = { rssBase = it },
+                    label = { Text(S.t2("RSS / RSSHub / Nitter Köprü URL", "RSS / RSSHub / Nitter Bridge URL")) },
+                    placeholder = { Text("https://rsshub.app veya https://xcancel.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "RSSHub" to "https://rsshub.app",
+                        "XCancel" to "https://xcancel.com",
+                    ).forEach { (lbl, preset) ->
+                        Surface(
+                            onClick = { rssBase = preset },
+                            shape = RoundedCornerShape(12.dp),
+                            color = HermesColors.SurfaceDim,
+                        ) {
+                            Text(
+                                lbl,
+                                color = HermesColors.Midground,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Özel JSON veya RSS/Atom Akış URL'leri
+                OutlinedTextField(
+                    value = customUrlText,
+                    onValueChange = { customUrlText = it },
+                    label = { Text(S.t2("Özel Akış URL (JSON / RSS, satır başına 1)", "Custom Feed URLs (JSON/RSS)")) },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                // X API v2 Bearer Token (Tink AEAD şifreli)
+                OutlinedTextField(
+                    value = bearerToken,
+                    onValueChange = { bearerToken = it },
+                    label = { Text(S.t2("X API v2 Bearer Token (opsiyonel)", "X API v2 Bearer Token (optional)")) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    leadingIcon = {
+                        Icon(Icons.Default.Lock, null, tint = HermesColors.Online, modifier = Modifier.size(16.dp))
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    S.t2(
+                        "Anahtarlar Google Tink AES256-GCM + Android Keystore ile şifrelenir.",
+                        "Tokens are encrypted with Google Tink AES256-GCM + Android Keystore.",
+                    ),
+                    color = HermesColors.TextFaint,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+
+                if (statusText.isNotBlank()) {
+                    Surface(
+                        color = HermesColors.SurfaceDim,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            statusText,
+                            color = HermesColors.TextPrimary,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = { onAskHermesDigest(handles) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.AutoAwesome, null, tint = HermesColors.Online, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        S.t2("Hermes Mac'e Bu Hesaplardan X Özeti Çektir", "Ask Hermes Mac for Digest"),
+                        color = HermesColors.Online,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !testing,
+                onClick = {
+                    testing = true
+                    statusText = "Bağlantı test ediliyor…"
+                    val customUrls = customUrlText.lines().map { it.trim() }.filter { it.startsWith("http") }
+                    val next = initialConfig.copy(
+                        mode = mode,
+                        handles = handles,
+                        rssBridgeBaseUrl = rssBase.trim(),
+                        customFeedUrls = customUrls,
+                        xApiBearerToken = bearerToken.trim(),
+                    )
+                    onSaveAndSync(next) { msg ->
+                        testing = false
+                        statusText = msg
+                    }
+                },
+            ) {
+                if (testing) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(S.t2("Kaydet ve Test Et", "Save & Test"), color = HermesColors.Midground)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !testing, onClick = onDismiss) {
+                Text(S.t2("Kapat", "Close"), color = HermesColors.TextSecondary)
+            }
+        },
+    )
 }
 
 @Composable
@@ -438,7 +1016,6 @@ private fun FeedItemCard(
             .border(1.dp, HermesColors.Border, MaterialTheme.shapes.large)
             .padding(14.dp),
     ) {
-        // Üst satır: Avatar + Yazar + @handle + Zaman + Kaynak etiketi
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
@@ -499,7 +1076,7 @@ private fun FeedItemCard(
             )
         }
 
-        if (item.summary.isNotBlank()) {
+        if (item.summary.isNotBlank() && item.summary != item.title) {
             Spacer(Modifier.height(4.dp))
             Text(
                 text = item.summary,
@@ -508,7 +1085,6 @@ private fun FeedItemCard(
             )
         }
 
-        // Genişletilebilir Zincir / Tam Metin
         if (item.threadText.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             AnimatedVisibility(visible = threadExpanded) {
@@ -528,8 +1104,8 @@ private fun FeedItemCard(
                 }
             }
             Text(
-                text = if (threadExpanded) S.t2("Zinciri gizle ▲", "Hide thread ▲")
-                else S.t2("Zincirin tamamını oku ▼", "Read full thread ▼"),
+                text = if (threadExpanded) S.t2("Detayı gizle ▲", "Hide details ▲")
+                else S.t2("Zincir / Alıntıyı oku ▼", "Read thread / quote ▼"),
                 color = HermesColors.Midground,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
@@ -540,7 +1116,6 @@ private fun FeedItemCard(
             )
         }
 
-        // Coil 3 Medya Şeridi (photo / video / gif)
         if (item.imageUrls.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             val primaryUrl = item.imageUrls.first()
@@ -603,7 +1178,6 @@ private fun FeedItemCard(
 
         Spacer(Modifier.height(8.dp))
 
-        // Aksiyon Satırı: Kaydet | Sohbete Aktar | Kaynak | Gizle
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
