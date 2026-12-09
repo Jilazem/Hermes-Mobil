@@ -1,9 +1,6 @@
 package com.hermes.mobile.data
 
 import android.content.Context
-import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -289,30 +286,30 @@ private const val KEY_ACTIVE = "active_id"
  */
 const val PHONE_BRIDGE_LAN_PORT = 9180
 
-class ServerProfileStore(context: Context) {
+class ServerProfileStore(
+    private val secrets: SecretStore,
+) {
+    constructor(context: Context) : this(
+        secrets = SecretStore.shared(context).also { store ->
+            // Yükseltmede mevcut telefon profili ve token'ı kayıpsız olarak Tink+DataStore'a taşınır.
+            store.migrateLegacyEncryptedPrefs(
+                context = context,
+                legacyPrefsName = PREFS_FILE,
+                namespace = SECRET_NAMESPACE,
+                keys = listOf(KEY_PROFILES, KEY_ACTIVE),
+            )
+        },
+    )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    private val prefs: SharedPreferences = run {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            PREFS_FILE,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    }
-
     fun list(): List<ServerProfile> {
-        val raw = prefs.getString(KEY_PROFILES, null) ?: return emptyList()
+        val raw = secrets.getString(SECRET_NAMESPACE, KEY_PROFILES) ?: return emptyList()
         return runCatching { json.decodeFromString<List<ServerProfile>>(raw) }.getOrDefault(emptyList())
     }
 
     fun save(profiles: List<ServerProfile>) {
-        prefs.edit().putString(KEY_PROFILES, json.encodeToString(profiles)).apply()
+        secrets.putString(SECRET_NAMESPACE, KEY_PROFILES, json.encodeToString(profiles))
     }
 
     fun upsert(profile: ServerProfile) {
@@ -331,15 +328,20 @@ class ServerProfileStore(context: Context) {
         if (activeId() == id) setActiveId(list().firstOrNull()?.id)
     }
 
-    fun activeId(): String? = prefs.getString(KEY_ACTIVE, null)
+    fun activeId(): String? = secrets.getString(SECRET_NAMESPACE, KEY_ACTIVE)
 
     fun setActiveId(id: String?) {
-        prefs.edit().apply { if (id == null) remove(KEY_ACTIVE) else putString(KEY_ACTIVE, id) }.apply()
+        if (id == null) secrets.remove(SECRET_NAMESPACE, KEY_ACTIVE)
+        else secrets.putString(SECRET_NAMESPACE, KEY_ACTIVE, id)
     }
 
     fun active(): ServerProfile? {
         val profiles = list()
         return profiles.firstOrNull { it.id == activeId() } ?: profiles.firstOrNull()
+    }
+
+    companion object {
+        private const val SECRET_NAMESPACE = "server_profiles"
     }
 }
 

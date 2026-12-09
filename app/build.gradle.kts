@@ -8,15 +8,15 @@ plugins {
 
 android {
     namespace = "com.hermes.mobile"
-    compileSdk = 35
+    compileSdk = 36
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.hermes.mobile"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 64
-        versionName = "8.0.0"
+        targetSdk = 36
+        versionCode = 65
+        versionName = "9.0.0"
         vectorDrawables { useSupportLibrary = true }
         // Proof screens can only be launched externally in an explicit local test build.
         manifestPlaceholders["hermesProofExported"] = providers.gradleProperty("hermesProofScreens").getOrElse("false")
@@ -139,6 +139,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+    // v9 Paket 1B: Google Tink AEAD (AES256-GCM + Android Keystore) — EncryptedSharedPreferences halefi
+    implementation("com.google.crypto.tink:tink-android:1.15.0")
+    // Yalnız tek seferlik eski cihaz verisi göçü (SecretStore.migrateLegacyEncryptedPrefs) için korunur.
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
     // v9 Temel Altyapı: Room + FTS yerel bellek (Akış + 2+1 Proje Ağacı) & Coil 3 görsel önbelleği

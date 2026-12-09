@@ -26,3 +26,9 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
+
+# Google Tink AEAD (SecretStore v9)
+-keep class com.google.crypto.tink.** { *; }
+-dontwarn com.google.crypto.tink.**
+-dontwarn javax.annotation.**
+-dontwarn com.google.errorprone.annotations.**

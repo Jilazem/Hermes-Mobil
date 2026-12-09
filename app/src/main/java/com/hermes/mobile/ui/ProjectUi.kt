@@ -533,7 +533,7 @@ fun ProjectEditorDialog(
                     maxLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (isEdit && existing != null && onRequestDelete != null) {
+                if (existing != null && onRequestDelete != null) {
                     Spacer(Modifier.height(2.dp))
                     TextButton(
                         onClick = { onRequestDelete(existing) },

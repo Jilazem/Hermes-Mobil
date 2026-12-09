@@ -439,7 +439,7 @@ class ProjectRepository(
 
         /** Mac'ten ilk kez gelen projeyi adına ve klasör yoluna göre akıllı alana yerleştirir. */
         fun inferDomain(name: String, workspacePath: String = ""): String {
-            val hay = ("$name $workspacePath").lowercase(Locale("tr", "TR"))
+            val hay = ("$name $workspacePath").lowercase(Locale.forLanguageTag("tr-TR"))
             return when {
                 listOf("bilirkişi", "bilirkisi", "kamulaştırma", "kamulastirma", "adliye", "mahkeme", "icra", "kira", "rapor", "dava", "tapu").any { it in hay } -> "Adliye"
                 listOf("video", "viral", "minimax", "medya", "film", "shorts", "reels", "studio", "kurg", "sinema").any { it in hay } -> "Medya"
