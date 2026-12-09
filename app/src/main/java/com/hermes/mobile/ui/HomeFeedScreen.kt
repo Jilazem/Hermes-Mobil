@@ -403,12 +403,13 @@ fun HomeFeedScreen(
                     }
                 } else {
                     items(feed, key = { "home-${it.key}" }) { row ->
-                        val assignedProjectName = ProjectRepository.resolveProjectIdForSession(
+                        val assignedProjectName = ProjectRepository.badgeLabelForSession(
                             sessionKeys = listOf(row.dbId, row.liveId, row.key),
                             sessionCwd = cwdOf(row),
                             sessionMap = sessionProjectMap,
                             projects = projects,
-                        )?.let { projectNameById[it] }
+                            projectNameById = projectNameById,
+                        )
                         if (viewMode == HomeViewMode.Stream) {
                             StreamItemCard(
                                 row = row,
@@ -554,8 +555,17 @@ fun HomeFeedScreen(
         }
 
         // ── Her zaman hazır soru kutusu ────────────────────────────────────
+        val activeTargetLabel = remember(selectedProjectId, selectedDomain, projectNameById) {
+            selectedProjectId?.let { projectNameById[it] }
+                ?: selectedDomain.takeIf { it != PROJECT_DOMAIN_ALL }
+        }
         AskBar(
             draft = draft,
+            placeholder = if (activeTargetLabel != null) {
+                S.t2("$activeTargetLabel içinde yeni konu başlat…", "Start new topic in $activeTargetLabel…")
+            } else {
+                S.t2("Hermes'e sor — yeni konu başlat", "Ask Hermes — start a new topic")
+            },
             onDraft = { draft = it },
             onSend = {
                 val t = draft.trim()
@@ -888,6 +898,7 @@ private fun Badge(text: String, color: Color) {
 @Composable
 private fun AskBar(
     draft: String,
+    placeholder: String = S.t2("Hermes'e sor — yeni konu başlat", "Ask Hermes — start a new topic"),
     onDraft: (String) -> Unit,
     onSend: () -> Unit,
     onVoice: () -> Unit,
@@ -906,7 +917,7 @@ private fun AskBar(
             value = draft,
             onValueChange = onDraft,
             modifier = Modifier.weight(1f),
-            placeholder = { Text(S.t2("Hermes'e sor — yeni konu başlat", "Ask Hermes — start a new topic")) },
+            placeholder = { Text(placeholder) },
             maxLines = 4,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { onSend() }),

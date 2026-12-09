@@ -907,7 +907,10 @@ private fun HermesApp(
     val sessionProjectMap by projectRepo.observeSessionMap().collectAsStateWithLifecycle(initialValue = emptyMap())
     var selectedDomain by rememberSaveable { mutableStateOf(PROJECT_DOMAIN_ALL) }
     var selectedProjectId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingProjectIdForNewChat by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeNewChatTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(showHome) {
+        if (showHome) activeNewChatTargetId = null
+    }
     var projectsSyncing by remember { mutableStateOf(false) }
     // Triple(domain, parentProject, existingToEdit)
     var projectEditorState by remember { mutableStateOf<Triple<String, ProjectEntity?, ProjectEntity?>?>(null) }
@@ -936,13 +939,6 @@ private fun HermesApp(
         if (chat.connection is com.hermes.mobile.data.ConnectionState.Open) {
             syncProjectsFromMac(showToast = false)
         }
-    }
-
-    LaunchedEffect(chat.storedSessionId, chat.sessionId, pendingProjectIdForNewChat) {
-        val targetPid = pendingProjectIdForNewChat ?: return@LaunchedEffect
-        val sid = chat.storedSessionId?.takeIf { it.isNotBlank() } ?: chat.sessionId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        projectRepo.assignSession(sid, targetPid)
-        pendingProjectIdForNewChat = null
     }
     // Tur-11: sesli mesaj durumu (kayıt sayacı + seslendirme fazı) ve sesle
     // yazılan metin. HermesApp gövdesinde toplanıyor: ChatScreen çağrısı bu
@@ -1419,11 +1415,13 @@ private fun HermesApp(
                         liveSending = live.sending,
                         activeProfileName = activeHermesProfile,
                         onNewChat = {
+                            activeNewChatTargetId = null
                             drawerScope.launch { drawerState.close() }
                             tab = Tab.Chat; showHome = false
                             chatViewModel.newSession()
                         },
                         onPick = { row ->
+                            activeNewChatTargetId = null
                             tab = Tab.Chat; showHome = false
                             drawerScope.launch { drawerState.close() }
                             // Seçim = YERİNDE oturum değişimi (rota yok).
@@ -1602,11 +1600,13 @@ private fun HermesApp(
                         profile = state.active,
                         cronSessions = state.sessions,
                         onTransferToChat = { prompt ->
+                            activeNewChatTargetId = null
                             chatViewModel.startNewChatAndSend(prompt)
                             tab = Tab.Chat
                             showHome = false
                         },
                         onOpenCronSession = { sid, title ->
+                            activeNewChatTargetId = null
                             chatViewModel.continueSession(sid, sid, title)
                             tab = Tab.Chat
                             showHome = false
@@ -1646,6 +1646,7 @@ private fun HermesApp(
                             },
                             showSystemAndSubagents = settings.showSystemAndSubagentsInFeed,
                             onOpen = { row ->
+                                activeNewChatTargetId = null
                                 chatViewModel.continueSession(
                                     liveId = row.liveId.ifBlank { row.dbId },
                                     dbId = row.dbId.ifBlank { row.liveId },
@@ -1655,7 +1656,11 @@ private fun HermesApp(
                             },
                             onNewChat = { text ->
                                 val activeProj = selectedProjectId?.let { pid -> projects.firstOrNull { it.id == pid } }
-                                pendingProjectIdForNewChat = activeProj?.id
+                                // Seçili proje varsa ona, yoksa seçili alan çipine ("domain:Yazılım") kesin bağla.
+                                val targetId = activeProj?.id
+                                    ?: selectedDomain.takeIf { it != PROJECT_DOMAIN_ALL }?.let(ProjectRepository::domainTargetId)
+                                activeNewChatTargetId = targetId
+                                chatViewModel.pendingProjectCwd = null
                                 if (activeProj != null) {
                                     val ctx = ProjectRepository.contextFor(activeProj, projects)
                                     chatViewModel.pendingProjectCwd = ctx.workspacePath.takeIf { it.isNotBlank() }
@@ -1667,8 +1672,16 @@ private fun HermesApp(
                                         chatViewModel.selectModel(parts[0], parts[1])
                                     }
                                 }
-                                if (text.isNotBlank()) chatViewModel.startNewChatAndSend(text)
-                                else chatViewModel.newSession()
+                                val bindNewSession: ((String) -> Unit)? = targetId?.let { tid ->
+                                    { newSid ->
+                                        projectScope.launch {
+                                            projectRepo.assignSession(newSid, tid)
+                                            if (activeNewChatTargetId == tid) activeNewChatTargetId = null
+                                        }
+                                    }
+                                }
+                                if (text.isNotBlank()) chatViewModel.startNewChatAndSend(text, onSessionCreated = bindNewSession)
+                                else chatViewModel.newSession(onSessionCreated = bindNewSession)
                                 showHome = false
                             },
                             onVoice = { if (onNeedMic()) jarvisOpen = true },
@@ -1681,6 +1694,7 @@ private fun HermesApp(
                             onTogglePin = { row -> viewModel.togglePin(row.dbId.ifBlank { row.liveId }) },
                             onArchive = { row -> viewModel.setArchived(row.dbId.ifBlank { row.liveId }, true) },
                             onCzip = { row ->
+                                activeNewChatTargetId = null
                                 chatViewModel.czipContinue(row.dbId.ifBlank { row.liveId }, row.title)
                                 showHome = false
                             },
@@ -1693,7 +1707,13 @@ private fun HermesApp(
                             selectedProjectId = selectedProjectId,
                             projectsSyncing = projectsSyncing,
                             onSyncProjects = { syncProjectsFromMac(showToast = true) },
-                            onSelectDomain = { selectedDomain = it },
+                            onSelectDomain = { dom ->
+                                selectedDomain = dom
+                                val selProj = selectedProjectId?.let { pid -> projects.firstOrNull { it.id == pid } }
+                                if (dom == PROJECT_DOMAIN_ALL || (selProj != null && !selProj.domain.equals(dom, ignoreCase = true))) {
+                                    selectedProjectId = null
+                                }
+                            },
                             onSelectProject = { pid ->
                                 selectedProjectId = pid
                                 projectScope.launch {
@@ -1718,8 +1738,7 @@ private fun HermesApp(
                             },
                             onStartProjectChat = { proj ->
                                 val ctx = ProjectRepository.contextFor(proj, projects)
-                                pendingProjectIdForNewChat = proj.id
-                                chatViewModel.newSession()
+                                activeNewChatTargetId = proj.id
                                 chatViewModel.pendingProjectCwd = ctx.workspacePath.takeIf { it.isNotBlank() }
                                 if (ctx.defaultProfile.isNotBlank()) {
                                     chatViewModel.selectedProfileValue = ctx.defaultProfile
@@ -1728,6 +1747,14 @@ private fun HermesApp(
                                     val parts = ctx.defaultModel.split('/', limit = 2)
                                     chatViewModel.selectModel(parts[0], parts[1])
                                 }
+                                chatViewModel.newSession(
+                                    onSessionCreated = { newSid ->
+                                        projectScope.launch {
+                                            projectRepo.assignSession(newSid, proj.id)
+                                            if (activeNewChatTargetId == proj.id) activeNewChatTargetId = null
+                                        }
+                                    },
+                                )
                                 showHome = false
                             },
                             cwdOf = { row -> restById[row.dbId]?.cwd ?: restById[row.liveId]?.cwd },
@@ -1859,11 +1886,11 @@ private fun HermesApp(
                         onOpenWebDashboard = {
                             appContext.startActivity(HermesWebAppActivity.intent(appContext,chat.storedSessionId ?: chat.sessionId))
                         },
-                        projectBreadcrumb = remember(chat.storedSessionId, chat.sessionId, pendingProjectIdForNewChat, sessionProjectMap, projects, restById) {
+                        projectBreadcrumb = remember(chat.storedSessionId, chat.sessionId, activeNewChatTargetId, sessionProjectMap, projects, restById) {
                             val sid = chat.storedSessionId?.takeIf { it.isNotBlank() } ?: chat.sessionId
                             val sessCwd = sid?.let { restById[it]?.cwd }
                             ProjectRepository.breadcrumbFor(sid, sessionProjectMap, projects, sessCwd)?.formatted()
-                                ?: ProjectRepository.breadcrumbForProject(pendingProjectIdForNewChat, projects)?.formatted()
+                                ?: ProjectRepository.breadcrumbForProject(activeNewChatTargetId, projects)?.formatted()
                         },
                         onAssignProject = {
                             val sid = chat.storedSessionId?.takeIf { it.isNotBlank() } ?: chat.sessionId

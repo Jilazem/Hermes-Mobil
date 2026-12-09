@@ -213,4 +213,75 @@ class ProjectRepositoryTest {
         )
         assertEquals("Adliye › BİLİRKİŞİ RAPORLARI", crumb?.formatted())
     }
+
+    @Test
+    fun paylasimliKokKlasorIliskisizSohbetiYutmazVeAlanEtiketiDogruFiltrelenir() = runBlocking {
+        val mac = FakeMacProjectsPort(
+            listOf(
+                RemoteProjectDto(
+                    id = "p_d1af63cb",
+                    name = "KAMULAŞTIRMA RAPORLARI",
+                    primaryPath = "/Volumes/EX/007-HERMES-M4-LIVE/01-CALISMA",
+                ),
+                RemoteProjectDto(
+                    id = "p_263038af",
+                    name = "BİLİRKİŞİ RAPORLARI",
+                    primaryPath = "/Volumes/EX/007-HERMES-M4-LIVE/01-CALISMA/01-BİLİRKİŞİ RAPORLARI",
+                ),
+                RemoteProjectDto(
+                    id = "p_eb667a43",
+                    name = "Minimax H3 1,5",
+                    primaryPath = "/Volumes/EX",
+                ),
+            )
+        )
+        repo.syncWithRemote(mac)
+        val projects = repo.observeProjects().first()
+
+        // 1. Atanmamış yeni sohbet ("V") Mac'in varsayılan çalışma dizininden (01-CALISMA) açılsa bile
+        // KAMULAŞTIRMA RAPORLARI veya Minimax tarafından yutulmamalı!
+        val unassigned = ProjectRepository.resolveProjectIdForSession(
+            sessionKeys = listOf("s-v"),
+            sessionCwd = "/Volumes/EX/007-HERMES-M4-LIVE/01-CALISMA",
+            sessionMap = emptyMap(),
+            projects = projects,
+        )
+        assertNull(unassigned)
+
+        // 2. Yazılım alanında açılan "V" sohbeti domain:Yazılım olarak atanınca yalnız Yazılım'da görünür
+        repo.assignSession("s-v", ProjectRepository.domainTargetId("Yazılım"))
+        val map = repo.observeSessionMap().first()
+
+        val inYazilim = ProjectRepository.filterByProject(
+            items = listOf("s-v"),
+            sessionKeysOf = { listOf(it) },
+            sessionMap = map,
+            projects = projects,
+            selectedDomain = "Yazılım",
+            selectedProjectId = null,
+            sessionCwdOf = { "/Volumes/EX/007-HERMES-M4-LIVE/01-CALISMA" },
+        )
+        assertEquals(listOf("s-v"), inYazilim)
+
+        val inAdliye = ProjectRepository.filterByProject(
+            items = listOf("s-v"),
+            sessionKeysOf = { listOf(it) },
+            sessionMap = map,
+            projects = projects,
+            selectedDomain = "Adliye",
+            selectedProjectId = null,
+            sessionCwdOf = { "/Volumes/EX/007-HERMES-M4-LIVE/01-CALISMA" },
+        )
+        assertTrue(inAdliye.isEmpty())
+
+        val badge = ProjectRepository.badgeLabelForSession(
+            sessionKeys = listOf("s-v"),
+            sessionCwd = "/Volumes/EX/007-HERMES-M4-LIVE/01-CALISMA",
+            sessionMap = map,
+            projects = projects,
+            projectNameById = projects.associate { it.id to it.name },
+        )
+        assertEquals("Yazılım", badge)
+        assertEquals("Yazılım", ProjectRepository.breadcrumbFor("s-v", map, projects)?.formatted())
+    }
 }

@@ -1204,6 +1204,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile
     private var sessionGeneration = 0L
 
+    /** Yeni oluşturulan oturumun kimliği kesinleştiğinde bir kez çalışan nesil-bağlı geri çağrı. */
+    @Volatile
+    private var pendingCreatedCallback: Pair<Long, (String) -> Unit>? = null
+
+    private fun deliverSessionCreated(generation: Long, storedId: String) {
+        if (storedId.isBlank()) return
+        val cb = pendingCreatedCallback
+        if (cb != null && cb.first == generation) {
+            pendingCreatedCallback = null
+            cb.second(storedId)
+        }
+    }
+
     /**
      * Kısayoldan/asistan hareketinden gelen eylem: "voice" | "driving" | "new".
      * ViewModel'de duruyor çünkü Activity kısayolla **yeniden** yaratılabiliyor;
@@ -1397,7 +1410,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "Gönderirken oturum değişti; mesajı seçtiğiniz konuşmada tekrar gönderin"
         }
         _state.update { it.copy(sessionId = sid, storedSessionId = gw.storedSessionId(sid)) }
-        onSessionChanged?.invoke(gw.storedSessionId(sid))
+        val stored = gw.storedSessionId(sid)
+        onSessionChanged?.invoke(stored)
+        if (existing == null && current.storedSessionId == null) {
+            deliverSessionCreated(sessionGeneration, stored)
+        }
         return sid
     }
 
@@ -2743,6 +2760,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     _sessionProfile.value = profileArg
                     _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }
                     onSessionChanged?.invoke(binding.storedId)
+                    deliverSessionCreated(entry.generation, binding.storedId)
                     applyPreferredModel(gw, binding.runtimeId)
                     binding.runtimeId
                 } else {
@@ -3019,10 +3037,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * Bağlantı yoksa ekran temiz kalır (ilk gönderim oturumu yine kurar) ama
      * kullanıcıya sessiz kalmak yasak: hata notice olarak yazılır.
      */
-    fun newSession() {
+    fun newSession(onSessionCreated: ((String) -> Unit)? = null) {
         val wasBusy = _state.value.agentBusy
         sessionGeneration++
         val myGen = sessionGeneration
+        pendingCreatedCallback = onSessionCreated?.let { myGen to it }
         outbox.clear()
         modelSelectionJob?.cancel()
         reasoningChoiceJob?.cancel()
@@ -3076,6 +3095,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 _sessionProfile.value = profileArg
                 _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }
                 onSessionChanged?.invoke(binding.storedId)
+                deliverSessionCreated(myGen, binding.storedId)
                 DiagLog.i(
                     "ws",
                     "yeni oturum hazır: runtime=${binding.runtimeId} stored=${binding.storedId} " +
@@ -3100,15 +3120,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * tamamen engeller. Önce taze `session.create` tamamlanır, yeni kimliğin eski oturumla
      * çakışmadığı doğrulanır, mesaj YALNIZCA yeni oturuma gönderilir.
      */
-    fun startNewChatAndSend(text: String) {
+    fun startNewChatAndSend(text: String, onSessionCreated: ((String) -> Unit)? = null) {
         val body = text.trim()
         if (body.isEmpty()) {
-            newSession()
+            newSession(onSessionCreated)
             return
         }
         val forbiddenIds = setOfNotNull(_state.value.sessionId, _state.value.storedSessionId)
         sessionGeneration++
         val myGen = sessionGeneration
+        pendingCreatedCallback = onSessionCreated?.let { myGen to it }
         outbox.clear()
         modelSelectionJob?.cancel()
         reasoningChoiceJob?.cancel()
@@ -3202,6 +3223,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 _sessionProfile.value = profileArg
                 _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }
                 onSessionChanged?.invoke(binding.storedId)
+                deliverSessionCreated(myGen, binding.storedId)
                 applyPreferredModel(gw, binding.runtimeId)
                 submitConversationPrompt(gw, binding.runtimeId, body)
                 DiagLog.i("ws", "izole yeni sohbet gönderildi: runtime=${binding.runtimeId} stored=${binding.storedId}")
@@ -3238,6 +3260,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun continueSession(liveId: String, dbId: String, title: String, banner: String? = null, agentProfile: String? = null) {
         sessionGeneration++
+        pendingCreatedCallback = null
         outbox.clear()
         newSessionJob?.cancel()
         modelSelectionJob?.cancel()

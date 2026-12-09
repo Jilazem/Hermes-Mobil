@@ -430,7 +430,14 @@ class ProjectRepository(
     }
 
     companion object {
+        private const val DOMAIN_PREFIX = "domain:"
+
         fun isMacProjectId(id: String): Boolean = id.startsWith("p_")
+
+        fun domainTargetId(domain: String): String = DOMAIN_PREFIX + normalizeDomain(domain)
+
+        fun parseDomainTarget(targetId: String?): String? =
+            targetId?.takeIf { it.startsWith(DOMAIN_PREFIX) }?.removePrefix(DOMAIN_PREFIX)?.takeIf { it.isNotBlank() }
 
         fun normalizeDomain(domain: String): String {
             val clean = domain.trim()
@@ -450,9 +457,34 @@ class ProjectRepository(
         }
 
         /**
-         * Bir oturumun bağlı olduğu projeyi çözer:
-         * 1. Önce kullanıcının elle atadığı `sessionMap[sessionId]`,
-         * 2. Yoksa Mac'teki `projects_db.project_for_path` ile aynı en uzun `cwd` önek eşlemesi.
+         * Bir proje klasörünün otomatik `cwd` eşlemesine uygun (münhasır yaprak klasör)
+         * olup olmadığını denetler.
+         *
+         * Sığ kök dizinler (`/Volumes/EX`, `/Users/...`) veya başka bir projenin üst
+         * klasörü olan paylaşımlı çalışma kökleri (ör. Mac gateway'in varsayılan açılış
+         * dizini `/Volumes/EX/.../01-CALISMA`) ilişkisiz sohbetleri yutmaması için
+         * otomatik `cwd` eşlemesine dahil edilmez; bu projelere sohbetler yalnızca açık
+         * atamayla (`session_project_map`) bağlanır.
+         */
+        internal fun isExclusiveWorkspaceFolder(
+            folderPath: String,
+            allNormalizedFolders: List<String>,
+        ): Boolean {
+            val norm = folderPath.trim().trimEnd('/', '\\').lowercase(Locale.ROOT)
+            if (norm.isBlank()) return false
+            val segments = norm.split('/', '\\').filter { it.isNotBlank() }
+            if (segments.size < 3) return false
+            val isAncestorOfAnother = allNormalizedFolders.any { other ->
+                other.length > norm.length &&
+                    (other.startsWith("$norm/") || other.startsWith("$norm\\"))
+            }
+            return !isAncestorOfAnother
+        }
+
+        /**
+         * Bir oturumun bağlı olduğu proje veya alan etiketini (`projectId` veya `"domain:<Alan>"`) çözer:
+         * 1. Önce kullanıcının açık ataması (`sessionMap[sessionId]`) — her zaman kazanır.
+         * 2. Yoksa yalnız münhasır (paylaşımlı kök olmayan) proje klasörleriyle en uzun `cwd` önek eşlemesi.
          */
         fun resolveProjectIdForSession(
             sessionKeys: List<String>,
@@ -468,14 +500,30 @@ class ProjectRepository(
             val cleanCwd = sessionCwd?.trim()?.trimEnd('/', '\\').orEmpty()
             if (cleanCwd.isBlank()) return null
             val normCwd = cleanCwd.lowercase(Locale.ROOT)
+            val allNormFolders = projects
+                .map { it.workspacePath.trim().trimEnd('/', '\\').lowercase(Locale.ROOT) }
+                .filter { it.isNotBlank() }
             return projects
-                .filter { it.workspacePath.isNotBlank() }
+                .filter { isExclusiveWorkspaceFolder(it.workspacePath, allNormFolders) }
                 .map { it to it.workspacePath.trim().trimEnd('/', '\\').lowercase(Locale.ROOT) }
                 .filter { (_, folder) ->
                     normCwd == folder || normCwd.startsWith("$folder/") || normCwd.startsWith("$folder\\")
                 }
                 .maxByOrNull { (_, folder) -> folder.length }
                 ?.first?.id
+        }
+
+        /** Kart üzerinde gösterilecek proje veya alan etiketini çözer. */
+        fun badgeLabelForSession(
+            sessionKeys: List<String>,
+            sessionCwd: String?,
+            sessionMap: Map<String, String>,
+            projects: List<ProjectEntity>,
+            projectNameById: Map<String, String>,
+        ): String? {
+            val resolved = resolveProjectIdForSession(sessionKeys, sessionCwd, sessionMap, projects) ?: return null
+            parseDomainTarget(resolved)?.let { return it }
+            return projectNameById[resolved]
         }
 
         fun breadcrumbFor(
@@ -485,8 +533,11 @@ class ProjectRepository(
             sessionCwd: String? = null,
         ): ProjectBreadcrumb? {
             val keys = listOfNotNull(sessionId?.takeIf { it.isNotBlank() })
-            val projectId = resolveProjectIdForSession(keys, sessionCwd, sessionMap, projects) ?: return null
-            return breadcrumbForProject(projectId, projects)
+            val resolved = resolveProjectIdForSession(keys, sessionCwd, sessionMap, projects) ?: return null
+            parseDomainTarget(resolved)?.let { dom ->
+                return ProjectBreadcrumb(domain = dom, parentName = null, projectName = "", projectId = resolved)
+            }
+            return breadcrumbForProject(resolved, projects)
         }
 
         fun breadcrumbForProject(
@@ -494,6 +545,9 @@ class ProjectRepository(
             projects: List<ProjectEntity>,
         ): ProjectBreadcrumb? {
             if (projectId.isNullOrBlank()) return null
+            parseDomainTarget(projectId)?.let { dom ->
+                return ProjectBreadcrumb(domain = dom, parentName = null, projectName = "", projectId = projectId)
+            }
             val byId = projects.associateBy { it.id }
             val project = byId[projectId] ?: return null
             val parent = project.parentProjectId?.let { byId[it] }
@@ -519,8 +573,8 @@ class ProjectRepository(
         }
 
         /**
-         * Verilen alan (domain) veya seçili proje/alt-projeye ait tüm geçerli proje ID'lerini çözer.
-         * Üst proje seçiliyse alt-projelerindeki sohbetleri de kapsar.
+         * Verilen alan (domain) veya seçili proje/alt-projeye ait tüm geçerli hedef ID'leri çözer.
+         * Alan seçiliyse o alandaki tüm projeler + `"domain:<Alan>"` etiketli sohbetler eşleşir.
          */
         fun matchingProjectIds(
             projects: List<ProjectEntity>,
@@ -537,10 +591,12 @@ class ProjectRepository(
                 }
             }
             if (selectedDomain != PROJECT_DOMAIN_ALL) {
-                return projects
-                    .filter { it.domain.equals(selectedDomain, ignoreCase = true) }
-                    .map { it.id }
-                    .toSet()
+                return buildSet {
+                    add(domainTargetId(selectedDomain))
+                    projects
+                        .filter { it.domain.equals(selectedDomain, ignoreCase = true) }
+                        .forEach { add(it.id) }
+                }
             }
             return null
         }
