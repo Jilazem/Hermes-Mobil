@@ -74,11 +74,36 @@ class HermesAccessibilityService : AccessibilityService() {
                 AccessibilityEvent.TYPE_VIEW_FOCUSED
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
-                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             notificationTimeout = 100
         }
         DiagLog.i("a11y", "erişilebilirlik servisi bağlandı")
         refreshNotice(this)
+    }
+
+    /**
+     * Donanım Acil Durdurma (Kill Switch): başka uygulama ön plandayken bile
+     * 600 ms içinde 2 kez Ses Kısma tuşuna basıldığında aktif tüm otomasyonu keser.
+     * Daima `false` döner — kullanıcının normal ses kısma işlevini engellemez.
+     */
+    override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
+        val e = event ?: return false
+        val trippedNow = AgentKillSwitch.shared.onHardwareKeyEvent(
+            keyCode = e.keyCode,
+            action = e.action,
+            repeatCount = e.repeatCount,
+            nowMs = e.eventTime,
+        )
+        if (trippedNow) {
+            DiagLog.w("killswitch", "donanım çift ses-kısma ile acil durdurma tetiklendi (pkg=$lastPackage)")
+            runCatching {
+                val vib = getSystemService(android.os.Vibrator::class.java)
+                vib?.vibrate(android.os.VibrationEffect.createOneShot(180L, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+            refreshNotice(this)
+        }
+        return false
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -192,6 +217,9 @@ class HermesAccessibilityService : AccessibilityService() {
 
     /** `tap` / `long_press` — koordinat, metin ya da id. */
     fun tap(args: JsonObject, long: Boolean): FullControl.Outcome {
+        if (AgentKillSwitch.isTripped) {
+            return FullControl.fail("Acil durdurma (Kill Switch) aktif — dokunma engellendi.")
+        }
         val target = FullControl.parseTap(
             x = args.str("x"), y = args.str("y"),
             text = args.str("text"), id = args.str("id"),
@@ -320,6 +348,9 @@ class HermesAccessibilityService : AccessibilityService() {
 
     /** `swipe` — koordinat ya da yön kısayolu. */
     fun swipe(args: JsonObject): FullControl.Outcome {
+        if (AgentKillSwitch.isTripped) {
+            return FullControl.fail("Acil durdurma (Kill Switch) aktif — kaydırma engellendi.")
+        }
         val snap = snapshot()
         val size = snap?.let { FullControl.screenSize(it) }
         val w = size?.substringBefore('x')?.toIntOrNull() ?: 0
@@ -488,6 +519,9 @@ class HermesAccessibilityService : AccessibilityService() {
 
     /** `type` — odaklı/düzenlenebilir alana metin. */
     fun typeText(args: JsonObject): FullControl.Outcome {
+        if (AgentKillSwitch.isTripped) {
+            return FullControl.fail("Acil durdurma (Kill Switch) aktif — yazma engellendi.")
+        }
         val text = FullControl.inputText(args)
         if (text == null) return FullControl.fail("Yazılacak metin verilmedi.")
         val snap = snapshot() ?: return FullControl.fail("Ekran okunamadı.")
@@ -779,6 +813,7 @@ class HermesAccessibilityService : AccessibilityService() {
      * gibi kabuk/root yetkisi gerektirmiyor.
      */
     private fun press(x: Int, y: Int, durationMs: Long): Boolean {
+        if (AgentKillSwitch.isTripped) return false
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
         return dispatch(GestureDescription.Builder().addStroke(stroke).build(), 3)
@@ -786,6 +821,7 @@ class HermesAccessibilityService : AccessibilityService() {
 
     /** İki noktalı kaydırma jesti. */
     private fun drag(g: FullControl.Gesture): Boolean {
+        if (AgentKillSwitch.isTripped) return false
         val path = Path().apply {
             moveTo(g.x1.toFloat(), g.y1.toFloat())
             lineTo(g.x2.toFloat(), g.y2.toFloat())

@@ -73,6 +73,25 @@ class AgentKillSwitch {
     }
 
     /**
+     * Erişilebilirlik servisinin [android.accessibilityservice.AccessibilityService.onKeyEvent]
+     * geri çağrısı için saf (Android-bağımsız, test edilebilir) donanım tuş filtresi.
+     *
+     * Yalnızca ilk basış (`action == ACTION_DOWN (0)` ve `repeatCount == 0`) işlenir;
+     * ses kısmak için basılı tutmanın ürettiği tekrar olayları (`repeatCount > 0`) yok sayılır.
+     */
+    fun onHardwareKeyEvent(
+        keyCode: Int,
+        action: Int,
+        repeatCount: Int,
+        nowMs: Long,
+    ): Boolean {
+        if (keyCode != KEYCODE_VOLUME_DOWN || action != KEY_ACTION_DOWN || repeatCount != 0) {
+            return false
+        }
+        return onVolumeDownKey(nowMs)
+    }
+
+    /**
      * Sesli komut metninde acil durdurma ifadesi arar (TR/EN).
      * Yakalanırsa [KillSwitchSource.VOICE_COMMAND] ile tetikler.
      * @return ifade yakalandıysa true
@@ -153,6 +172,9 @@ class AgentKillSwitch {
 
     companion object {
         const val WINDOW_MS: Long = 600L
+        /** Android KeyEvent sabitleri — saf JVM birim testleri için yalın kopya. */
+        const val KEYCODE_VOLUME_DOWN: Int = 25
+        const val KEY_ACTION_DOWN: Int = 0
 
         /** TR + EN acil durdurma ifadeleri (normalize edilmiş, küçük harf). */
         val EMERGENCY_PHRASES: List<String> = listOf(

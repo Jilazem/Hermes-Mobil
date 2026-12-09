@@ -156,4 +156,23 @@ class AgentKillSwitchTest {
         threads.forEach { it.join() }
         assertTrue(killSwitch.isTripped)
     }
+
+    // ── Erişilebilirlik onKeyEvent donanım filtresi ───────────────────
+
+    @Test
+    fun donanimTusBasiliTutmaTekrarlariYanlisliklaTetiklemez() {
+        val ks = AgentKillSwitch()
+        assertFalse(ks.onHardwareKeyEvent(AgentKillSwitch.KEYCODE_VOLUME_DOWN, AgentKillSwitch.KEY_ACTION_DOWN, repeatCount = 0, nowMs = 1_000L))
+        // Sesi kısmak için basılı tutma repeatCount >= 1 üretir — tetiklememeli!
+        assertFalse(ks.onHardwareKeyEvent(AgentKillSwitch.KEYCODE_VOLUME_DOWN, AgentKillSwitch.KEY_ACTION_DOWN, repeatCount = 1, nowMs = 1_100L))
+        assertFalse(ks.onHardwareKeyEvent(AgentKillSwitch.KEYCODE_VOLUME_DOWN, AgentKillSwitch.KEY_ACTION_DOWN, repeatCount = 2, nowMs = 1_200L))
+        // ACTION_UP (1) ve farklı tuşlar (24 = VOLUME_UP) tetiklememeli
+        assertFalse(ks.onHardwareKeyEvent(AgentKillSwitch.KEYCODE_VOLUME_DOWN, action = 1, repeatCount = 0, nowMs = 1_250L))
+        assertFalse(ks.onHardwareKeyEvent(keyCode = 24, action = AgentKillSwitch.KEY_ACTION_DOWN, repeatCount = 0, nowMs = 1_300L))
+        assertFalse(ks.isTripped)
+        // 600 ms penceresi içinde ikinci gerçek ACTION_DOWN (repeatCount=0) tetiklemeli
+        assertTrue(ks.onHardwareKeyEvent(AgentKillSwitch.KEYCODE_VOLUME_DOWN, AgentKillSwitch.KEY_ACTION_DOWN, repeatCount = 0, nowMs = 1_450L))
+        assertTrue(ks.isTripped)
+        assertEquals(KillSwitchSource.VOLUME_DOWN_DOUBLE_TAP, ks.state.value.source)
+    }
 }
