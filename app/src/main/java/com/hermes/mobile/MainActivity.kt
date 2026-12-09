@@ -1602,8 +1602,7 @@ private fun HermesApp(
                         profile = state.active,
                         cronSessions = state.sessions,
                         onTransferToChat = { prompt ->
-                            chatViewModel.newSession()
-                            chatViewModel.send(prompt)
+                            chatViewModel.startNewChatAndSend(prompt)
                             tab = Tab.Chat
                             showHome = false
                         },
@@ -1657,7 +1656,6 @@ private fun HermesApp(
                             onNewChat = { text ->
                                 val activeProj = selectedProjectId?.let { pid -> projects.firstOrNull { it.id == pid } }
                                 pendingProjectIdForNewChat = activeProj?.id
-                                chatViewModel.newSession()
                                 if (activeProj != null) {
                                     val ctx = ProjectRepository.contextFor(activeProj, projects)
                                     chatViewModel.pendingProjectCwd = ctx.workspacePath.takeIf { it.isNotBlank() }
@@ -1669,7 +1667,8 @@ private fun HermesApp(
                                         chatViewModel.selectModel(parts[0], parts[1])
                                     }
                                 }
-                                if (text.isNotBlank()) chatViewModel.send(text)
+                                if (text.isNotBlank()) chatViewModel.startNewChatAndSend(text)
+                                else chatViewModel.newSession()
                                 showHome = false
                             },
                             onVoice = { if (onNeedMic()) jarvisOpen = true },

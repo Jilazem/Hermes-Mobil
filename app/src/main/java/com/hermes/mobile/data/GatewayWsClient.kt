@@ -257,6 +257,15 @@ class GatewayWsClient(
     val events: SharedFlow<GatewayEvent> = _events.asSharedFlow()
 
     /**
+     * Yeni sohbet başlatıldığında eski `?resume=<id>` niyetini eşzamanlı sıfırlar;
+     * olası bir ağ kopması/yeniden bağlanma anında soketin eski oturuma dönmesini engeller.
+     */
+    fun clearResumeTarget() {
+        freshWanted.set(true)
+        resumeWanted = null
+    }
+
+    /**
      * M1c: [fresh] → YENİ gateway oturumu niyeti (`?fresh=1`), [resumeId] →
      * saklı kimliğe dönüş (`?resume=<id>`). Açık/bağlanmakta olan soket varsa ve
      * ikisi de boşsa eski davranış korunur (hiçbir şey yapılmaz); niyet varsa

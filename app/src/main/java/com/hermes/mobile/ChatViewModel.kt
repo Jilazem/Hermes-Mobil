@@ -1193,7 +1193,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * gönder'e basıyor, hiçbir şey olmuyordu. Asansörde ya da hücre-Wi-Fi
      * geçişinde bu sürekli oluyor.
      */
-    private val outbox = mutableListOf<String>()
+    private val outbox = mutableListOf<com.hermes.mobile.data.OutboxEntry>()
+
+    /**
+     * Oturum değişim nesli (v9 oturum yalıtım koruyucusu): her `newSession`,
+     * `startNewChatAndSend` ve `continueSession` çağrısında artar. Eski neslin
+     * asenkron `newSessionJob`, `send` veya `outbox` akışı asla yeni/farklı bir
+     * sohbete mesaj yazamaz.
+     */
+    @Volatile
+    private var sessionGeneration = 0L
 
     /**
      * Kısayoldan/asistan hareketinden gelen eylem: "voice" | "driving" | "new".
@@ -1551,10 +1560,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        val sendGeneration = sessionGeneration
         // Bağlantı yoksa mesajı kaybetme: ekranda göster, kuyruğa al, bağlanınca
         // gönder. Yeniden bağlanma zaten kendiliğinden deneniyor.
         if (!online) {
-            outbox += label
+            val targetSid = _state.value.storedSessionId ?: _state.value.sessionId
+            outbox += com.hermes.mobile.data.OutboxEntry(
+                text = label,
+                targetSessionId = targetSid,
+                requireFreshSession = targetSid == null,
+                generation = sendGeneration,
+            )
             _state.update {
                 // Not tek: her mesajda yenisini eklemek yerine sayacı güncelle.
                 it.copy(
@@ -1585,7 +1601,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             runCatching {
+                // `newSession()` sürüyorsa önce bitmesini bekle; çift session.create yarışını önle.
+                newSessionJob?.join()
+                check(sessionGeneration == sendGeneration) {
+                    "Gönderirken oturum değişti; mesajı seçtiğiniz konuşmada tekrar gönderin"
+                }
                 val sid = ensureConversation(gw)
+                check(sessionGeneration == sendGeneration) {
+                    "Gönderirken oturum değişti; mesajı seçtiğiniz konuşmada tekrar gönderin"
+                }
                 // V5-1B: ekler gateway sözleşmesiyle iliştirilir —
                 // `image.attach_bytes` görseli sunucunun kendi görsel köküne
                 // yazar, `file.attach` gerçek `@file:` referansı döndürür.
@@ -2683,17 +2707,50 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         flushOutbox()
     }
 
-    /** Bağlantı kopukken birikenleri sırayla gönderir. */
+    /** Bağlantı kopukken birikenleri sırayla gönderir — yalnız hedef oturumu eşleşenleri. */
     private suspend fun flushOutbox() {
         if (outbox.isEmpty()) return
         val gw = client ?: return
         val queued = outbox.toList()
         outbox.clear()
+        var flushedAny = false
         for (i in queued.indices) {
-            val body = queued[i]
+            val entry = queued[i]
+            val st = _state.value
+            if (!com.hermes.mobile.data.SessionSendGuard.canFlushOutboxEntry(
+                    entry = entry,
+                    currentGeneration = sessionGeneration,
+                    currentSessionId = st.sessionId,
+                    currentStoredSessionId = st.storedSessionId,
+                )
+            ) {
+                DiagLog.w(
+                    "chat",
+                    "outbox oturum yalıtım engeli: eski/farklı oturuma mesaj sızması önlendi " +
+                        "(entryGen=${entry.generation}, curGen=$sessionGeneration, fresh=${entry.requireFreshSession})",
+                )
+                continue
+            }
             runCatching {
-                val sid = ensureConversation(gw)
-                submitConversationPrompt(gw, sid, body)
+                val sid = if (entry.requireFreshSession) {
+                    val profileArg = createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP)
+                        ?: activeProfile.takeIf { it.isNotBlank() }
+                    val cwdArg = pendingProjectCwd?.trim()?.takeIf { it.isNotBlank() }
+                    pendingProjectCwd = null
+                    val binding = gw.createSessionBinding(profile = profileArg, cwd = cwdArg)
+                    check(sessionGeneration == entry.generation) { "Oturum değişti" }
+                    profileArg?.let { agent -> profile?.let { agentBindings.remember(it.id, binding.storedId, agent) } }
+                    _sessionProfile.value = profileArg
+                    _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }
+                    onSessionChanged?.invoke(binding.storedId)
+                    applyPreferredModel(gw, binding.runtimeId)
+                    binding.runtimeId
+                } else {
+                    ensureConversation(gw)
+                }
+                check(sessionGeneration == entry.generation) { "Oturum değişti" }
+                submitConversationPrompt(gw, sid, entry.text)
+                flushedAny = true
             }.onFailure { e ->
                 // Gönderemediysek kalan TÜM mesajları sırasıyla geri koy; veri kaybı yok.
                 DiagLog.w("chat", "queued message failed to send, re-queued ${queued.size - i} item(s): ${e.message}")
@@ -2701,12 +2758,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
         }
-        // Kuyruk boşaldı: "bekliyor" notu artık yanlış bilgi.
-        _state.update { st ->
-            st.copy(
-                items = st.items.filterNot { it.key == QUEUE_NOTICE_KEY },
-                agentBusy = true,
-            )
+        if (flushedAny) {
+            _state.update { st ->
+                st.copy(
+                    items = st.items.filterNot { it.key == QUEUE_NOTICE_KEY },
+                    agentBusy = true,
+                )
+            }
         }
     }
 
@@ -2963,6 +3021,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun newSession() {
         val wasBusy = _state.value.agentBusy
+        sessionGeneration++
+        val myGen = sessionGeneration
+        outbox.clear()
         modelSelectionJob?.cancel()
         reasoningChoiceJob?.cancel()
         reasoningGeneration++
@@ -2980,6 +3041,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _sessionProfile.value = null
         onSessionChanged?.invoke("")
         val gw = client ?: return
+        // Eski `?resume=<id>` niyetini eşzamanlı temizle: kopma anında eski oturuma dönmesin.
+        gw.clearResumeTarget()
         if (profile == null) return
         // Üretim sürerken soketi yeniden açmak yanıtı koparır: yeni sohbet
         // ekranı temiz kalır, gerçek oturum ilk gönderimde kurulur.
@@ -2989,6 +3052,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 gw.connect(fresh = true)
                 if (!gw.awaitOpen()) {
+                    if (sessionGeneration != myGen) return@launch
                     // B3 İSTENEN-4: zaman aşımında hedef adres şema+port ile görünür.
                     val hedef = profile?.endpoint?.displayWs() ?: profile?.wsBase ?: "?"
                     _state.update {
@@ -3001,11 +3065,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     return@launch
                 }
+                if (sessionGeneration != myGen) return@launch
                 val profileArg = createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP)
                     ?: activeProfile.takeIf { it.isNotBlank() }
                 val cwdArg = pendingProjectCwd?.trim()?.takeIf { it.isNotBlank() }
                 pendingProjectCwd = null
                 val binding = gw.createSessionBinding(profile = profileArg, cwd = cwdArg)
+                if (sessionGeneration != myGen) return@launch
                 profileArg?.let { agent -> profile?.let { agentBindings.remember(it.id, binding.storedId, agent) } }
                 _sessionProfile.value = profileArg
                 _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }
@@ -3018,10 +3084,145 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (sessionGeneration != myGen) return@launch
                 _state.update {
                     it.copy(notice = tr("Yeni oturum açılamadı: ", "Could not open a new session: ") + (e.message ?: "?"))
                 }
                 DiagLog.w("ws", "yeni oturum açılamadı: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Atomik ve kesin yalıtımlı "Yeni Sohbet Aç + İlk Mesajı Gönder" akışı (v9):
+     * Akış sekmesinden ("Hermes'e X Özeti Çektir" / "Sohbete Aktar") veya ana ekrandan
+     * başlatılan yeni bir konunun önceki açık oturuma (ör. aktif bilirkişi raporu) sızmasını
+     * tamamen engeller. Önce taze `session.create` tamamlanır, yeni kimliğin eski oturumla
+     * çakışmadığı doğrulanır, mesaj YALNIZCA yeni oturuma gönderilir.
+     */
+    fun startNewChatAndSend(text: String) {
+        val body = text.trim()
+        if (body.isEmpty()) {
+            newSession()
+            return
+        }
+        val forbiddenIds = setOfNotNull(_state.value.sessionId, _state.value.storedSessionId)
+        sessionGeneration++
+        val myGen = sessionGeneration
+        outbox.clear()
+        modelSelectionJob?.cancel()
+        reasoningChoiceJob?.cancel()
+        reasoningGeneration++
+        sessionLoadJob?.cancel()
+        newSessionJob?.cancel()
+        streamingKey = null
+        thinkingKey = null
+        streamMeter.reset()
+        _speed.value = null
+        _sessionProfile.value = null
+        onSessionChanged?.invoke("")
+
+        _state.update {
+            ChatState(
+                connection = it.connection,
+                currentModel = preferredModel.substringAfter("|", "").takeIf { m -> m.isNotBlank() },
+                currentProvider = preferredModel.substringBefore("|", "").takeIf { p -> p.isNotBlank() },
+                items = listOf(ChatItem.User(nextKey("u"), body)),
+                sending = true,
+                agentBusy = true,
+            )
+        }
+
+        val gw = client
+        if (gw == null || profile == null) {
+            outbox += com.hermes.mobile.data.OutboxEntry(
+                text = body,
+                targetSessionId = null,
+                requireFreshSession = true,
+                generation = myGen,
+            )
+            _state.update {
+                it.copy(
+                    sending = false,
+                    agentBusy = false,
+                    items = it.items + ChatItem.Notice(
+                        QUEUE_NOTICE_KEY,
+                        tr("Bağlantı yok — bağlanınca yeni sohbette gönderilecek", "Offline — will send in a new chat on reconnect"),
+                    ),
+                )
+            }
+            return
+        }
+
+        gw.clearResumeTarget()
+        newSessionJob = viewModelScope.launch {
+            try {
+                // Soket zaten açıksa yeniden koparmadan taze session.create çağır; kapalıysa fresh=1 ile aç.
+                if (gw.connection.value !is ConnectionState.Open) {
+                    gw.connect(fresh = true)
+                    if (!gw.awaitOpen()) {
+                        if (sessionGeneration != myGen) return@launch
+                        outbox += com.hermes.mobile.data.OutboxEntry(
+                            text = body,
+                            targetSessionId = null,
+                            requireFreshSession = true,
+                            generation = myGen,
+                        )
+                        _state.update {
+                            it.copy(
+                                sending = false,
+                                agentBusy = false,
+                                items = it.items.filterNot { item -> item.key == QUEUE_NOTICE_KEY } + ChatItem.Notice(
+                                    QUEUE_NOTICE_KEY,
+                                    tr("Bağlantı bekleniyor — açılınca YENİ sohbette gönderilecek", "Waiting for connection — will send in a NEW chat"),
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                }
+                if (sessionGeneration != myGen) return@launch
+
+                val profileArg = createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP)
+                    ?: activeProfile.takeIf { it.isNotBlank() }
+                val cwdArg = pendingProjectCwd?.trim()?.takeIf { it.isNotBlank() }
+                pendingProjectCwd = null
+                val binding = gw.createSessionBinding(profile = profileArg, cwd = cwdArg)
+
+                check(sessionGeneration == myGen) { "Oturum değişti; gönderim iptal edildi" }
+                check(
+                    com.hermes.mobile.data.SessionSendGuard.isIsolatedFreshSession(
+                        binding.runtimeId,
+                        binding.storedId,
+                        forbiddenIds,
+                    )
+                ) { "Yeni oturum yalıtımı doğrulanamadı; eski oturuma gönderim engellendi" }
+
+                profileArg?.let { agent -> profile?.let { agentBindings.remember(it.id, binding.storedId, agent) } }
+                _sessionProfile.value = profileArg
+                _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }
+                onSessionChanged?.invoke(binding.storedId)
+                applyPreferredModel(gw, binding.runtimeId)
+                submitConversationPrompt(gw, binding.runtimeId, body)
+                DiagLog.i("ws", "izole yeni sohbet gönderildi: runtime=${binding.runtimeId} stored=${binding.storedId}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (sessionGeneration != myGen) return@launch
+                _state.update {
+                    it.copy(
+                        items = it.items + ChatItem.Notice(
+                            nextKey("n"),
+                            e.message ?: tr("Yeni sohbet başlatılamadı", "Could not start new chat"),
+                            isError = true,
+                        ),
+                        agentBusy = false,
+                    )
+                }
+            } finally {
+                if (sessionGeneration == myGen) {
+                    _state.update { it.copy(sending = false) }
+                }
             }
         }
     }
@@ -3036,6 +3237,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * telefondan sürdürülebilir.
      */
     fun continueSession(liveId: String, dbId: String, title: String, banner: String? = null, agentProfile: String? = null) {
+        sessionGeneration++
+        outbox.clear()
+        newSessionJob?.cancel()
         modelSelectionJob?.cancel()
         reasoningChoiceJob?.cancel()
         reasoningGeneration++
