@@ -1,5 +1,6 @@
 package com.hermes.mobile.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,8 +14,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,8 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.hermes.mobile.data.UyapBridgeCase
 import com.hermes.mobile.data.UyapBridgeClient
 import com.hermes.mobile.data.UyapBridgeFile
@@ -138,14 +141,22 @@ fun UyapFilesPickerDialog(
         files.filter { it.relPath in selectedPaths }
     }
 
-    Dialog(
-        onDismissRequest = { if (!attaching) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    BackHandler(enabled = true) {
+        if (!attaching) onDismiss()
+    }
+    Surface(
+        color = HermesColors.Background,
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(90f),
     ) {
         Column(
             Modifier
                 .fillMaxSize()
-                .background(HermesColors.Background),
+                .background(HermesColors.Background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             // ── Üst Başlık ──────────────────────────────────────────────
             Row(

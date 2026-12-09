@@ -618,6 +618,33 @@ fun FeedScreen(
                 .align(Alignment.BottomCenter)
                 .padding(12.dp),
         )
+
+        // ── Canlı X Hesabı / History WebView Penceresi (Scaffold içi güvenli katman) ──
+        if (showXHistoryWeb) {
+            XHistoryWebDialog(
+                initialConfig = xConfig,
+                repo = repo,
+                profile = profile,
+                onConfigUpdated = { updated ->
+                    xConfig = updated
+                    xLoggedIn = XHistoryWebSession.hasActiveSession()
+                },
+                onCompleted = { outcome ->
+                    showXHistoryWeb = false
+                    activeFilter = FeedTabFilter.X
+                    xConfig = repo.loadXConfig()
+                    xLoggedIn = XHistoryWebSession.hasActiveSession()
+                    scope.launch {
+                        snackbarHostState.showSnackbar(outcome.summary(), duration = SnackbarDuration.Long)
+                    }
+                },
+                onDismiss = {
+                    showXHistoryWeb = false
+                    xConfig = repo.loadXConfig()
+                    xLoggedIn = XHistoryWebSession.hasActiveSession()
+                },
+            )
+        }
     }
 
     // ── Tek Tık X Linki Ekleme Diyaloğu (api.fxtwitter.com, sıfır anahtar) ──
@@ -641,33 +668,6 @@ fun FeedScreen(
                         onDone(res.exceptionOrNull()?.message ?: "Gönderi alınamadı")
                     }
                 }
-            },
-        )
-    }
-
-    // ── Canlı X Hesabı / History WebView Penceresi ──────────────────────────
-    if (showXHistoryWeb) {
-        XHistoryWebDialog(
-            initialConfig = xConfig,
-            repo = repo,
-            profile = profile,
-            onConfigUpdated = { updated ->
-                xConfig = updated
-                xLoggedIn = XHistoryWebSession.hasActiveSession()
-            },
-            onCompleted = { outcome ->
-                showXHistoryWeb = false
-                activeFilter = FeedTabFilter.X
-                xConfig = repo.loadXConfig()
-                xLoggedIn = XHistoryWebSession.hasActiveSession()
-                scope.launch {
-                    snackbarHostState.showSnackbar(outcome.summary(), duration = SnackbarDuration.Long)
-                }
-            },
-            onDismiss = {
-                showXHistoryWeb = false
-                xConfig = repo.loadXConfig()
-                xLoggedIn = XHistoryWebSession.hasActiveSession()
             },
         )
     }

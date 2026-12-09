@@ -3281,11 +3281,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             val body = task.prompt.trim()
+            requestOpenChat()
             if (!task.autoSend || (body.isBlank() && loadedAttachments.isNotEmpty())) {
                 newSession(onSessionCreated)
                 if (loadedAttachments.isNotEmpty()) {
                     _state.update { it.copy(attachments = it.attachments + loadedAttachments) }
                 }
+                // `SaveableStateProvider` anahtarı ("draft" -> runtimeId) oturum açılınca değiştiği için
+                // taslak metni oturum kimliği oturduktan sonra yaz (silinmesini önler).
+                newSessionJob?.join()
                 if (body.isNotBlank()) shareText(body)
                 return@launch
             }
