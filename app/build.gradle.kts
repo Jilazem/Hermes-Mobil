@@ -3,6 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+    id("com.google.devtools.ksp")
 }
 
 android {
@@ -139,6 +140,15 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+
+    // v9 Temel Altyapı: Room + FTS yerel bellek (Akış + 2+1 Proje Ağacı) & Coil 3 görsel önbelleği
+    val room = "2.6.1"
+    implementation("androidx.room:room-runtime:$room")
+    implementation("androidx.room:room-ktx:$room")
+    ksp("androidx.room:room-compiler:$room")
+    val coil = "3.0.4"
+    implementation("io.coil-kt.coil3:coil-compose:$coil")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:$coil")
 
     // Shizuku — kabuk (UID 2000) yetkisiyle komut çalıştırma. Erişilebilirlik
     // servisi yerine bu: Android 17 o API'yi otomasyon uygulamalarına kapatıyor.

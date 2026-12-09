@@ -18,7 +18,11 @@
 -keep class ai.onnxruntime.** { *; }
 -keep class rikka.shizuku.** { *; }
 
-# OkHttp
+# OkHttp, Room & Coil 3
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class *
+-dontwarn androidx.room.**
+-dontwarn coil3.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
