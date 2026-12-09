@@ -385,6 +385,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private var client: GatewayWsClient? = null
 
+    /** v9: Mac Hermes `projects.*` RPC köprüsü (bağlıysa aktif, kapalıysa null). */
+    val projectsPort: com.hermes.mobile.data.RemoteProjectsPort?
+        get() = client
+
+    /** Proje sohbeti başlatıldığında yeni oturuma geçirilecek Mac çalışma dizini (`cwd`). */
+    @Volatile
+    var pendingProjectCwd: String? = null
+
     /**
      * Başka uygulamadan paylaşılan metin.
      *
@@ -2995,7 +3003,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val profileArg = createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP)
                     ?: activeProfile.takeIf { it.isNotBlank() }
-                val binding = gw.createSessionBinding(profile = profileArg)
+                val cwdArg = pendingProjectCwd?.trim()?.takeIf { it.isNotBlank() }
+                pendingProjectCwd = null
+                val binding = gw.createSessionBinding(profile = profileArg, cwd = cwdArg)
                 profileArg?.let { agent -> profile?.let { agentBindings.remember(it.id, binding.storedId, agent) } }
                 _sessionProfile.value = profileArg
                 _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }

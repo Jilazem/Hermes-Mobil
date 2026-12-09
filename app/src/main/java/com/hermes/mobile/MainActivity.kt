@@ -35,7 +35,8 @@ import com.hermes.mobile.data.ProjectRepository
 import com.hermes.mobile.data.db.ProjectEntity
 import com.hermes.mobile.ui.AssignSessionProjectDialog
 import com.hermes.mobile.ui.FeedScreen
-import com.hermes.mobile.ui.ProjectCreateDialog
+import com.hermes.mobile.ui.ProjectDeleteConfirmDialog
+import com.hermes.mobile.ui.ProjectEditorDialog
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -898,7 +899,7 @@ private fun HermesApp(
     var showHome by rememberSaveable { mutableStateOf(true) }
     var phoneMacrosOpen by rememberSaveable { mutableStateOf(false) }
 
-    // v9 Paket 1F: 2+1 Proje Ağacı (Room tabanlı)
+    // v9 Paket 1F: 2+1 Proje Ağacı + Hermes Mac Çift Yönlü Senkron
     val projectCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val projectRepo = remember(projectCtx) { ProjectRepository(projectCtx) }
     val projectScope = rememberCoroutineScope()
@@ -907,8 +908,35 @@ private fun HermesApp(
     var selectedDomain by rememberSaveable { mutableStateOf(PROJECT_DOMAIN_ALL) }
     var selectedProjectId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingProjectIdForNewChat by rememberSaveable { mutableStateOf<String?>(null) }
-    var createProjectDialog by remember { mutableStateOf<Pair<String, ProjectEntity?>?>(null) }
+    var projectsSyncing by remember { mutableStateOf(false) }
+    // Triple(domain, parentProject, existingToEdit)
+    var projectEditorState by remember { mutableStateOf<Triple<String, ProjectEntity?, ProjectEntity?>?>(null) }
+    var deleteProjectConfirm by remember { mutableStateOf<ProjectEntity?>(null) }
     var assignSessionDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    fun syncProjectsFromMac(showToast: Boolean = false) {
+        if (projectsSyncing) return
+        projectScope.launch {
+            projectsSyncing = true
+            val res = projectRepo.syncWithRemote(chatViewModel.projectsPort)
+            projectsSyncing = false
+            if (showToast) {
+                val msg = if (res.error != null) {
+                    "Mac eşitleme hatası: ${res.error}"
+                } else {
+                    "Mac ile eşitlendi (${res.syncedFromMac} proje)"
+                }
+                android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Gateway bağlanır bağlanmaz Mac projelerini otomatik çek + çevrimdışı eklenenleri it
+    LaunchedEffect(chat.connection, state.active?.id) {
+        if (chat.connection is com.hermes.mobile.data.ConnectionState.Open) {
+            syncProjectsFromMac(showToast = false)
+        }
+    }
 
     LaunchedEffect(chat.storedSessionId, chat.sessionId, pendingProjectIdForNewChat) {
         val targetPid = pendingProjectIdForNewChat ?: return@LaunchedEffect
@@ -1632,6 +1660,7 @@ private fun HermesApp(
                                 chatViewModel.newSession()
                                 if (activeProj != null) {
                                     val ctx = ProjectRepository.contextFor(activeProj, projects)
+                                    chatViewModel.pendingProjectCwd = ctx.workspacePath.takeIf { it.isNotBlank() }
                                     if (ctx.defaultProfile.isNotBlank()) {
                                         chatViewModel.selectedProfileValue = ctx.defaultProfile
                                     }
@@ -1647,6 +1676,7 @@ private fun HermesApp(
                             onRefresh = {
                                 viewModel.refreshAll()
                                 liveViewModel.refresh(quiet = true)
+                                syncProjectsFromMac(showToast = false)
                             },
                             onOpenServers = { serversScreen = true },
                             onTogglePin = { row -> viewModel.togglePin(row.dbId.ifBlank { row.liveId }) },
@@ -1662,14 +1692,26 @@ private fun HermesApp(
                             sessionProjectMap = sessionProjectMap,
                             selectedDomain = selectedDomain,
                             selectedProjectId = selectedProjectId,
+                            projectsSyncing = projectsSyncing,
+                            onSyncProjects = { syncProjectsFromMac(showToast = true) },
                             onSelectDomain = { selectedDomain = it },
-                            onSelectProject = { selectedProjectId = it },
-                            onRequestCreateProject = { dom, parent -> createProjectDialog = dom to parent },
+                            onSelectProject = { pid ->
+                                selectedProjectId = pid
+                                projectScope.launch {
+                                    projectRepo.notifyActiveProject(chatViewModel.projectsPort, pid)
+                                }
+                            },
+                            onRequestCreateProject = { dom, parent ->
+                                projectEditorState = Triple(dom, parent, null)
+                            },
+                            onRequestEditProject = { proj ->
+                                projectEditorState = Triple(proj.domain, null, proj)
+                            },
                             onTogglePinProject = { proj ->
                                 projectScope.launch { projectRepo.togglePin(proj.id, !proj.pinned) }
                             },
                             onDeleteProject = { proj ->
-                                projectScope.launch { projectRepo.deleteProject(proj.id) }
+                                deleteProjectConfirm = proj
                             },
                             onRequestAssignProject = { row ->
                                 val sid = row.dbId.ifBlank { row.liveId }
@@ -1679,6 +1721,7 @@ private fun HermesApp(
                                 val ctx = ProjectRepository.contextFor(proj, projects)
                                 pendingProjectIdForNewChat = proj.id
                                 chatViewModel.newSession()
+                                chatViewModel.pendingProjectCwd = ctx.workspacePath.takeIf { it.isNotBlank() }
                                 if (ctx.defaultProfile.isNotBlank()) {
                                     chatViewModel.selectedProfileValue = ctx.defaultProfile
                                 }
@@ -1688,6 +1731,7 @@ private fun HermesApp(
                                 }
                                 showHome = false
                             },
+                            cwdOf = { row -> restById[row.dbId]?.cwd ?: restById[row.liveId]?.cwd },
                         )
                     } else {
                         // Tur-16: sol ray KALDIRILDI — oturum değişimi soldan
@@ -1816,9 +1860,10 @@ private fun HermesApp(
                         onOpenWebDashboard = {
                             appContext.startActivity(HermesWebAppActivity.intent(appContext,chat.storedSessionId ?: chat.sessionId))
                         },
-                        projectBreadcrumb = remember(chat.storedSessionId, chat.sessionId, pendingProjectIdForNewChat, sessionProjectMap, projects) {
+                        projectBreadcrumb = remember(chat.storedSessionId, chat.sessionId, pendingProjectIdForNewChat, sessionProjectMap, projects, restById) {
                             val sid = chat.storedSessionId?.takeIf { it.isNotBlank() } ?: chat.sessionId
-                            ProjectRepository.breadcrumbFor(sid, sessionProjectMap, projects)?.formatted()
+                            val sessCwd = sid?.let { restById[it]?.cwd }
+                            ProjectRepository.breadcrumbFor(sid, sessionProjectMap, projects, sessCwd)?.formatted()
                                 ?: ProjectRepository.breadcrumbForProject(pendingProjectIdForNewChat, projects)?.formatted()
                         },
                         onAssignProject = {
@@ -1826,7 +1871,11 @@ private fun HermesApp(
                             if (!sid.isNullOrBlank()) {
                                 assignSessionDialog = sid to chat.topic.ifBlank { "Sohbet" }
                             } else {
-                                createProjectDialog = (if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain) to null
+                                projectEditorState = Triple(
+                                    if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain,
+                                    null,
+                                    null,
+                                )
                             }
                         },
                         onOpenFile = onOpenFile,
@@ -2034,34 +2083,85 @@ private fun HermesApp(
                 } // Column(ControlHubBar + content)
             }
 
-            createProjectDialog?.let { (initialDom, parentProj) ->
-                ProjectCreateDialog(
+            projectEditorState?.let { (initialDom, parentProj, editingProj) ->
+                ProjectEditorDialog(
                     initialDomain = initialDom,
                     parentProject = parentProj,
-                    onDismiss = { createProjectDialog = null },
-                    onConfirm = { dom, parentId, name, model, prof, note ->
+                    existing = editingProj,
+                    onDismiss = { projectEditorState = null },
+                    onRequestDelete = { target ->
+                        projectEditorState = null
+                        deleteProjectConfirm = target
+                    },
+                    onConfirm = { dom, parentId, name, desc, wsPath, model, prof, note ->
                         projectScope.launch {
-                            val created = if (parentId != null) {
-                                projectRepo.createSubProject(
-                                    parentProjectId = parentId,
-                                    name = name,
-                                    defaultModel = model,
-                                    defaultProfile = prof,
-                                    systemNote = note,
-                                )
-                            } else {
-                                projectRepo.createProject(
+                            if (editingProj != null) {
+                                val res = projectRepo.updateProjectSynced(
+                                    port = chatViewModel.projectsPort,
+                                    projectId = editingProj.id,
                                     domain = dom,
                                     name = name,
+                                    description = desc,
                                     defaultModel = model,
                                     defaultProfile = prof,
                                     systemNote = note,
+                                    workspacePath = wsPath,
                                 )
+                                val msg = if (res.syncedToMac) "Proje güncellendi (Mac eşli ✓)"
+                                else if (res.error != null) "Yerel güncellendi (Mac: ${res.error})"
+                                else "Proje güncellendi"
+                                android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            } else if (parentId != null) {
+                                val created = projectRepo.createSubProject(
+                                    parentProjectId = parentId,
+                                    name = name,
+                                    description = desc,
+                                    defaultModel = model,
+                                    defaultProfile = prof,
+                                    systemNote = note,
+                                    workspacePath = wsPath,
+                                )
+                                selectedDomain = created.domain
+                                selectedProjectId = created.id
+                                android.widget.Toast.makeText(projectCtx, "Alt-proje oluşturuldu", android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                val res = projectRepo.createProjectSynced(
+                                    port = chatViewModel.projectsPort,
+                                    domain = dom,
+                                    name = name,
+                                    description = desc,
+                                    defaultModel = model,
+                                    defaultProfile = prof,
+                                    systemNote = note,
+                                    workspacePath = wsPath,
+                                )
+                                res.project?.let { created ->
+                                    selectedDomain = created.domain
+                                    selectedProjectId = created.id
+                                }
+                                val msg = if (res.syncedToMac) "Proje oluşturuldu (Hermes Mac eşli ✓)"
+                                else "Proje yerelde oluşturuldu (Mac bağlanınca eşitlenecek)"
+                                android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
                             }
-                            selectedDomain = created.domain
-                            selectedProjectId = created.id
                         }
-                        createProjectDialog = null
+                        projectEditorState = null
+                    },
+                )
+            }
+
+            deleteProjectConfirm?.let { target ->
+                ProjectDeleteConfirmDialog(
+                    project = target,
+                    onDismiss = { deleteProjectConfirm = null },
+                    onConfirmDelete = {
+                        projectScope.launch {
+                            if (selectedProjectId == target.id) selectedProjectId = null
+                            val res = projectRepo.deleteProjectSynced(chatViewModel.projectsPort, target.id)
+                            val msg = if (res.syncedToMac) "\"${target.name}\" telefon ve Mac'ten silindi"
+                            else "\"${target.name}\" silindi"
+                            android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        deleteProjectConfirm = null
                     },
                 )
             }
@@ -2080,7 +2180,11 @@ private fun HermesApp(
                     },
                     onCreateNew = {
                         assignSessionDialog = null
-                        createProjectDialog = (if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain) to null
+                        projectEditorState = Triple(
+                            if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain,
+                            null,
+                            null,
+                        )
                     },
                     onDismiss = { assignSessionDialog = null },
                 )

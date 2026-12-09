@@ -3,7 +3,6 @@ package com.hermes.mobile.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,16 +14,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.SubdirectoryArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.SubdirectoryArrowRight
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -46,13 +49,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hermes.mobile.data.PROJECT_DOMAINS
 import com.hermes.mobile.data.PROJECT_DOMAIN_ALL
+import com.hermes.mobile.data.ProjectRepository
 import com.hermes.mobile.data.db.ProjectEntity
 import com.hermes.mobile.ui.theme.HermesColors
 
 /**
- * 2+1 Proje Ağacı Şeridi (v9 Paket 1F):
- * - Satır 1: Yatay Alan Çipleri (`Tümü | Adliye | Yazılım | Medya | Finans | Kişisel`) + `+ Proje`.
- * - Satır 2: Seçili alandaki Projeler ve opsiyonel 1 seviye Alt-Projeler + hızlı `+ Yeni Proje Sohbeti`.
+ * 2+1 Proje Ağacı Şeridi + Hermes Mac Çift Yönlü Senkron (v9 Paket 1F):
+ * - Satır 1: `+ Proje` + Mac Senkron düğmesi + Yatay Alan Çipleri (`Tümü | Adliye | Yazılım | Medya | Finans | Kişisel`).
+ * - Satır 2: Projeler ve opsiyonel 1 seviye Alt-Projeler (uzun basma veya aktifken `✎` ile
+ *   İsim Değiştir / Düzenle, Alt-Proje Ekle, Sabitle, Sil + `+ Yeni Sohbet`).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -60,11 +65,14 @@ fun ProjectTreeBar(
     projects: List<ProjectEntity>,
     selectedDomain: String,
     selectedProjectId: String?,
+    syncing: Boolean = false,
+    onSyncProjects: () -> Unit = {},
     onSelectDomain: (String) -> Unit,
     onSelectProject: (String?) -> Unit,
     onRequestCreateProject: (domain: String, parentProject: ProjectEntity?) -> Unit,
+    onRequestEditProject: (ProjectEntity) -> Unit = {},
     onTogglePinProject: (ProjectEntity) -> Unit,
-    onDeleteProject: (ProjectEntity) -> Unit,
+    onRequestDeleteProject: (ProjectEntity) -> Unit,
     onStartProjectChat: (ProjectEntity) -> Unit,
 ) {
     val visibleProjects = remember(projects, selectedDomain) {
@@ -80,7 +88,6 @@ fun ProjectTreeBar(
                 add(p)
                 addAll(childrenByParent[p.id].orEmpty())
             }
-            // Yetim kalmış alt-proje varsa güvenle ekle
             val seen = map { it.id }.toSet()
             for (p in filtered) if (p.id !in seen) add(p)
         }
@@ -90,7 +97,7 @@ fun ProjectTreeBar(
     }
 
     Column(Modifier.fillMaxWidth()) {
-        // Satır 1: "+ Proje" (anında görünür) + Yatay Alan Çipleri
+        // Satır 1: "+ Proje" + Mac Senkron + Yatay Alan Çipleri
         Row(
             Modifier
                 .fillMaxWidth()
@@ -125,6 +132,32 @@ fun ProjectTreeBar(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                     )
+                }
+            }
+            Surface(
+                onClick = { if (!syncing) onSyncProjects() },
+                shape = RoundedCornerShape(16.dp),
+                color = HermesColors.SurfaceDim,
+                modifier = Modifier.border(1.dp, HermesColors.Border, RoundedCornerShape(16.dp)),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (syncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 1.6.dp,
+                            color = HermesColors.Midground,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Sync,
+                            contentDescription = S.t2("Mac ile projeleri eşitle", "Sync projects with Mac"),
+                            tint = HermesColors.TextSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
             PROJECT_DOMAINS.forEach { domain ->
@@ -174,6 +207,7 @@ fun ProjectTreeBar(
                     var menuOpen by remember(project.id) { mutableStateOf(false) }
                     val isSelected = selectedProjectId == project.id
                     val isSub = project.parentProjectId != null
+                    val isMacSynced = ProjectRepository.isMacProjectId(project.id)
                     Box {
                         Row(
                             Modifier
@@ -220,8 +254,24 @@ fun ProjectTreeBar(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (isMacSynced) {
+                                Icon(
+                                    Icons.Default.CloudDone,
+                                    contentDescription = S.t2("Hermes Mac ile eşli", "Synced with Hermes Mac"),
+                                    tint = HermesColors.Online,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(S.t2("İsim değiştir / Düzenle", "Rename / Edit")) },
+                                leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onRequestEditProject(project)
+                                },
+                            )
                             DropdownMenuItem(
                                 text = {
                                     Text(if (project.pinned) S.t2("Sabitlemeyi kaldır", "Unpin") else S.t2("Sabitle", "Pin"))
@@ -247,8 +297,7 @@ fun ProjectTreeBar(
                                 leadingIcon = { Icon(Icons.Default.Delete, null, tint = HermesColors.Danger) },
                                 onClick = {
                                     menuOpen = false
-                                    if (selectedProjectId == project.id) onSelectProject(null)
-                                    onDeleteProject(project)
+                                    onRequestDeleteProject(project)
                                 },
                             )
                         }
@@ -276,6 +325,30 @@ fun ProjectTreeBar(
                                 color = HermesColors.OnAccent,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { onRequestEditProject(activeProject) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = HermesColors.SurfaceDim,
+                        modifier = Modifier.border(1.dp, HermesColors.Border, RoundedCornerShape(12.dp)),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = S.t2("Projeyi düzenle", "Edit project"),
+                                tint = HermesColors.TextSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = S.t2("Düzenle", "Edit"),
+                                color = HermesColors.TextSecondary,
+                                style = MaterialTheme.typography.labelSmall,
                             )
                         }
                     }
@@ -329,37 +402,71 @@ fun ChatProjectBreadcrumbBar(
     }
 }
 
+/**
+ * Birleşik Proje Ekleme ve İsim Değiştirme / Düzenleme Diyaloğu.
+ * [existing] doluysa düzenleme modunda açılır ve Mac klasör yolu + Silme seçeneği de sunar.
+ */
 @Composable
-fun ProjectCreateDialog(
+fun ProjectEditorDialog(
     initialDomain: String,
-    parentProject: ProjectEntity?,
+    parentProject: ProjectEntity? = null,
+    existing: ProjectEntity? = null,
     onDismiss: () -> Unit,
-    onConfirm: (domain: String, parentId: String?, name: String, model: String, profile: String, note: String) -> Unit,
+    onRequestDelete: ((ProjectEntity) -> Unit)? = null,
+    onConfirm: (
+        domain: String,
+        parentId: String?,
+        name: String,
+        description: String,
+        workspacePath: String,
+        model: String,
+        profile: String,
+        note: String,
+    ) -> Unit,
 ) {
-    var domain by remember(initialDomain, parentProject) {
-        mutableStateOf(parentProject?.domain ?: if (initialDomain == PROJECT_DOMAIN_ALL) "Yazılım" else initialDomain)
+    val isEdit = existing != null
+    val isSub = existing?.parentProjectId != null || parentProject != null
+    var domain by remember(initialDomain, parentProject, existing) {
+        mutableStateOf(
+            existing?.domain
+                ?: parentProject?.domain
+                ?: if (initialDomain == PROJECT_DOMAIN_ALL) "Yazılım" else initialDomain,
+        )
     }
-    var name by remember { mutableStateOf("") }
-    var defaultProfile by remember(parentProject) { mutableStateOf(parentProject?.defaultProfile.orEmpty()) }
-    var defaultModel by remember(parentProject) { mutableStateOf(parentProject?.defaultModel.orEmpty()) }
-    var systemNote by remember(parentProject) { mutableStateOf(parentProject?.systemNote.orEmpty()) }
+    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
+    var description by remember(existing) { mutableStateOf(existing?.description.orEmpty()) }
+    var workspacePath by remember(existing, parentProject) {
+        mutableStateOf(existing?.workspacePath ?: parentProject?.workspacePath.orEmpty())
+    }
+    var defaultProfile by remember(existing, parentProject) {
+        mutableStateOf(existing?.defaultProfile ?: parentProject?.defaultProfile.orEmpty())
+    }
+    var defaultModel by remember(existing, parentProject) {
+        mutableStateOf(existing?.defaultModel ?: parentProject?.defaultModel.orEmpty())
+    }
+    var systemNote by remember(existing, parentProject) {
+        mutableStateOf(existing?.systemNote ?: parentProject?.systemNote.orEmpty())
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = HermesColors.Surface,
         title = {
             Text(
-                text = if (parentProject != null) {
-                    S.t2("Alt-Proje Ekle · ${parentProject.name}", "Add Sub-Project · ${parentProject.name}")
-                } else {
-                    S.t2("Yeni Proje", "New Project")
+                text = when {
+                    isEdit -> S.t2("Projeyi Düzenle", "Edit Project")
+                    parentProject != null -> S.t2("Alt-Proje Ekle · ${parentProject.name}", "Add Sub-Project · ${parentProject.name}")
+                    else -> S.t2("Yeni Proje (Mac Eşli)", "New Project (Mac Synced)")
                 },
                 color = HermesColors.TextPrimary,
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (parentProject == null) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!isSub) {
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -391,6 +498,21 @@ fun ProjectCreateDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text(S.t2("Açıklama (opsiyonel)", "Description (optional)")) },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = workspacePath,
+                    onValueChange = { workspacePath = it },
+                    label = { Text(S.t2("Mac klasör yolu (opsiyonel)", "Mac workspace path (optional)")) },
+                    placeholder = { Text("/Volumes/EX/...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
                     value = defaultProfile,
                     onValueChange = { defaultProfile = it },
                     label = { Text(S.t2("Varsayılan profil (opsiyonel)", "Default profile (optional)")) },
@@ -407,20 +529,90 @@ fun ProjectCreateDialog(
                 OutlinedTextField(
                     value = systemNote,
                     onValueChange = { systemNote = it },
-                    label = { Text(S.t2("Sistem notu / bağlam (opsiyonel)", "System note / context (optional)")) },
-                    maxLines = 3,
+                    label = { Text(S.t2("Sistem notu (opsiyonel)", "System note (optional)")) },
+                    maxLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (isEdit && existing != null && onRequestDelete != null) {
+                    Spacer(Modifier.height(2.dp))
+                    TextButton(
+                        onClick = { onRequestDelete(existing) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = HermesColors.Danger,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "  " + S.t2("Projeyi Sil", "Delete Project"),
+                            color = HermesColors.Danger,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
                 enabled = name.trim().isNotEmpty(),
                 onClick = {
-                    onConfirm(domain, parentProject?.id, name.trim(), defaultModel.trim(), defaultProfile.trim(), systemNote.trim())
+                    onConfirm(
+                        domain,
+                        existing?.parentProjectId ?: parentProject?.id,
+                        name.trim(),
+                        description.trim(),
+                        workspacePath.trim(),
+                        defaultModel.trim(),
+                        defaultProfile.trim(),
+                        systemNote.trim(),
+                    )
                 },
             ) {
-                Text(S.t2("Oluştur", "Create"), color = HermesColors.Midground)
+                Text(
+                    if (isEdit) S.t2("Kaydet", "Save") else S.t2("Oluştur", "Create"),
+                    color = HermesColors.Midground,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(S.t2("Vazgeç", "Cancel"), color = HermesColors.TextSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+fun ProjectDeleteConfirmDialog(
+    project: ProjectEntity,
+    onDismiss: () -> Unit,
+    onConfirmDelete: () -> Unit,
+) {
+    val isMac = ProjectRepository.isMacProjectId(project.id)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HermesColors.Surface,
+        title = { Text(S.t2("Proje Silinsin mi?", "Delete Project?"), color = HermesColors.TextPrimary) },
+        text = {
+            Text(
+                text = if (isMac) {
+                    S.t2(
+                        "\"${project.name}\" projesi hem telefondan hem Hermes Mac'ten silinecek. Sohbet geçmişin silinmez.",
+                        "\"${project.name}\" will be deleted from both phone and Hermes Mac. Your chats will remain safe.",
+                    )
+                } else {
+                    S.t2(
+                        "\"${project.name}\" projesi (ve varsa alt-projeleri) silinecek. Sohbet geçmişin silinmez.",
+                        "\"${project.name}\" (and any sub-projects) will be deleted. Your chats will remain safe.",
+                    )
+                },
+                color = HermesColors.TextSecondary,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirmDelete) {
+                Text(S.t2("Sil", "Delete"), color = HermesColors.Danger)
             }
         },
         dismissButton = {
@@ -450,7 +642,10 @@ fun AssignSessionProjectDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
                     text = sessionTitle,
                     color = HermesColors.TextMuted,

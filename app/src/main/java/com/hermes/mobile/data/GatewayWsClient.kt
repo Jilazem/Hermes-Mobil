@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -60,7 +62,7 @@ class GatewayWsClient(
      * **gecikmeli** `onFailure`'ını senkron taklit eder (bkz. GatewayReconnectTest).
      */
     private val webSocketFactory: ((Request, WebSocketListener) -> WebSocket)? = null,
-) {
+) : RemoteProjectsPort {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -126,10 +128,12 @@ class GatewayWsClient(
         profile: String? = null,
         title: String? = null,
         closeOnDisconnect: Boolean = false,
+        cwd: String? = null,
     ): SessionBinding {
         val params = buildJsonObject {
             profile?.takeIf { it.isNotBlank() }?.let { put("profile", JsonPrimitive(it)) }
             title?.takeIf { it.isNotBlank() }?.let { put("title", JsonPrimitive(it)) }
+            cwd?.takeIf { it.isNotBlank() }?.let { put("cwd", JsonPrimitive(it)) }
             if (closeOnDisconnect) put("close_on_disconnect", JsonPrimitive(true))
         }
         val result = request("session.create", params)
@@ -760,6 +764,80 @@ class GatewayWsClient(
         return result?.jsonObject?.get("status")?.jsonPrimitive?.contentOrNullSafe() ?: "unknown"
     }
 
+    override suspend fun listProjects(): RemoteProjectsResponse {
+        val res = request("projects.list", buildJsonObject {}, timeoutMs = 15_000)
+            ?: error("Proje listesi alınamadı")
+        return json.decodeFromJsonElement(RemoteProjectsResponse.serializer(), res)
+    }
+
+    override suspend fun createProject(
+        name: String,
+        description: String?,
+        primaryPath: String?,
+    ): RemoteProjectDto {
+        val params = buildJsonObject {
+            put("name", JsonPrimitive(name.trim()))
+            description?.trim()?.takeIf { it.isNotBlank() }?.let { put("description", JsonPrimitive(it)) }
+            primaryPath?.trim()?.takeIf { it.isNotBlank() }?.let { put("primary_path", JsonPrimitive(it)) }
+        }
+        val res = request("projects.create", params, timeoutMs = 15_000)?.jsonObject
+            ?: error("Proje oluşturulamadı")
+        val projElem = res["project"] ?: error("Sunucu proje nesnesi döndürmedi")
+        return json.decodeFromJsonElement(RemoteProjectDto.serializer(), projElem)
+    }
+
+    override suspend fun updateProject(
+        id: String,
+        name: String?,
+        description: String?,
+        primaryPath: String?,
+    ): RemoteProjectDto {
+        val params = buildJsonObject {
+            put("id", JsonPrimitive(id))
+            name?.trim()?.takeIf { it.isNotBlank() }?.let { put("name", JsonPrimitive(it)) }
+            if (description != null) put("description", JsonPrimitive(description.trim()))
+        }
+        val res = request("projects.update", params, timeoutMs = 15_000)?.jsonObject
+            ?: error("Proje güncellenemedi")
+        var projElem = res["project"] ?: error("Güncellenen proje döndürülmedi")
+        val cleanPath = primaryPath?.trim().orEmpty()
+        if (cleanPath.isNotBlank()) {
+            val folderRes = runCatching {
+                request(
+                    "projects.add_folder",
+                    buildJsonObject {
+                        put("id", JsonPrimitive(id))
+                        put("path", JsonPrimitive(cleanPath))
+                        put("is_primary", JsonPrimitive(true))
+                    },
+                    timeoutMs = 15_000,
+                )?.jsonObject
+            }.getOrNull()
+            folderRes?.get("project")?.let { projElem = it }
+        }
+        return json.decodeFromJsonElement(RemoteProjectDto.serializer(), projElem)
+    }
+
+    override suspend fun deleteProject(id: String): RemoteProjectsResponse {
+        val res = request(
+            "projects.delete",
+            buildJsonObject { put("id", JsonPrimitive(id)) },
+            timeoutMs = 15_000,
+        ) ?: error("Proje silinemedi")
+        return json.decodeFromJsonElement(RemoteProjectsResponse.serializer(), res)
+    }
+
+    override suspend fun setActiveProject(id: String?): String? {
+        val res = request(
+            "projects.set_active",
+            buildJsonObject {
+                if (!id.isNullOrBlank()) put("id", JsonPrimitive(id))
+            },
+            timeoutMs = 10_000,
+        )?.jsonObject
+        return res?.get("active_id")?.jsonPrimitive?.contentOrNullSafe()
+    }
+
     private fun failAllPending(reason: String) {
         val snapshot = synchronized(pendingLock) {
             val copy = pending.values.toList()
@@ -1157,4 +1235,50 @@ sealed interface ConnectionState {
     data class Reconnecting(val attempt: Int, val backoffMs: Long) : ConnectionState
 
     data class Error(val reason: String) : ConnectionState
+}
+
+/**
+ * Hermes Mac `tui_gateway` (`methods_projects.py` / `~/.hermes/projects.db`)
+ * ile çift yönlü proje senkronizasyon sözleşmesi.
+ */
+@Serializable
+data class RemoteProjectFolderDto(
+    val path: String = "",
+    val label: String? = null,
+    @SerialName("is_primary") val isPrimary: Boolean = false,
+    @SerialName("added_at") val addedAt: Long = 0L,
+)
+
+@Serializable
+data class RemoteProjectDto(
+    val id: String = "",
+    val slug: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val icon: String? = null,
+    val color: String? = null,
+    @SerialName("board_slug") val boardSlug: String? = null,
+    @SerialName("primary_path") val primaryPath: String? = null,
+    val archived: Boolean = false,
+    @SerialName("created_at") val createdAt: Long = 0L,
+    val folders: List<RemoteProjectFolderDto> = emptyList(),
+) {
+    val effectiveWorkspacePath: String
+        get() = primaryPath?.trim()?.takeIf { it.isNotBlank() }
+            ?: folders.firstOrNull { it.isPrimary }?.path?.trim()?.takeIf { it.isNotBlank() }
+            ?: folders.firstOrNull()?.path?.trim().orEmpty()
+}
+
+@Serializable
+data class RemoteProjectsResponse(
+    val projects: List<RemoteProjectDto> = emptyList(),
+    @SerialName("active_id") val activeId: String? = null,
+)
+
+interface RemoteProjectsPort {
+    suspend fun listProjects(): RemoteProjectsResponse
+    suspend fun createProject(name: String, description: String? = null, primaryPath: String? = null): RemoteProjectDto
+    suspend fun updateProject(id: String, name: String? = null, description: String? = null, primaryPath: String? = null): RemoteProjectDto
+    suspend fun deleteProject(id: String): RemoteProjectsResponse
+    suspend fun setActiveProject(id: String?): String?
 }

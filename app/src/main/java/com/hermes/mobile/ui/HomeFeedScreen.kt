@@ -138,13 +138,17 @@ fun HomeFeedScreen(
     sessionProjectMap: Map<String, String> = emptyMap(),
     selectedDomain: String = PROJECT_DOMAIN_ALL,
     selectedProjectId: String? = null,
+    projectsSyncing: Boolean = false,
+    onSyncProjects: () -> Unit = {},
     onSelectDomain: (String) -> Unit = {},
     onSelectProject: (String?) -> Unit = {},
     onRequestCreateProject: (domain: String, parentProject: ProjectEntity?) -> Unit = { _, _ -> },
+    onRequestEditProject: (ProjectEntity) -> Unit = {},
     onTogglePinProject: (ProjectEntity) -> Unit = {},
     onDeleteProject: (ProjectEntity) -> Unit = {},
     onRequestAssignProject: (DrawerRow) -> Unit = {},
     onStartProjectChat: (ProjectEntity) -> Unit = {},
+    cwdOf: (DrawerRow) -> String? = { null },
 ) {
     var viewMode by rememberSaveable { mutableStateOf(HomeViewMode.Cards) }
     var filter by rememberSaveable { mutableStateOf(HomeFilter.All) }
@@ -162,6 +166,7 @@ fun HomeFeedScreen(
             projects = projects,
             selectedDomain = selectedDomain,
             selectedProjectId = selectedProjectId,
+            sessionCwdOf = cwdOf,
         )
     }
     val projectNameById = remember(projects) { projects.associate { it.id to it.name } }
@@ -325,11 +330,14 @@ fun HomeFeedScreen(
             projects = projects,
             selectedDomain = selectedDomain,
             selectedProjectId = selectedProjectId,
+            syncing = projectsSyncing,
+            onSyncProjects = onSyncProjects,
             onSelectDomain = onSelectDomain,
             onSelectProject = onSelectProject,
             onRequestCreateProject = onRequestCreateProject,
+            onRequestEditProject = onRequestEditProject,
             onTogglePinProject = onTogglePinProject,
-            onDeleteProject = onDeleteProject,
+            onRequestDeleteProject = onDeleteProject,
             onStartProjectChat = onStartProjectChat,
         )
 
@@ -395,9 +403,12 @@ fun HomeFeedScreen(
                     }
                 } else {
                     items(feed, key = { "home-${it.key}" }) { row ->
-                        val assignedProjectName = listOf(row.dbId, row.liveId, row.key)
-                            .firstNotNullOfOrNull { sessionProjectMap[it] }
-                            ?.let { projectNameById[it] }
+                        val assignedProjectName = ProjectRepository.resolveProjectIdForSession(
+                            sessionKeys = listOf(row.dbId, row.liveId, row.key),
+                            sessionCwd = cwdOf(row),
+                            sessionMap = sessionProjectMap,
+                            projects = projects,
+                        )?.let { projectNameById[it] }
                         if (viewMode == HomeViewMode.Stream) {
                             StreamItemCard(
                                 row = row,

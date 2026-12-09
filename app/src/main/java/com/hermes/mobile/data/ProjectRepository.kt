@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.UUID
 
 const val PROJECT_DOMAIN_ALL = "Tümü"
@@ -45,14 +46,28 @@ data class ProjectChatContext(
     val workspacePath: String,
 )
 
+data class ProjectSyncResult(
+    val syncedFromMac: Int = 0,
+    val pushedToMac: Int = 0,
+    val removedDeleted: Int = 0,
+    val activeRemoteId: String? = null,
+    val error: String? = null,
+)
+
+data class ProjectMutationResult(
+    val project: ProjectEntity? = null,
+    val syncedToMac: Boolean = false,
+    val error: String? = null,
+)
+
 /**
- * 2+1 Esnek Proje Ağacı Deposu (v9 Paket 1F — Room tabanlı):
- * - Üstte tek dokunuşluk yatay **Alan/Kategori Çipi** ([PROJECT_DOMAINS]),
- * - Altında **Proje** (`parentProjectId == null`),
- * - Yalnızca gerektiğinde en fazla **1 seviye Alt-Proje** (`parentProjectId != null`).
- *
- * Dar mobil ekranda 4 zorunlu katman yükünü engellemek için 3. derinlik (alt-projenin
- * altına alt-proje) açıkça reddedilir.
+ * 2+1 Esnek Proje Ağacı & Hermes Mac Çift Yönlü Senkron Deposu (v9 Paket 1F):
+ * - Room yerel önbelleği + Hermes Mac `tui_gateway` (`projects.list/create/update/delete/set_active`)
+ *   üzerinden `~/.hermes/projects.db` ile gerçek zamanlı iki yönlü eşitleme.
+ * - Ekleme, İsim Değiştirme / Düzenleme, Sabitleme, Alt-Proje ve Silme işlemleri hem
+ *   telefonda hem Hermes Mac'te anında yansır.
+ * - Çevrimdışıyken telefonda oluşturulan üst projeler (`prj-*`) bağlantı gelince Mac'e
+ *   otomatik gönderilip Mac'in kanonik `p_*` kimliğine taşınır (alt-proje ve oturum bağları korunur).
  */
 class ProjectRepository(
     private val dao: ProjectDao,
@@ -97,6 +112,82 @@ class ProjectRepository(
     }
 
     /**
+     * Telefon + Hermes Mac eşzamanlı proje oluşturma.
+     * Mac çevrimiçiyse önce `projects.create` ile kanonik `p_*` ID alır; çevrimdışıysa
+     * yerel `prj-*` kaydeder (ilk bağlantıda `syncWithRemote` Mac'e aktarır).
+     */
+    suspend fun createProjectSynced(
+        port: RemoteProjectsPort?,
+        domain: String,
+        name: String,
+        description: String = "",
+        defaultModel: String = "",
+        defaultProfile: String = "",
+        systemNote: String = "",
+        workspacePath: String = "",
+    ): ProjectMutationResult = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Proje adı boş olamaz." }
+        val cleanDomain = normalizeDomain(domain)
+        val ts = nowMs()
+
+        if (port != null) {
+            val remote = runCatching {
+                port.createProject(
+                    name = cleanName,
+                    description = description.trim().takeIf { it.isNotBlank() },
+                    primaryPath = workspacePath.trim().takeIf { it.isNotBlank() },
+                )
+            }
+            if (remote.isSuccess) {
+                val dto = remote.getOrThrow()
+                val entity = ProjectEntity(
+                    id = dto.id.ifBlank { "p_${UUID.randomUUID().toString().take(8)}" },
+                    domain = cleanDomain,
+                    parentProjectId = null,
+                    name = dto.name.ifBlank { cleanName },
+                    description = dto.description?.trim().orEmpty().ifBlank { description.trim() },
+                    systemNote = systemNote.trim(),
+                    defaultModel = defaultModel.trim(),
+                    defaultProfile = defaultProfile.trim(),
+                    workspacePath = dto.effectiveWorkspacePath.ifBlank { workspacePath.trim() },
+                    pinned = false,
+                    createdAtMs = (dto.createdAt * 1000L).takeIf { it > 0L } ?: ts,
+                    updatedAtMs = ts,
+                )
+                dao.upsert(entity)
+                return@withContext ProjectMutationResult(project = entity, syncedToMac = true)
+            } else {
+                val local = createProject(
+                    domain = cleanDomain,
+                    name = cleanName,
+                    description = description,
+                    defaultModel = defaultModel,
+                    defaultProfile = defaultProfile,
+                    systemNote = systemNote,
+                    workspacePath = workspacePath,
+                )
+                return@withContext ProjectMutationResult(
+                    project = local,
+                    syncedToMac = false,
+                    error = remote.exceptionOrNull()?.message,
+                )
+            }
+        }
+
+        val local = createProject(
+            domain = cleanDomain,
+            name = cleanName,
+            description = description,
+            defaultModel = defaultModel,
+            defaultProfile = defaultProfile,
+            systemNote = systemNote,
+            workspacePath = workspacePath,
+        )
+        ProjectMutationResult(project = local, syncedToMac = false)
+    }
+
+    /**
      * 2+1 derinlik koruyuculu alt-proje oluşturma.
      * Üst projenin kendi `parentProjectId` alanı doluysa (zaten alt-proje ise)
      * 3. katmana izin verilmez.
@@ -136,12 +227,190 @@ class ProjectRepository(
         entity
     }
 
+    /**
+     * Proje isim değiştirme ve tüm alanlarını düzenleme (Telefon + Hermes Mac eşzamanlı).
+     * Mac'e bağlı projelerde (`p_*`) `projects.update` (+ yol değiştiyse `projects.add_folder`) çağırır.
+     */
+    suspend fun updateProjectSynced(
+        port: RemoteProjectsPort?,
+        projectId: String,
+        domain: String,
+        name: String,
+        description: String = "",
+        defaultModel: String = "",
+        defaultProfile: String = "",
+        systemNote: String = "",
+        workspacePath: String = "",
+    ): ProjectMutationResult = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Proje adı boş olamaz." }
+        val existing = dao.getById(projectId)
+            ?: throw IllegalArgumentException("Proje bulunamadı: $projectId")
+        val cleanDomain = if (existing.parentProjectId != null) existing.domain else normalizeDomain(domain)
+        val ts = nowMs()
+        val updated = existing.copy(
+            domain = cleanDomain,
+            name = cleanName,
+            description = description.trim(),
+            defaultModel = defaultModel.trim(),
+            defaultProfile = defaultProfile.trim(),
+            systemNote = systemNote.trim(),
+            workspacePath = workspacePath.trim(),
+            updatedAtMs = ts,
+        )
+        dao.upsert(updated)
+
+        if (port != null && isMacProjectId(projectId)) {
+            val pathChanged = updated.workspacePath != existing.workspacePath && updated.workspacePath.isNotBlank()
+            val remote = runCatching {
+                port.updateProject(
+                    id = projectId,
+                    name = updated.name,
+                    description = updated.description,
+                    primaryPath = if (pathChanged) updated.workspacePath else null,
+                )
+            }
+            if (remote.isSuccess) {
+                val dto = remote.getOrThrow()
+                val reconciled = updated.copy(
+                    name = dto.name.ifBlank { updated.name },
+                    description = dto.description?.trim() ?: updated.description,
+                    workspacePath = dto.effectiveWorkspacePath.ifBlank { updated.workspacePath },
+                )
+                dao.upsert(reconciled)
+                return@withContext ProjectMutationResult(project = reconciled, syncedToMac = true)
+            } else {
+                return@withContext ProjectMutationResult(
+                    project = updated,
+                    syncedToMac = false,
+                    error = remote.exceptionOrNull()?.message,
+                )
+            }
+        }
+        ProjectMutationResult(project = updated, syncedToMac = false)
+    }
+
     suspend fun togglePin(projectId: String, pinned: Boolean) = withContext(Dispatchers.IO) {
         dao.setPinned(projectId, pinned, nowMs())
     }
 
     suspend fun deleteProject(projectId: String) = withContext(Dispatchers.IO) {
+        val all = dao.listAllOnce()
+        val childIds = all.filter { it.parentProjectId == projectId }.map { it.id }
+        dao.clearSessionsForProject(projectId)
+        for (cid in childIds) dao.clearSessionsForProject(cid)
         dao.deleteProjectAndChildren(projectId)
+    }
+
+    /**
+     * Telefon + Hermes Mac eşzamanlı proje silme.
+     * Mac projesi (`p_*`) ise önce Hermes Mac'te `projects.delete` çağırır, ardından Room'dan temizler.
+     */
+    suspend fun deleteProjectSynced(
+        port: RemoteProjectsPort?,
+        projectId: String,
+    ): ProjectMutationResult = withContext(Dispatchers.IO) {
+        var synced = false
+        var err: String? = null
+        if (port != null && isMacProjectId(projectId)) {
+            val remote = runCatching { port.deleteProject(projectId) }
+            if (remote.isSuccess) synced = true
+            else err = remote.exceptionOrNull()?.message
+        }
+        deleteProject(projectId)
+        ProjectMutationResult(project = null, syncedToMac = synced, error = err)
+    }
+
+    /**
+     * Çift yönlü Hermes Mac ↔ Telefon senkronizasyonu:
+     * 1. Çevrimdışıyken telefonda oluşturulan üst projeleri (`prj-*`) Mac'e gönderir ve
+     *    yerel ID'lerini Mac'in kanonik `p_*` kimliğine taşır.
+     * 2. Mac'ten gelen tüm aktif projeleri Room'a yazar (yerel Alan/Sabit/Profil/Model tercihlerini korur).
+     * 3. Mac'te silinmiş veya arşivlenmiş eski `p_*` projelerini telefondan da temizler.
+     */
+    suspend fun syncWithRemote(port: RemoteProjectsPort?): ProjectSyncResult = withContext(Dispatchers.IO) {
+        if (port == null) return@withContext ProjectSyncResult(error = "Sunucu bağlantısı yok")
+        val ts = nowMs()
+        var pushed = 0
+
+        // 1. Çevrimdışı bekleyen yerel üst projeleri Mac'e it
+        val initialLocal = dao.listAllOnce()
+        val pendingUploads = initialLocal.filter { it.parentProjectId == null && it.id.startsWith("prj-") }
+        for (local in pendingUploads) {
+            val created = runCatching {
+                port.createProject(
+                    name = local.name,
+                    description = local.description.takeIf { it.isNotBlank() },
+                    primaryPath = local.workspacePath.takeIf { it.isNotBlank() },
+                )
+            }.getOrNull() ?: continue
+            val newId = created.id.takeIf { it.isNotBlank() } ?: continue
+            val migrated = local.copy(
+                id = newId,
+                name = created.name.ifBlank { local.name },
+                description = created.description?.trim().orEmpty().ifBlank { local.description },
+                workspacePath = created.effectiveWorkspacePath.ifBlank { local.workspacePath },
+                updatedAtMs = ts,
+            )
+            dao.upsert(migrated)
+            dao.reparentChildren(local.id, newId)
+            dao.remapSessions(local.id, newId)
+            dao.deleteById(local.id)
+            pushed++
+        }
+
+        // 2. Mac'teki güncel otoriter proje listesini çek
+        val remoteRes = runCatching { port.listProjects() }.getOrElse { e ->
+            return@withContext ProjectSyncResult(pushedToMac = pushed, error = e.message)
+        }
+        val activeRemote = remoteRes.projects.filter { !it.archived && it.id.isNotBlank() }
+        val localById = dao.listAllOnce().associateBy { it.id }
+
+        var synced = 0
+        val activeRemoteIds = HashSet<String>(activeRemote.size)
+        for (dto in activeRemote) {
+            activeRemoteIds.add(dto.id)
+            val prev = localById[dto.id]
+            val wsPath = dto.effectiveWorkspacePath
+            val merged = ProjectEntity(
+                id = dto.id,
+                domain = prev?.domain ?: inferDomain(dto.name, wsPath),
+                parentProjectId = null,
+                name = dto.name.trim().ifBlank { prev?.name ?: dto.slug },
+                description = dto.description?.trim() ?: prev?.description.orEmpty(),
+                systemNote = prev?.systemNote.orEmpty(),
+                defaultModel = prev?.defaultModel.orEmpty(),
+                defaultProfile = prev?.defaultProfile.orEmpty(),
+                workspacePath = wsPath.ifBlank { prev?.workspacePath.orEmpty() },
+                pinned = prev?.pinned ?: false,
+                createdAtMs = (dto.createdAt * 1000L).takeIf { it > 0L } ?: (prev?.createdAtMs ?: ts),
+                updatedAtMs = prev?.updatedAtMs ?: ts,
+            )
+            dao.upsert(merged)
+            synced++
+        }
+
+        // 3. Mac'te silinmiş / arşivlenmiş eski Mac projelerini telefondan temizle
+        var removed = 0
+        for (local in localById.values) {
+            if (isMacProjectId(local.id) && local.id !in activeRemoteIds) {
+                deleteProject(local.id)
+                removed++
+            }
+        }
+
+        ProjectSyncResult(
+            syncedFromMac = synced,
+            pushedToMac = pushed,
+            removedDeleted = removed,
+            activeRemoteId = remoteRes.activeId,
+        )
+    }
+
+    suspend fun notifyActiveProject(port: RemoteProjectsPort?, projectId: String?) = withContext(Dispatchers.IO) {
+        if (port == null) return@withContext
+        val remoteId = projectId?.takeIf { isMacProjectId(it) }
+        runCatching { port.setActiveProject(remoteId) }
     }
 
     suspend fun assignSession(sessionId: String, projectId: String) = withContext(Dispatchers.IO) {
@@ -161,18 +430,62 @@ class ProjectRepository(
     }
 
     companion object {
+        fun isMacProjectId(id: String): Boolean = id.startsWith("p_")
+
         fun normalizeDomain(domain: String): String {
             val clean = domain.trim()
             return if (clean.isEmpty() || clean == PROJECT_DOMAIN_ALL) "Kişisel" else clean
+        }
+
+        /** Mac'ten ilk kez gelen projeyi adına ve klasör yoluna göre akıllı alana yerleştirir. */
+        fun inferDomain(name: String, workspacePath: String = ""): String {
+            val hay = ("$name $workspacePath").lowercase(Locale("tr", "TR"))
+            return when {
+                listOf("bilirkişi", "bilirkisi", "kamulaştırma", "kamulastirma", "adliye", "mahkeme", "icra", "kira", "rapor", "dava", "tapu").any { it in hay } -> "Adliye"
+                listOf("video", "viral", "minimax", "medya", "film", "shorts", "reels", "studio", "kurg", "sinema").any { it in hay } -> "Medya"
+                listOf("borsa", "finans", "bist", "hisse", "kripto", "altın", "altin", "döviz").any { it in hay } -> "Finans"
+                listOf("kod", "hermes", "mobil", "android", "yazılım", "yazilim", "github", "repo", "app", "web").any { it in hay } -> "Yazılım"
+                else -> "Kişisel"
+            }
+        }
+
+        /**
+         * Bir oturumun bağlı olduğu projeyi çözer:
+         * 1. Önce kullanıcının elle atadığı `sessionMap[sessionId]`,
+         * 2. Yoksa Mac'teki `projects_db.project_for_path` ile aynı en uzun `cwd` önek eşlemesi.
+         */
+        fun resolveProjectIdForSession(
+            sessionKeys: List<String>,
+            sessionCwd: String?,
+            sessionMap: Map<String, String>,
+            projects: List<ProjectEntity>,
+        ): String? {
+            for (k in sessionKeys) {
+                if (k.isNotBlank()) {
+                    sessionMap[k]?.let { return it }
+                }
+            }
+            val cleanCwd = sessionCwd?.trim()?.trimEnd('/', '\\').orEmpty()
+            if (cleanCwd.isBlank()) return null
+            val normCwd = cleanCwd.lowercase(Locale.ROOT)
+            return projects
+                .filter { it.workspacePath.isNotBlank() }
+                .map { it to it.workspacePath.trim().trimEnd('/', '\\').lowercase(Locale.ROOT) }
+                .filter { (_, folder) ->
+                    normCwd == folder || normCwd.startsWith("$folder/") || normCwd.startsWith("$folder\\")
+                }
+                .maxByOrNull { (_, folder) -> folder.length }
+                ?.first?.id
         }
 
         fun breadcrumbFor(
             sessionId: String?,
             sessionMap: Map<String, String>,
             projects: List<ProjectEntity>,
+            sessionCwd: String? = null,
         ): ProjectBreadcrumb? {
-            if (sessionId.isNullOrBlank()) return null
-            val projectId = sessionMap[sessionId] ?: return null
+            val keys = listOfNotNull(sessionId?.takeIf { it.isNotBlank() })
+            val projectId = resolveProjectIdForSession(keys, sessionCwd, sessionMap, projects) ?: return null
             return breadcrumbForProject(projectId, projects)
         }
 
@@ -229,7 +542,7 @@ class ProjectRepository(
                     .map { it.id }
                     .toSet()
             }
-            return null // Filtre yok — tüm sohbetler
+            return null
         }
 
         fun <T> filterByProject(
@@ -239,14 +552,18 @@ class ProjectRepository(
             projects: List<ProjectEntity>,
             selectedDomain: String,
             selectedProjectId: String?,
+            sessionCwdOf: (T) -> String? = { null },
         ): List<T> {
             val allowed = matchingProjectIds(projects, selectedDomain, selectedProjectId) ?: return items
             if (allowed.isEmpty()) return emptyList()
             return items.filter { item ->
-                sessionKeysOf(item).any { key ->
-                    val pid = sessionMap[key]
-                    pid != null && pid in allowed
-                }
+                val pid = resolveProjectIdForSession(
+                    sessionKeys = sessionKeysOf(item),
+                    sessionCwd = sessionCwdOf(item),
+                    sessionMap = sessionMap,
+                    projects = projects,
+                )
+                pid != null && pid in allowed
             }
         }
     }

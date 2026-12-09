@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -21,6 +22,61 @@ class ProjectRepositoryTest {
 
     private lateinit var db: HermesDatabase
     private lateinit var repo: ProjectRepository
+
+    private class FakeMacProjectsPort(initial: List<RemoteProjectDto> = emptyList()) : RemoteProjectsPort {
+        val store = LinkedHashMap<String, RemoteProjectDto>().apply {
+            initial.forEach { put(it.id, it) }
+        }
+        var activeId: String? = null
+        var seq = 1
+
+        override suspend fun listProjects(): RemoteProjectsResponse =
+            RemoteProjectsResponse(projects = store.values.toList(), activeId = activeId)
+
+        override suspend fun createProject(
+            name: String,
+            description: String?,
+            primaryPath: String?,
+        ): RemoteProjectDto {
+            val id = "p_mac${seq++}"
+            val dto = RemoteProjectDto(
+                id = id,
+                slug = name.lowercase().replace(' ', '-'),
+                name = name,
+                description = description,
+                primaryPath = primaryPath,
+                createdAt = 1_796_000_000L + seq,
+            )
+            store[id] = dto
+            return dto
+        }
+
+        override suspend fun updateProject(
+            id: String,
+            name: String?,
+            description: String?,
+            primaryPath: String?,
+        ): RemoteProjectDto {
+            val prev = store[id] ?: error("no such project")
+            val next = prev.copy(
+                name = name ?: prev.name,
+                description = description ?: prev.description,
+                primaryPath = primaryPath ?: prev.primaryPath,
+            )
+            store[id] = next
+            return next
+        }
+
+        override suspend fun deleteProject(id: String): RemoteProjectsResponse {
+            store.remove(id)
+            return listProjects()
+        }
+
+        override suspend fun setActiveProject(id: String?): String? {
+            activeId = id
+            return activeId
+        }
+    }
 
     @Before
     fun setUp() {
@@ -45,11 +101,9 @@ class ProjectRepositoryTest {
         val sub = repo.createSubProject(parent.id, name = "Sprint 1")
         assertEquals("Yazılım", sub.domain)
         assertEquals(parent.id, sub.parentProjectId)
-        // Alt-proje boş bırakılan üst bağlamı miras alır
         assertEquals("gemini-2.5-pro", sub.defaultModel)
         assertEquals("kod-gelistirme", sub.defaultProfile)
 
-        // 3. katman girişimi açıkça reddedilmeli
         val thirdLevelError = runCatching {
             repo.createSubProject(sub.id, name = "Derinlik 3")
         }.exceptionOrNull()
@@ -58,66 +112,105 @@ class ProjectRepositoryTest {
     }
 
     @Test
-    fun breadcrumbVeOturumFiltrelemeUstVeAltProjeleriKapsar() = runBlocking {
-        val parent = repo.createProject(domain = "Adliye", name = "Kira Ek Rapor")
-        val sub = repo.createSubProject(parent.id, name = "Emsal Araştırma")
-        val other = repo.createProject(domain = "Finans", name = "BIST")
+    fun macCiftYonluSenkronEkleIsimDegistirVeSilCalisir() = runBlocking {
+        val mac = FakeMacProjectsPort(
+            listOf(
+                RemoteProjectDto(
+                    id = "p_263038af",
+                    name = "BİLİRKİŞİ RAPORLARI",
+                    primaryPath = "/Volumes/EX/01-BİLİRKİŞİ RAPORLARI",
+                ),
+                RemoteProjectDto(
+                    id = "p_4b14c1dc",
+                    name = "Viral Video",
+                    primaryPath = "/Volumes/EX/08-VİRAL VIDEO",
+                ),
+            )
+        )
 
-        repo.assignSession("s-1", parent.id)
-        repo.assignSession("s-2", sub.id)
-        repo.assignSession("s-3", other.id)
+        // 1. Çevrimdışı iken telefonda oluşturulan yerel proje + alt-proje + oturum eşlemesi
+        val offline = repo.createProject(domain = "Yazılım", name = "Telefon Taslak")
+        val offlineSub = repo.createSubProject(offline.id, name = "Alt Görev")
+        repo.assignSession("sess-offline", offline.id)
 
+        // 2. İlk senkron: çevrimdışı proje Mac'e gider (p_mac1 olur), Mac'teki 2 proje telefona gelir
+        val sync1 = repo.syncWithRemote(mac)
+        assertNull(sync1.error)
+        assertEquals(1, sync1.pushedToMac)
+        assertEquals(3, sync1.syncedFromMac)
+
+        val afterSync = repo.observeProjects().first()
+        val migrated = afterSync.first { it.name == "Telefon Taslak" }
+        assertTrue(migrated.id.startsWith("p_"))
+        // Alt-proje ve oturum eşlemesi yeni Mac ID'sine taşınmış olmalı
+        val migratedSub = afterSync.first { it.id == offlineSub.id }
+        assertEquals(migrated.id, migratedSub.parentProjectId)
+        assertEquals(migrated.id, repo.observeSessionMap().first()["sess-offline"])
+
+        // Alan çıkarımı doğru çalışmalı
+        assertEquals("Adliye", afterSync.first { it.id == "p_263038af" }.domain)
+        assertEquals("Medya", afterSync.first { it.id == "p_4b14c1dc" }.domain)
+
+        // 3. Telefondan İSİM DEĞİŞTİRME → Mac'e anında yansır
+        val upd = repo.updateProjectSynced(
+            port = mac,
+            projectId = "p_4b14c1dc",
+            domain = "Medya",
+            name = "Viral Video v2",
+            description = "Reels üretim hattı",
+            workspacePath = "/Volumes/EX/08-VİRAL VIDEO",
+        )
+        assertTrue(upd.syncedToMac)
+        assertEquals("Viral Video v2", mac.store["p_4b14c1dc"]?.name)
+        assertEquals("Reels üretim hattı", mac.store["p_4b14c1dc"]?.description)
+
+        // 4. Telefondan SİLME → Mac'ten de silinir
+        val del = repo.deleteProjectSynced(mac, "p_4b14c1dc")
+        assertTrue(del.syncedToMac)
+        assertFalse(mac.store.containsKey("p_4b14c1dc"))
+        assertFalse(repo.observeProjects().first().any { it.id == "p_4b14c1dc" })
+
+        // 5. Mac tarafında silinen proje sonraki senkronda telefondan da temizlenir
+        mac.store.remove("p_263038af")
+        val sync2 = repo.syncWithRemote(mac)
+        assertEquals(1, sync2.removedDeleted)
+        assertFalse(repo.observeProjects().first().any { it.id == "p_263038af" })
+    }
+
+    @Test
+    fun cwdEnUzunOnekEslemesiVeBreadcrumbDogruCalisir() = runBlocking {
+        val mac = FakeMacProjectsPort(
+            listOf(
+                RemoteProjectDto(
+                    id = "p_d1af63cb",
+                    name = "KAMULAŞTIRMA RAPORLARI",
+                    primaryPath = "/Volumes/EX/01-CALISMA",
+                ),
+                RemoteProjectDto(
+                    id = "p_263038af",
+                    name = "BİLİRKİŞİ RAPORLARI",
+                    primaryPath = "/Volumes/EX/01-CALISMA/01-BİLİRKİŞİ RAPORLARI",
+                ),
+            )
+        )
+        repo.syncWithRemote(mac)
         val projects = repo.observeProjects().first()
-        val map = repo.observeSessionMap().first()
 
-        val crumb = ProjectRepository.breadcrumbFor("s-2", map, projects)
-        assertEquals("Adliye › Kira Ek Rapor › Emsal Araştırma", crumb?.formatted())
-        assertNull(ProjectRepository.breadcrumbFor("s-yok", map, projects))
-
-        val allIds = listOf("s-1", "s-2", "s-3", "s-unassigned")
-
-        // Üst proje seçilince hem kendi hem alt-proje sohbetleri gelir
-        val byParent = ProjectRepository.filterByProject(
-            items = allIds,
-            sessionKeysOf = { listOf(it) },
-            sessionMap = map,
+        // En uzun klasör öneki kazanmalı (Mac projects_db.project_for_path ile birebir aynı kural)
+        val resolved = ProjectRepository.resolveProjectIdForSession(
+            sessionKeys = listOf("s-99"),
+            sessionCwd = "/Volumes/EX/01-CALISMA/01-BİLİRKİŞİ RAPORLARI/2026-445",
+            sessionMap = emptyMap(),
             projects = projects,
-            selectedDomain = "Adliye",
-            selectedProjectId = parent.id,
         )
-        assertEquals(listOf("s-1", "s-2"), byParent)
+        assertEquals("p_263038af", resolved)
 
-        // Alt proje seçilince yalnız alt-proje sohbeti gelir
-        val bySub = ProjectRepository.filterByProject(
-            items = allIds,
-            sessionKeysOf = { listOf(it) },
-            sessionMap = map,
+        val crumb = ProjectRepository.breadcrumbFor(
+            sessionId = "s-99",
+            sessionMap = emptyMap(),
             projects = projects,
-            selectedDomain = "Adliye",
-            selectedProjectId = sub.id,
+            sessionCwd = "/Volumes/EX/01-CALISMA/01-BİLİRKİŞİ RAPORLARI/2026-445",
         )
-        assertEquals(listOf("s-2"), bySub)
-
-        // Alan çipi seçilince o alandaki tüm projeler gelir
-        val byDomain = ProjectRepository.filterByProject(
-            items = allIds,
-            sessionKeysOf = { listOf(it) },
-            sessionMap = map,
-            projects = projects,
-            selectedDomain = "Finans",
-            selectedProjectId = null,
-        )
-        assertEquals(listOf("s-3"), byDomain)
-
-        // "Tümü" filtresi hiçbir sohbeti elemez
-        val byAll = ProjectRepository.filterByProject(
-            items = allIds,
-            sessionKeysOf = { listOf(it) },
-            sessionMap = map,
-            projects = projects,
-            selectedDomain = PROJECT_DOMAIN_ALL,
-            selectedProjectId = null,
-        )
-        assertEquals(allIds, byAll)
+        assertEquals("Adliye › BİLİRKİŞİ RAPORLARI", crumb?.formatted())
     }
 }

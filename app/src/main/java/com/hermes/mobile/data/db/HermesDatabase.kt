@@ -203,6 +203,9 @@ interface ProjectDao {
     @Query("SELECT * FROM projects ORDER BY pinned DESC, updated_at_ms DESC, name ASC")
     fun observeAll(): Flow<List<ProjectEntity>>
 
+    @Query("SELECT * FROM projects")
+    suspend fun listAllOnce(): List<ProjectEntity>
+
     @Query("SELECT * FROM projects WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ProjectEntity?
 
@@ -212,6 +215,12 @@ interface ProjectDao {
     @Query("UPDATE projects SET pinned = :pinned, updated_at_ms = :nowMs WHERE id = :id")
     suspend fun setPinned(id: String, pinned: Boolean, nowMs: Long)
 
+    @Query("UPDATE projects SET parent_project_id = :newParentId WHERE parent_project_id = :oldParentId")
+    suspend fun reparentChildren(oldParentId: String, newParentId: String)
+
+    @Query("DELETE FROM projects WHERE id = :id")
+    suspend fun deleteById(id: String)
+
     @Query("DELETE FROM projects WHERE id = :id OR parent_project_id = :id")
     suspend fun deleteProjectAndChildren(id: String)
 
@@ -220,6 +229,12 @@ interface ProjectDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun assignSession(mapping: SessionProjectMapEntity)
+
+    @Query("UPDATE session_project_map SET project_id = :newProjectId WHERE project_id = :oldProjectId")
+    suspend fun remapSessions(oldProjectId: String, newProjectId: String)
+
+    @Query("DELETE FROM session_project_map WHERE project_id = :projectId")
+    suspend fun clearSessionsForProject(projectId: String)
 
     @Query("DELETE FROM session_project_map WHERE session_id = :sessionId")
     suspend fun unassignSession(sessionId: String)
