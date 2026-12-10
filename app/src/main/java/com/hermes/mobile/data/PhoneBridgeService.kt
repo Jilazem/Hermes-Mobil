@@ -797,7 +797,15 @@ class PhoneBridgeService : Service() {
                     out += "$wsBase/phone-bridge/phone"
                 }
             }
-            return out.toList()
+            val list = out.toList()
+            if (AddressHealth.preferPublicRoutes && list.size > 1) {
+                val (pub, priv) = list.partition { candidate ->
+                    val h = runCatching { java.net.URI(candidate).host.orEmpty() }.getOrDefault("")
+                    h.isNotBlank() && !isPrivateHost(h)
+                }
+                if (pub.isNotEmpty()) return pub + priv
+            }
+            return list
         }
 
         fun start(context: Context) {

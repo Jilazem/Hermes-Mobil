@@ -74,19 +74,45 @@ class WhatsAppArchiveStore(private val root:File) {
         fun consume(name:String,input:InputStream) {
             require(++entries<=200){"Arşivde en fazla 200 dosya."}
             require(!name.startsWith('/') && !name.contains('\\') && name.split('/').none{it==".."} && !Regex("^[A-Za-z]:").containsMatchIn(name)){"Güvensiz ZIP dosya yolu."}
-            val isText=name.substringAfterLast('/').endsWith(".txt",true)
-            val bytes=ByteArrayOutputStream();val buffer=ByteArray(8192)
-            while(true) {val n=input.read(buffer);if(n<0)break;require(n>0){"Dosya okunamadı."};total+=n;require(total<=32L*1024*1024 && bytes.size()+n<=8*1024*1024){"Arşiv 32 MB / dosya 8 MB sınırını aşıyor."};bytes.write(buffer,0,n)}
-            val raw=bytes.toByteArray()
-            if(name=="info.json") {importedInfo=runCatching{json.decodeFromString<WhatsAppArchiveInfo>(raw.toString(Charsets.UTF_8))}.getOrNull();return}
-            if(name=="attachments.json") {importedAttachments=runCatching{json.decodeFromString<List<WhatsAppAttachment>>(raw.toString(Charsets.UTF_8))}.getOrDefault(emptyList());return}
-            if(name=="source.txt") selectedSource=raw
-            if(isText && runCatching{WhatsAppExport.parse(raw.toString(Charsets.UTF_8))}.isSuccess) {
-                require(source==null){"Bir defada yalnız bir sohbet metni seçin."};source=raw
-            } else if(name!="source.txt") {
-                val media=File(dir,"attachments").apply{mkdirs()};val extension=name.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("[a-z0-9]{1,8}"))}.orEmpty()
-                val digest=WhatsAppExport.digest(raw);val stored=digest+if(extension.isEmpty()) "" else ".$extension"
-                File(media,stored).writeBytes(raw);attachments+=WhatsAppAttachment(name.take(300),stored,digest,raw.size)
+            val isMetaJson=name=="info.json" || name=="attachments.json"
+            val isText=name=="source.txt" || name.substringAfterLast('/').endsWith(".txt",true)
+            if (isMetaJson || isText) {
+                val bytes=ByteArrayOutputStream();val buffer=ByteArray(8192)
+                while(true) {val n=input.read(buffer);if(n<0)break;require(n>0){"Dosya okunamadı."};total+=n;require(total<=200L*1024*1024 && bytes.size()+n<=8*1024*1024){"Sohbet metni 8 MB / arşiv 200 MB sınırını aşıyor."};bytes.write(buffer,0,n)}
+                val raw=bytes.toByteArray()
+                if(name=="info.json") {importedInfo=runCatching{json.decodeFromString<WhatsAppArchiveInfo>(raw.toString(Charsets.UTF_8))}.getOrNull();return}
+                if(name=="attachments.json") {importedAttachments=runCatching{json.decodeFromString<List<WhatsAppAttachment>>(raw.toString(Charsets.UTF_8))}.getOrDefault(emptyList());return}
+                if(name=="source.txt") selectedSource=raw
+                if(isText && runCatching{WhatsAppExport.parse(raw.toString(Charsets.UTF_8))}.isSuccess) {
+                    require(source==null){"Bir defada yalnız bir sohbet metni seçin."};source=raw
+                } else if(name!="source.txt") {
+                    val media=File(dir,"attachments").apply{mkdirs()};val extension=name.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("[a-z0-9]{1,8}"))}.orEmpty()
+                    val digest=WhatsAppExport.digest(raw);val stored=digest+if(extension.isEmpty()) "" else ".$extension"
+                    File(media,stored).writeBytes(raw);attachments+=WhatsAppAttachment(name.take(300),stored,digest,raw.size)
+                }
+            } else {
+                // Medyalı WhatsApp dışa aktarımlarında PDF/görsel/ses/video/UDF eklerini RAM'e almadan diske akıt (64 MB / ek, 200 MB toplam).
+                val media=File(dir,"attachments").apply{mkdirs()}
+                val tmp=File(media,"tmp_${UUID.randomUUID()}")
+                val md=MessageDigest.getInstance("SHA-256")
+                var fileBytes=0L
+                val buffer=ByteArray(16*1024)
+                tmp.outputStream().use { out ->
+                    while(true) {
+                        val n=input.read(buffer);if(n<0)break;require(n>0){"Dosya okunamadı."}
+                        total+=n;fileBytes+=n
+                        require(total<=200L*1024*1024 && fileBytes<=64L*1024*1024){"Arşiv 200 MB / tek medya eki 64 MB sınırını aşıyor."}
+                        md.update(buffer,0,n)
+                        out.write(buffer,0,n)
+                    }
+                }
+                val digest=md.digest().joinToString(""){"%02x".format(it)}
+                val insp=IncomingDocumentInspector.inspect(tmp,name.substringAfterLast('/'),null)
+                val extension=insp.displayName.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("[a-z0-9]{1,8}"))}.orEmpty()
+                val stored=digest+if(extension.isEmpty()) "" else ".$extension"
+                val dest=File(media,stored)
+                if(dest.exists()) tmp.delete() else check(tmp.renameTo(dest))
+                attachments+=WhatsAppAttachment(insp.displayName.take(300),stored,digest,fileBytes.toInt())
             }
         }
         try {

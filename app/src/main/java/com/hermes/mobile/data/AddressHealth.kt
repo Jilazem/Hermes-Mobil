@@ -45,6 +45,28 @@ object AddressHealth {
     var skipped: Int = 0
         private set
 
+    /**
+     * Telefon yalnız hücresel ağdaysa (Wi-Fi ve VPN/Tailscale YOK) `true` olur.
+     * Bu durumda RFC1918 özel LAN adresleri (`192.168.x.x`, `10.x.x.x`) hücresel CGNAT'ta
+     * 10 sn kara deliğe düşeceği için genel HTTPS/WSS adayları en öne alınır.
+     */
+    @Volatile
+    var preferPublicRoutes: Boolean = false
+
+    /** Ağ arayüzü değiştiğinde (Wi-Fi <-> 5G) soğuma sayaçlarını sıfırlar ki eve dönünce LAN anında açılsın. */
+    @Synchronized
+    fun onNetworkInterfaceChanged(isCellularOnly: Boolean) {
+        val changed = preferPublicRoutes != isCellularOnly
+        preferPublicRoutes = isCellularOnly
+        if (changed) {
+            synchronized(lock) { states.clear() }
+        }
+    }
+
+    /** URL özel/yerel ağ adresi mi? (`192.168.*`, `10.*`, `172.16-31.*`, `.local`, `localhost`) */
+    fun isPrivateEndpointUrl(url: String): Boolean =
+        EndpointNormalizer.normalize(url)?.privateHost == true
+
     fun cooldownMs(failures: Int): Long =
         if (failures <= 0) 0L else LADDER_MS[minOf(failures, LADDER_MS.size) - 1]
 
@@ -125,8 +147,16 @@ object AddressHealth {
             return listOf(picked)
         }
         skipped += uniq.size - live.size
-        val head = preferred?.takeIf { it in live }
-        return if (head != null) listOf(head) + live.filterNot { it == head } else live
+        val orderedLive = if (preferPublicRoutes && live.size > 1) {
+            val (pub, priv) = live.partition { !isPrivateEndpointUrl(it) }
+            if (pub.isNotEmpty()) pub + priv else live
+        } else {
+            live
+        }
+        val head = preferred?.takeIf {
+            it in orderedLive && (!preferPublicRoutes || !isPrivateEndpointUrl(it) || orderedLive.all(::isPrivateEndpointUrl))
+        }
+        return if (head != null) listOf(head) + orderedLive.filterNot { it == head } else orderedLive
     }
 
     /** Ayarlar ekranındaki "adresleri şimdi dene" düğmesi. */

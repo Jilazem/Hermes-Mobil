@@ -172,14 +172,15 @@ class MainActivity : ComponentActivity() {
     private val voiceViewModel: LiveVoiceViewModel by viewModels()
     private val panelViewModel: PanelViewModel by viewModels()
 
-    /** Sistem foto seçici — Android 13+ izin istemez. */
+    /** Sistem çoklu foto/görsel seçici — Android 13+ izin istemez, diske akışlı kopyalar. */
     private val pickImage = registerForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri -> uri?.let(::attachImageFromUri) }
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris -> if (uris.isNotEmpty()) stageAndAttachPickedUris(uris, forceImageHint = true) }
 
+    /** Çoklu belge/dosya/video seçici — 100 MB'a kadar readBytes() OOM olmadan akışlı alır. */
     private val pickFile = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let(::attachFileFromUri) }
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> if (uris.isNotEmpty()) stageAndAttachPickedUris(uris, forceImageHint = false) }
 
     private val requestMic = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -360,45 +361,89 @@ class MainActivity : ComponentActivity() {
         return granted
     }
 
-    /** Görseli data URL'e çevirip yükler — sunucunun beklediği biçim. */
-    private fun attachImageFromUri(uri: Uri) {
+    /**
+     * Dosya / görsel seçiciden gelen 1..N adet URI'yı belleğe (`readBytes()`) almadan
+     * `cacheDir/share_inbox` altına akışlı kopyalar, sihirli bayt ile gerçek uzantısını/türünü
+     * çözer (`.udf`, `.pdf`, `.docx`, `.tif`, `.ogg`, görsel vb.) ve kompozitöre iliştirir.
+     */
+    private fun stageAndAttachPickedUris(uris: List<Uri>, forceImageHint: Boolean) {
         lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
-                val mime = contentResolver.getType(uri) ?: "image/png"
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Görsel okunamadı")
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                "data:$mime;base64,$b64" to displayName(uri, "gorsel.png")
-            }.onSuccess { (dataUrl, name) ->
-                withContext(Dispatchers.Main) { chatViewModel.attachImage(dataUrl, name) }
-            }.onFailure { e ->
-                // V5-1B: hata YUTULMAZ — kullanıcı "bulunamadı" değil nedeni görsün.
-                DiagLog.e("Attach", "görsel okunamadı: $uri", e)
-                withContext(Dispatchers.Main) {
-                    chatViewModel.reportAttachmentError(e.message ?: uri.toString())
+            val inbox = com.hermes.mobile.data.ShareStaging.inboxDir(cacheDir)
+            val stagedList = mutableListOf<com.hermes.mobile.data.StagedIncomingItem>()
+            var lastError: String? = null
+            for ((index, uri) in uris.take(ShareProxyActivity.MAX_SHARED_FILES).withIndex()) {
+                if (!forceImageHint) {
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+                runCatching {
+                    val rawName = displayName(uri, if (forceImageHint) "gorsel_${index + 1}.jpg" else "belge_${index + 1}.bin")
+                    val rawMime = contentResolver.getType(uri)
+                    val staged = com.hermes.mobile.data.ShareStaging.stage(
+                        input = contentResolver.openInputStream(uri),
+                        dir = inbox,
+                        token = "${java.util.UUID.randomUUID().toString().take(8)}_$index",
+                        displayName = com.hermes.mobile.data.IncomingDocumentInspector.toAsciiServerFilename(rawName),
+                        maxBytes = ShareProxyActivity.MAX_SINGLE_FILE_BYTES,
+                    ) ?: error("$rawName okunamadı veya 100 MB sınırını aşıyor")
+                    val inspected = com.hermes.mobile.data.IncomingDocumentInspector.inspect(
+                        file = staged,
+                        rawDisplayName = rawName,
+                        declaredMime = rawMime,
+                    )
+                    stagedList += com.hermes.mobile.data.StagedIncomingItem(
+                        stagedPath = inspected.file.absolutePath,
+                        displayName = inspected.displayName,
+                        mimeType = inspected.mimeType,
+                        sizeBytes = inspected.sizeBytes,
+                        isVisionImage = com.hermes.mobile.data.IncomingDocumentInspector.shouldAttachAsVisionImage(inspected),
+                        contextHint = inspected.contextHint,
+                    )
+                }.onFailure { e ->
+                    DiagLog.e("Attach", "seçilen dosya hazırlanamadı: $uri", e)
+                    lastError = e.message ?: uri.toString()
+                }
+            }
+            withContext(Dispatchers.Main) {
+                if (stagedList.isNotEmpty()) {
+                    chatViewModel.attachStagedItems(stagedList)
+                }
+                if (stagedList.isEmpty() && lastError != null) {
+                    chatViewModel.reportAttachmentError(lastError!!)
                 }
             }
         }
     }
 
-    private fun attachFileFromUri(uri: Uri) {
-        // OpenDocument verdiği okuma izni süreç ölürse kaybolur; kalıcılaştır
-        // (bazı sağlayıcılar izin vermez — o durumda okuma yine hemen yapılır).
-        runCatching {
-            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }.onFailure { DiagLog.w("Attach", "kalıcı URI izni alınamadı: ${it.message}") }
+    private fun isCellularOnlyNetwork(): Boolean = isCellularOnlyNetwork(this)
+
+    private var networkCallbackRegistered = false
+    private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            chatViewModel.onNetworkChanged(isCellularOnlyNetwork())
+        }
+
+        override fun onCapabilitiesChanged(
+            network: android.net.Network,
+            networkCapabilities: android.net.NetworkCapabilities,
+        ) {
+            val hasLocal = networkCapabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                networkCapabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ||
+                networkCapabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+            val cellularOnly = networkCapabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) && !hasLocal
+            chatViewModel.onNetworkChanged(cellularOnly)
+        }
+    }
+
+    private fun purgeStaleTempAudioCache() {
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: error("Dosya okunamadı")
-                Triple(bytes, displayName(uri, "dosya.bin"), mime)
-            }.onSuccess { (bytes, name, mime) ->
-                withContext(Dispatchers.Main) { chatViewModel.attachFile(bytes, name, mime) }
-            }.onFailure { e ->
-                DiagLog.e("Attach", "dosya okunamadı: $uri", e)
-                withContext(Dispatchers.Main) {
-                    chatViewModel.reportAttachmentError(e.message ?: uri.toString())
+                val cutoff = System.currentTimeMillis() - 2 * 3_600_000L
+                cacheDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.startsWith("kayit-") && f.lastModified() < cutoff) {
+                        f.delete()
+                    }
                 }
             }
         }
@@ -512,19 +557,21 @@ class MainActivity : ComponentActivity() {
         val sharedText = intent.getStringExtra(ShareHandoff.EXTRA_SHARED_TEXT)
         val sharedFile = intent.getStringExtra(ShareHandoff.EXTRA_SHARED_FILE)
         val stagedPath = intent.getStringExtra(ShareHandoff.EXTRA_STAGED_FILE)
-        // 30.11.2026: every share opens a NEW topic straight away (no target screen to tick
-        // through): file attached, text in the composer, ready for the user's instruction.
-        // Order matters: the fresh session first (it clears attachments), then the share.
-        DiagLog.i("ShareHandoff", "paylaşım: metin=${sharedText?.length ?: 0} dosya=${sharedFile != null}")
-        chatViewModel.newSession()
-        chatViewModel.pickShareTarget(
-            sessionId = null,
-            sharedText = sharedText,
-            sharedFile = sharedFile,
-            stagedPath = stagedPath,
+        val batchId = intent.getStringExtra(ShareHandoff.EXTRA_SHARE_BATCH_ID)
+        intent.removeExtra(ShareHandoff.EXTRA_IS_SHARE)
+        intent.removeExtra(ShareHandoff.EXTRA_SHARE_TOKEN)
+        intent.removeExtra(ShareHandoff.EXTRA_SHARE_BATCH_ID)
+        val batchItems = com.hermes.mobile.data.ShareBatchHandoff.consume(batchId)
+        DiagLog.i(
+            "ShareHandoff",
+            "paylaşım: metin=${sharedText?.length ?: 0} dosya=${sharedFile != null} adet=${batchItems?.size ?: if (stagedPath != null) 1 else 0}",
         )
-        chatViewModel.consumePendingShare()
-        chatViewModel.requestOpenChat()
+        chatViewModel.ingestIncomingShare(
+            sharedText = sharedText,
+            sharedFileNote = sharedFile,
+            singleStagedPath = stagedPath,
+            batchItems = batchItems,
+        )
     }
 
     /**
@@ -597,6 +644,14 @@ class MainActivity : ComponentActivity() {
         com.hermes.mobile.car.MolaCarMode.enableBoth(this)
         requestBatteryExemptionOnce()
         enableEdgeToEdge()
+        com.hermes.mobile.data.AddressHealth.onNetworkInterfaceChanged(isCellularOnlyNetwork())
+        runCatching {
+            getSystemService(android.net.ConnectivityManager::class.java)?.let { cm ->
+                cm.registerDefaultNetworkCallback(networkCallback)
+                networkCallbackRegistered = true
+            }
+        }
+        purgeStaleTempAudioCache()
         handleUyapTaskIntent(intent)
         handleShareIntent(intent)
         handleActionIntent(intent)
@@ -809,6 +864,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (networkCallbackRegistered) {
+            runCatching {
+                getSystemService(android.net.ConnectivityManager::class.java)
+                    ?.unregisterNetworkCallback(networkCallback)
+            }
+            networkCallbackRegistered = false
+        }
         if (!carLaunchRedirect) chatViewModel.shizuku.detach()
         super.onDestroy()
     }
@@ -1805,6 +1867,8 @@ private fun HermesApp(
                     } else {
                         // Tur-16: sol ray KALDIRILDI — oturum değişimi soldan
                         // açılan çekmeceden (ModalNavigationDrawer, FR-007).
+                        val activeGw by chatViewModel.gateway.collectAsStateWithLifecycle()
+                        val gwLatencyMs = activeGw?.latencyMs?.collectAsStateWithLifecycle()?.value
                         chatSavedState.SaveableStateProvider("${state.active?.id}:${chat.sessionId ?: "draft"}") {
                         com.hermes.mobile.ui.ConversationMediaScope(state.active) {
                         androidx.compose.runtime.CompositionLocalProvider(com.hermes.mobile.ui.LocalClarifyResponder provides { key: String, answer: String -> chatViewModel.answerClarify(key, answer) }) {
@@ -1947,6 +2011,12 @@ private fun HermesApp(
                                     null,
                                 )
                             }
+                        },
+                        latencyMs = gwLatencyMs,
+                        onReconnect = {
+                            chatViewModel.onNetworkChanged(isCellularOnlyNetwork(appContext))
+                            chatViewModel.reconnectIfFailed()
+                            activeGw?.connect()
                         },
                         onOpenFile = onOpenFile,
                         savedPrompts = savedPrompts,
@@ -2337,10 +2407,8 @@ private fun HermesApp(
 
         if (uyapFilesPickerOpen) {
             com.hermes.mobile.ui.UyapFilesPickerDialog(
-                onAttachFiles = { loaded, note ->
-                    loaded.forEach { (bytes, name, mime) ->
-                        chatViewModel.attachFile(bytes, name, mime)
-                    }
+                onAttachStagedFiles = { loaded, note ->
+                    chatViewModel.attachStagedItems(loaded)
                     if (note.isNotBlank()) {
                         android.widget.Toast.makeText(
                             appContext,
@@ -2545,3 +2613,14 @@ private fun ControlHubBar(
         }
     }
 }
+
+internal fun isCellularOnlyNetwork(context: android.content.Context): Boolean = runCatching {
+    val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+    val active = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(active) ?: return false
+    val hasWifiOrVpnOrEth = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ||
+        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+    val hasCellular = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+    hasCellular && !hasWifiOrVpnOrEth
+}.getOrDefault(false)

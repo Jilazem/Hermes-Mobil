@@ -338,20 +338,59 @@
             </intent-filter>
         </service>
 
-        <!-- Share vekili: WhatsApp/Telegram/galeri/tarayıcı "Paylaş"
-             menüsünden gelen ACTION_SEND niyetini şeffaf proxy'de yakalar; hedef (oturum seçim
-             sayfası) belirlenir, MainActivity'e iletilir. Tek filtre, mimeType
-             her zaman */* (çiplak * geçersiz; ayrı text/plain filtresi de
-             çakışma/çift girdi riski taşır). -->
+        <!-- Share vekili: WhatsApp/UYAP/Telegram/galeri/dosyalar "Paylaş" menüsünden gelen
+             tekli (ACTION_SEND) ve çoklu (ACTION_SEND_MULTIPLE) dosya/görsel/mesaj niyetlerini
+             şeffaf proxy'de yakalar, sihirli bayt ile türünü çözer ve MainActivity'e iletir. -->
         <activity
             android:name=".ShareProxyActivity"
             android:exported="true"
             android:taskAffinity=""
-            android:excludeFromRecents="true">
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Birlikte Aç (ACTION_VIEW) vekili: WhatsApp / Dosyalar / UYAP içinden bir belgeye
+             (.udf, .pdf, .docx, .xlsx, .tif, .zip, .txt vb.) dokunulduğunda "Hermes ile İncele"
+             seçeneği olarak doğrudan Hermes'e alır. -->
+        <activity
+            android:name=".DocumentViewProxyActivity"
+            android:label="Hermes ile İncele"
+            android:exported="true"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/udf" />
+                <data android:mimeType="application/x-udf" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/vnd.rar" />
+                <data android:mimeType="application/x-rar-compressed" />
+                <data android:mimeType="application/x-7z-compressed" />
+                <data android:mimeType="application/msword" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/vnd.ms-excel" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+                <data android:mimeType="image/tiff" />
+                <data android:mimeType="image/x-tiff" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/csv" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
 

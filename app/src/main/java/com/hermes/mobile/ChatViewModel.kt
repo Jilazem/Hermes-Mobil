@@ -248,12 +248,17 @@ private const val LOCAL_HISTORY_LIMIT = 20
  */
 internal fun userBubbleText(attachments: List<PendingAttachment>, body: String): String = buildString {
     attachments.forEach { att ->
-        val b64 = att.contentBase64
         val mime = att.mime.lowercase()
-        if (att.kind == AttachmentKind.Image && !b64.isNullOrBlank() &&
+        val inlineB64 = att.contentBase64 ?: att.localPath?.let { p ->
+            val f = java.io.File(p)
+            if (att.kind == AttachmentKind.Image && f.isFile && f.length() in 1L..2_500_000L) {
+                runCatching { android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP) }.getOrNull()
+            } else null
+        }
+        if (att.kind == AttachmentKind.Image && !inlineB64.isNullOrBlank() &&
             mime in setOf("image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif") &&
-            b64.length <= 11_000_000
-        ) appendLine("![${att.label.replace("]", "")}](data:$mime;base64,$b64)")
+            inlineB64.length <= 11_000_000
+        ) appendLine("![${att.label.replace("]", "")}](data:$mime;base64,$inlineB64)")
         else appendLine("[${att.label}]")
     }
     append(body)
@@ -267,16 +272,23 @@ data class PendingAttachment(
     val uploading: Boolean = true,
     val error: String? = null,
     /**
-     * V5-1B — içerik URI'sinden okunan ham baytların base64'ü. Ek, gönderim
-     * anında gateway sözleşmesiyle (`image.attach_bytes` / `file.attach`)
-     * iliştirilir; dosya yolu yerelleştirme sorunu böylece kalmaz.
+     * V5-1B — içerik URI'sinden okunan ham baytların base64'ü. Küçük bellek-içi ekler için korunur;
+     * büyük/çoklu WhatsApp ve UYAP dosyaları [localPath] üzerinden diske dayalı akışla gönderilir.
      */
     val contentBase64: String? = null,
-    /** İçerik türü (`image/png`, `application/pdf`…). */
+    /** İçerik türü (`image/png`, `application/pdf`, `application/udf`…). */
     val mime: String = "application/octet-stream",
+    /** Aynı adlı birden çok WhatsApp görseli/belgesini tekil silmek için benzersiz kimlik. */
+    val id: String = java.util.UUID.randomUUID().toString(),
+    /** Disk üzerindeki geçici staging dosyası (100 MB'a kadar OOM olmadan akışlı yükleme için). */
+    val localPath: String? = null,
+    /** Biliniyorsa bayt cinsinden dosya boyutu. */
+    val sizeBytes: Long = -1L,
+    /** Sihirli bayt inceleyicisinin ürettiği kısa tür/esas ipucu (`İmzalı UYAP UDF · Esas: 2026/12` vb.). */
+    val contextHint: String? = null,
 ) {
-    /** Gönderime hazır mı: bayt var, hata yok. */
-    val ready: Boolean get() = contentBase64 != null && error == null
+    /** Gönderime hazır mı: bellek veya disk kaynağı mevcut ve hata yok. */
+    val ready: Boolean get() = (contentBase64 != null || localPath != null) && error == null && !uploading
 }
 
 enum class AttachmentKind { Image, File }
@@ -535,12 +547,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         (this as? ShareUploadPlan.Unreadable)?.name.orEmpty()
 
     /**
-     * Staging kopyasını ek olarak sohbete alır (V5-1B).
-     *
-     * Eski yol dosyayı hemen HTTP ile yükleyip göreli `uploads/…` yolunu
-     * saklıyordu; gönderimde bu yol sunucuda çözülmüyordu. Artık baytlar
-     * yerelde base64'e alınır, gönderim anında `file.attach` ile gateway'e
-     * iliştirilir; kopya hemen silinir (cache birikmez).
+     * Staging kopyasını disk-tabanlı ek olarak sohbete alır (100 MB'a kadar, sıfır Base64 OOM).
      */
     fun attachShareFile(plan: ShareUploadPlan.Upload) {
         val file = java.io.File(plan.stagedPath)
@@ -549,47 +556,109 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _shareWarning.value = tr("Dosya kopyası okunamadı: ", "File copy unreadable: ") + plan.name
             return
         }
-        val maxInlineBytes = 12L * 1024L * 1024L
-        if (file.length() > maxInlineBytes) {
-            DiagLog.w("ShareUpload", "paylaşım dosyası bellek sınırını aşıyor (${file.length()} B): ${plan.name}")
+        val maxStreamBytes = 100L * 1024L * 1024L
+        if (file.length() <= 0L || file.length() > maxStreamBytes) {
+            DiagLog.w("ShareUpload", "paylaşım dosyası sunucu sınırını aşıyor (${file.length()} B): ${plan.name}")
             _shareWarning.value = tr(
-                "Dosya çok büyük (en fazla 12 MB eklenebilir): ",
-                "File too large (max 12 MB inline attachment): ",
+                "Dosya boyutu geçersiz veya 100 MB sınırını aşıyor: ",
+                "File empty or exceeds 100 MB server limit: ",
             ) + plan.name
             runCatching { file.delete() }
             return
         }
         viewModelScope.launch {
-            runCatching {
-                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                require(bytes.isNotEmpty()) { "boş dosya" }
-                bytes
-            }.onSuccess { bytes ->
-                DiagLog.i("ShareUpload", "eklendi: ${plan.name} (${bytes.size} B)")
-                attachFile(bytes, plan.name, mime = guessMime(plan.name))
-            }.onFailure { e ->
-                DiagLog.e("ShareUpload", "okuma başarısız: ${plan.name}", e)
-                _shareWarning.value = tr("Dosya okunamadı: ", "Could not read file: ") + plan.name
+            val inspected = withContext(Dispatchers.IO) {
+                com.hermes.mobile.data.IncomingDocumentInspector.inspect(file, plan.name, null)
             }
-            runCatching { file.delete() }
+            attachStagedItems(
+                listOf(
+                    com.hermes.mobile.data.StagedIncomingItem(
+                        stagedPath = inspected.file.absolutePath,
+                        displayName = inspected.displayName,
+                        mimeType = inspected.mimeType,
+                        sizeBytes = inspected.sizeBytes,
+                        isVisionImage = com.hermes.mobile.data.IncomingDocumentInspector.shouldAttachAsVisionImage(inspected),
+                        contextHint = inspected.contextHint,
+                    )
+                )
+            )
         }
     }
 
-    /** Dosya adından kaba MIME; sunucu içeriğe göre yine doğrular. */
-    private fun guessMime(name: String): String = when (name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)) {
-        "pdf" -> "application/pdf"
-        "png" -> "image/png"
-        "jpg", "jpeg" -> "image/jpeg"
-        "txt" -> "text/plain"
-        "csv" -> "text/csv"
-        "json" -> "application/json"
-        "doc" -> "application/msword"
-        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        "xls" -> "application/vnd.ms-excel"
-        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        "zip" -> "application/zip"
-        else -> "application/octet-stream"
+    /**
+     * WhatsApp, UYAP Plus, "Birlikte Aç" veya dosya seçiciden gelen 1..N adet diske hazırlanmış
+     * dosyayı belleğe (`ByteArray`/Base64) yüklemeden doğrudan kompozitöre iliştirir.
+     */
+    fun attachStagedItems(items: List<com.hermes.mobile.data.StagedIncomingItem>) {
+        if (items.isEmpty()) return
+        val newAttachments = items.mapNotNull { item ->
+            val f = java.io.File(item.stagedPath)
+            if (!f.isFile || f.length() <= 0L) return@mapNotNull null
+            PendingAttachment(
+                label = item.displayName,
+                kind = if (item.isVisionImage) AttachmentKind.Image else AttachmentKind.File,
+                uploading = false,
+                contentBase64 = null,
+                mime = item.mimeType.ifBlank { guessMime(item.displayName) },
+                localPath = f.absolutePath,
+                sizeBytes = item.sizeBytes.takeIf { it > 0L } ?: f.length(),
+                contextHint = item.contextHint,
+            )
+        }
+        if (newAttachments.isNotEmpty()) {
+            DiagLog.i("ShareUpload", "${newAttachments.size} dosya eklendi: ${newAttachments.joinToString { "${it.label} (${it.sizeBytes} B)" }}")
+            _state.update { it.copy(attachments = it.attachments + newAttachments) }
+        }
     }
+
+    /**
+     * Dış uygulamadan (WhatsApp tekli/çoklu paylaşım, Birlikte Aç, UYAP vb.) gelen dosya grubu ve
+     * metni yeni bir sohbette atomik olarak karşılar; `SaveableStateProvider` taslak yarışını önlemek
+     * için yeni oturum bağlandıktan sonra metni kompozitöre yazar.
+     */
+    fun ingestIncomingShare(
+        sharedText: String?,
+        sharedFileNote: String?,
+        singleStagedPath: String?,
+        batchItems: List<com.hermes.mobile.data.StagedIncomingItem>?,
+    ) {
+        viewModelScope.launch {
+            newSession()
+            requestOpenChat()
+            when {
+                !batchItems.isNullOrEmpty() -> attachStagedItems(batchItems)
+                !singleStagedPath.isNullOrBlank() || !sharedFileNote.isNullOrBlank() -> {
+                    pickShareTarget(
+                        sessionId = null,
+                        sharedText = null,
+                        sharedFile = sharedFileNote,
+                        stagedPath = singleStagedPath,
+                    )
+                    consumePendingShare()
+                }
+            }
+            if (!sharedText.isNullOrBlank()) {
+                newSessionJob?.join()
+                shareText(sharedText)
+            }
+        }
+    }
+
+    /** Ağ arayüzü değiştiğinde (Wi-Fi <-> 5G veya ekran uyanışı) WS'i beklemeden sağlıklı adrese taşır. */
+    fun onNetworkChanged(isCellularOnly: Boolean) {
+        com.hermes.mobile.data.AddressHealth.onNetworkInterfaceChanged(isCellularOnly)
+        client?.onNetworkChanged()
+    }
+
+    /** Açık gateway WS'inin son ölçülen RTT gecikmesi (ms). */
+    val gatewayLatencyMs: StateFlow<Long?>
+        get() = client?.latencyMs ?: MutableStateFlow<Long?>(null)
+
+    /** Dosya adından kaba MIME; sunucu içeriğe göre yine doğrular. */
+    private fun guessMime(name: String): String =
+        com.hermes.mobile.data.IncomingDocumentInspector.mimeFromExtension(
+            name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        )
 
     private val _openChatRequest = MutableStateFlow(0)
     /** Bumped when something outside the chat (a share) wants the chat screen in front. */
@@ -1389,10 +1458,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val pref = preferredModel
         if (pref.isBlank()) return
         val parts = pref.split("|", limit = 2)
-        if (parts.size != 2) return
-        val output = gw.slashExec(sid, "/model ${parts[1]} --provider ${parts[0]}")
-        check(modelSwitchAccepted(output)) { output.trim().ifBlank { "Kayıtlı model seçilemedi" } }
-        _state.update { it.copy(currentModel = parts[1], currentProvider = parts[0]) }
+        if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) return
+        runCatching {
+            val res = gw.switchSessionModel(sid, provider = parts[0], model = parts[1])
+            _state.update { it.copy(currentModel = res.model, currentProvider = res.provider) }
+        }.onFailure { e ->
+            // Tercih edilen eski model artık sunucuda yoksa mesaj gönderimini ASLA kilitleme.
+            DiagLog.w("model", "kayıtlı model uygulanamadı ($pref): ${e.message}")
+        }
     }
 
     private suspend fun ensureConversation(gw: GatewayWsClient): String {
@@ -1633,23 +1706,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // Eski `/image uploads/…` + "Ek dosya: uploads/…" metni göreli
                 // yol yüzünden sunucuda bulunamıyordu.
                 ready.filter { it.kind == AttachmentKind.Image }.forEach { att ->
-                    val b64 = att.contentBase64 ?: error("Görsel içeriği boş: ${att.label}")
-                    gw.attachImageBytes(sid, b64, att.label)
-                        ?: error(tr("Görsel eklenemedi: ", "Could not attach image: ") + att.label)
+                    attachImageAttachmentToGateway(gw, sid, att)
                 }
                 val fileNote = ready
                     .filter { it.kind == AttachmentKind.File }
                     .map { att ->
-                        val b64 = att.contentBase64 ?: error("Dosya içeriği boş: ${att.label}")
-                        val ref = gw.attachFileDataUrl(sid, "data:${att.mime};base64,$b64", att.label)
-                            ?: error(tr("Dosya eklenemedi: ", "Could not attach file: ") + att.label)
-                        "Ek dosya: ${att.label} → ${ref.refText}"
+                        val ref = attachFileAttachmentToGateway(gw, sid, att)
+                        val hintSuffix = att.contextHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        "Ek dosya: ${att.label}$hintSuffix → ${ref.refText}"
                     }.joinToString("\n")
-                val prompt = listOf(fileNote, body).filter { it.isNotBlank() }.joinToString("\n\n")
-                if (prompt.isNotBlank()) {
-                    submitConversationPrompt(gw, sid, prompt)
-                    archiveSentPhotos(gw, sid, prompt, ready)
+                val combinedPrompt = listOf(fileNote, body).filter { it.isNotBlank() }.joinToString("\n\n")
+                val prompt = combinedPrompt.ifBlank {
+                    tr("Ekli görseli/belgeyi incele ve özetle.", "Inspect and summarize the attached media/document.")
                 }
+                submitConversationPrompt(gw, sid, prompt)
+                archiveSentPhotos(gw, sid, prompt, ready)
+                cleanupStagedAttachments(ready)
             }.onFailure { e ->
                 if (jarvisLoop.state.value.phase == JarvisLoopLogic.Phase.WaitReply) {
                     jarvisLoop.onAgentReply(tr("Mesaj gönderilemedi; bağlantıyı denetle", "Message failed; check the connection"))
@@ -2267,8 +2339,81 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun removeAttachment(label: String) {
-        _state.update { it.copy(attachments = it.attachments.filterNot { a -> a.label == label }) }
+    fun removeAttachment(idOrLabel: String) {
+        val removed = _state.value.attachments.filter { it.id == idOrLabel || it.label == idOrLabel }
+        _state.update {
+            val targetId = removed.firstOrNull()?.id
+            it.copy(
+                attachments = if (targetId != null) it.attachments.filterNot { a -> a.id == targetId }
+                else it.attachments.filterNot { a -> a.label == idOrLabel }
+            )
+        }
+        removed.firstOrNull()?.localPath?.let { p -> runCatching { java.io.File(p).delete() } }
+    }
+
+    private suspend fun attachImageAttachmentToGateway(gw: GatewayWsClient, sid: String, att: PendingAttachment) {
+        val b64 = att.contentBase64 ?: withContext(Dispatchers.IO) {
+            val p = att.localPath ?: error("Görsel içeriği boş: ${att.label}")
+            val f = java.io.File(p)
+            require(f.isFile && f.length() > 0L) { "Görsel dosyası bulunamadı: ${att.label}" }
+            android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
+        }
+        gw.attachImageBytes(sid, b64, att.label)
+            ?: error(tr("Görsel eklenemedi: ", "Could not attach image: ") + att.label)
+    }
+
+    /**
+     * Disk-tabanlı dosyaları önce `/api/files/upload-stream` + `file.attach(path=...)` ile sabit
+     * bellekte (100 MB'a kadar, sıfır Base64 şişmesiyle) sunucuya iliştirir; uzak kapsayıcı vb.
+     * nedeniyle doğrudan yol çözülmezse ≤16 MB dosyalar için otomatik `data_url` yedeğine düşer.
+     */
+    private suspend fun attachFileAttachmentToGateway(
+        gw: GatewayWsClient,
+        sid: String,
+        att: PendingAttachment,
+    ): com.hermes.mobile.data.FileAttachRef {
+        val diskPath = att.localPath
+        if (!diskPath.isNullOrBlank()) {
+            val file = java.io.File(diskPath)
+            require(file.isFile && file.length() > 0L) {
+                tr("Ek dosya okunamadı: ", "Attachment file unreadable: ") + att.label
+            }
+            val activeProf = profile
+            if (activeProf != null) {
+                val streamedRef = runCatching {
+                    val uploaded = com.hermes.mobile.data.HermesClient(activeProf)
+                        .uploadManagedFileDetailed(file, att.label)
+                    gw.attachFileServerPath(sid, uploaded.absolutePath, att.label)
+                        ?: gw.attachFileServerPath(sid, uploaded.displayPath, att.label)
+                }.onFailure { e ->
+                    DiagLog.w("Attach", "akışlı yükleme yedeğe düşüyor (${att.label}): ${e.message}")
+                }.getOrNull()
+                if (streamedRef != null) return streamedRef
+            }
+            val inlineCap = 16L * 1024L * 1024L
+            require(file.length() <= inlineCap) {
+                tr(
+                    "Büyük dosya akışlı yüklenemedi (${file.length() / (1024 * 1024)} MB): ",
+                    "Large file stream upload failed: ",
+                ) + att.label
+            }
+            val dataUrl = withContext(Dispatchers.IO) {
+                val b64 = android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
+                "data:${att.mime};base64,$b64"
+            }
+            return gw.attachFileDataUrl(sid, dataUrl, att.label)
+                ?: error(tr("Dosya eklenemedi: ", "Could not attach file: ") + att.label)
+        }
+
+        val b64 = att.contentBase64 ?: error("Dosya içeriği boş: ${att.label}")
+        return gw.attachFileDataUrl(sid, "data:${att.mime};base64,$b64", att.label)
+            ?: error(tr("Dosya eklenemedi: ", "Could not attach file: ") + att.label)
+    }
+
+    private fun cleanupStagedAttachments(sent: List<PendingAttachment>) {
+        sent.forEach { att ->
+            att.localPath?.let { p -> runCatching { java.io.File(p).delete() } }
+        }
     }
 
     // ── Ses ───────────────────────────────────────────────────────────
@@ -2316,7 +2461,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _modelsError.value = null
         modelsLoadJob = viewModelScope.launch {
             try {
-                val options = HermesClient(p).modelOptions()
+                // Önce açık WS üzerinden hızlı `model.options` dene, olmazsa REST `/api/model/options`'a düş.
+                val wsOptions = if (_state.value.connection is ConnectionState.Open) {
+                    client?.modelOptionsRpc()?.takeIf { opt -> opt.providers.any { it.models.isNotEmpty() } }
+                } else null
+                val options = wsOptions ?: HermesClient(p).modelOptions()
                 if (this@ChatViewModel.profile == p && generation == modelsLoadGeneration) {
                     _modelProviders.value = options.providers
                     _modelsError.value = options.notice
@@ -2325,6 +2474,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
+                DiagLog.w("model", "modeller alınamadı: ${e.message}")
                 if (generation == modelsLoadGeneration) _modelsError.value =
                     tr("Modeller alınamadı: ", "Could not load models: ") + (e.message ?: "?")
             } finally {
@@ -2555,33 +2705,44 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 } else ensureConversation(gw)
                 val validThink = think?.takeIf { com.hermes.mobile.data.thinkSupported(model, it) }
-                val command = "/model $model --provider $provider" +
-                    (if (persist) " --global" else "") +
-                    (validThink?.let { " --reasoning $it" } ?: "")
-                val output = gw.slashExec(sid, command)
-                val reply = modelSwitchReply(output)
-                check(reply != ModelSwitchReply.Rejected) { output.trim().take(1200).ifBlank { "Model değiştirilemedi" } }
+                val switchRes = gw.switchSessionModel(
+                    sessionId = sid,
+                    provider = provider,
+                    model = model,
+                    reasoning = validThink,
+                    persistGlobal = persist,
+                )
+                var globalSaved = false
+                if (persist) {
+                    globalSaved = runCatching {
+                        profile?.let { HermesClient(it).setModel(switchRes.provider, switchRes.model) }
+                        true
+                    }.onFailure { e ->
+                        DiagLog.w("model", "sunucu varsayılan modeli kaydedilemedi: ${e.message}")
+                    }.getOrDefault(false)
+                }
                 check(client === gw && _state.value.sessionId == sid) { "Konuşma değişti; seçimi açık sohbette kontrol edin" }
-                preferredModel = "$provider|$model"
-                val message = if (reply == ModelSwitchReply.Deferred)
-                    tr("$model seçildi; bir sonraki mesajdan itibaren uygulanacak", "$model selected; applies from your next message")
-                else tr("Model seçildi: $model", "Model selected: $model")
+                preferredModel = "${switchRes.provider}|${switchRes.model}"
+                val message = if (switchRes.deferred)
+                    tr("${switchRes.model} seçildi; bir sonraki mesajdan itibaren uygulanacak", "${switchRes.model} selected; applies from your next message")
+                else tr("Model seçildi: ${switchRes.model}", "Model selected: ${switchRes.model}")
                 _state.update { it.copy(
-                    currentModel = model,
-                    currentProvider = provider,
-                    notice = message + if (persist && !modelSwitchSavedGlobally(output))
+                    currentModel = switchRes.model,
+                    currentProvider = switchRes.provider,
+                    notice = message + if (persist && !globalSaved)
                         tr(". Sunucu varsayılanı kaydedilemedi; seçim yalnız bu oturumda", ". Server default was not saved; this session only") else "",
                 ) }
                 sessionChoices.put(_state.value.storedSessionId ?: sid,
-                    com.hermes.mobile.data.SessionChoice(provider, model, validThink))
+                    com.hermes.mobile.data.SessionChoice(switchRes.provider, switchRes.model, validThink))
                 if (validThink != null) {
-                    val status = parseReasoningOutput(output)
-                    if (status.effort != null) _reasoningStatus.value = status
+                    _reasoningStatus.value = ReasoningStatus(validThink, _reasoningStatus.value.displayOn)
                 }
-                onModelChosen?.invoke(provider, model)
+                onModelChosen?.invoke(switchRes.provider, switchRes.model)
+                DiagLog.i("model", "model seçildi: ${switchRes.provider}/${switchRes.model} (persist=$persist, think=$validThink)")
                 accepted = true
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) {
+                DiagLog.w("model", "model seçilemedi ($provider/$model): ${e.message}")
                 if (client === gw) {
                     val error = tr("Model seçilemedi: ", "Could not select model: ") + (e.message ?: "?")
                     _modelsError.value = error
@@ -2672,12 +2833,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 newSessionJob?.join()
                 check(client === gw && gw.awaitOpen()) { "Gateway bağlı değil" }
                 val sid = ensureConversation(gw)
-                val output = gw.slashExec(sid, "/reasoning $level")
-                check(reasoningSwitchAccepted(output, level)) { output.trim().take(1000).ifBlank { "Düşünme seviyesi doğrulanamadı" } }
+                check(gw.switchSessionReasoning(sid, level)) { "Düşünme seviyesi doğrulanamadı" }
                 check(client === gw && _state.value.sessionId == sid && generation == reasoningGeneration) {
                     "Konuşma değişti; düşünme seviyesini açık sohbette kontrol edin"
                 }
-                _reasoningStatus.value = ReasoningStatus(level, parseReasoningOutput(output).displayOn ?: _reasoningStatus.value.displayOn)
+                _reasoningStatus.value = ReasoningStatus(level, _reasoningStatus.value.displayOn)
                 val stored = _state.value.storedSessionId ?: sid
                 val old = sessionChoices.get(stored) ?: com.hermes.mobile.data.SessionChoice()
                 sessionChoices.put(stored, old.copy(think = level))
@@ -2809,11 +2969,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * Best effort: a failure here never affects the message that was sent.
      */
     private suspend fun archiveSentPhotos(gw: GatewayWsClient, sid: String, text: String, sent: List<PendingAttachment>) {
-        val photos = sent.filter { it.kind == AttachmentKind.Image && !it.contentBase64.isNullOrBlank() }
+        val photos = sent.filter { it.kind == AttachmentKind.Image && (!it.contentBase64.isNullOrBlank() || !it.localPath.isNullOrBlank()) }
         if (photos.isEmpty()) return
         runCatching {
             withContext(Dispatchers.IO) {
-                val jpegs = photos.mapNotNull { it.contentBase64?.let(::downscaledJpeg) }
+                val jpegs = photos.mapNotNull { att ->
+                    val b64 = att.contentBase64 ?: att.localPath?.let { p ->
+                        val f = java.io.File(p)
+                        if (f.isFile) android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP) else null
+                    }
+                    b64?.let(::downscaledJpeg)
+                }
                 val ids = listOfNotNull(sid, runCatching { gw.storedSessionId(sid) }.getOrNull())
                 com.hermes.mobile.data.SentImageStore.save(getApplication<android.app.Application>().filesDir, ids, text, jpegs)
             }
@@ -3069,20 +3235,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         newSessionJob = viewModelScope.launch {
             val started = System.currentTimeMillis()
             try {
-                gw.connect(fresh = true)
-                if (!gw.awaitOpen()) {
-                    if (sessionGeneration != myGen) return@launch
-                    // B3 İSTENEN-4: zaman aşımında hedef adres şema+port ile görünür.
-                    val hedef = profile?.endpoint?.displayWs() ?: profile?.wsBase ?: "?"
-                    _state.update {
-                        it.copy(
-                            notice = tr(
-                                "Yeni oturum açılamadı: gateway hazır değil (zaman aşımı) — hedef: $hedef",
-                                "Could not open a new session: gateway not ready (timeout) — target: $hedef",
-                            ),
-                        )
+                // Canlı ve sağlıklı WS açıksa gereksiz yere kapatıp yeniden açma (kopma ve RPC iptali kök nedeni);
+                // yalnız soket açık değilse yeni bağlantı kur.
+                if (gw.connection.value !is ConnectionState.Open) {
+                    gw.connect(fresh = true)
+                    if (!gw.awaitOpen()) {
+                        if (sessionGeneration != myGen) return@launch
+                        val hedef = profile?.endpoint?.displayWs() ?: profile?.wsBase ?: "?"
+                        _state.update {
+                            it.copy(
+                                notice = tr(
+                                    "Yeni oturum açılamadı: gateway hazır değil (zaman aşımı) — hedef: $hedef",
+                                    "Could not open a new session: gateway not ready (timeout) — target: $hedef",
+                                ),
+                            )
+                        }
+                        return@launch
                     }
-                    return@launch
                 }
                 if (sessionGeneration != myGen) return@launch
                 val profileArg = createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP)
@@ -3263,20 +3432,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val loadedAttachments = withContext(Dispatchers.IO) {
                 task.stagedFiles.mapNotNull { sf ->
                     val file = java.io.File(sf.stagedPath)
-                    val att = runCatching {
-                        if (!file.isFile) return@runCatching null
-                        val bytes = file.readBytes()
-                        if (bytes.isEmpty()) return@runCatching null
-                        PendingAttachment(
-                            label = sf.name,
-                            kind = AttachmentKind.File,
-                            uploading = false,
-                            contentBase64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP),
-                            mime = sf.mimeType.ifBlank { guessMime(sf.name) },
-                        )
-                    }.getOrNull()
-                    runCatching { file.delete() }
-                    att
+                    if (!file.isFile || file.length() <= 0L) return@mapNotNull null
+                    val inspected = com.hermes.mobile.data.IncomingDocumentInspector.inspect(file, sf.name, sf.mimeType)
+                    PendingAttachment(
+                        label = inspected.displayName,
+                        kind = if (com.hermes.mobile.data.IncomingDocumentInspector.shouldAttachAsVisionImage(inspected))
+                            AttachmentKind.Image else AttachmentKind.File,
+                        uploading = false,
+                        contentBase64 = null,
+                        mime = inspected.mimeType,
+                        localPath = inspected.file.absolutePath,
+                        sizeBytes = inspected.sizeBytes,
+                        contextHint = inspected.contextHint,
+                    )
                 }
             }
 
@@ -3378,14 +3546,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     deliverSessionCreated(myGen, binding.storedId)
                     applyPreferredModel(gw, binding.runtimeId)
 
-                    val fileNote = loadedAttachments.map { att ->
-                        val b64 = att.contentBase64 ?: error("Dosya içeriği boş: ${att.label}")
-                        val ref = gw.attachFileDataUrl(binding.runtimeId, "data:${att.mime};base64,$b64", att.label)
-                            ?: error(tr("Dosya eklenemedi: ", "Could not attach file: ") + att.label)
-                        "Ek dosya: ${att.label} → ${ref.refText}"
+                    loadedAttachments.filter { it.kind == AttachmentKind.Image }.forEach { att ->
+                        attachImageAttachmentToGateway(gw, binding.runtimeId, att)
+                    }
+                    val fileNote = loadedAttachments.filter { it.kind == AttachmentKind.File }.map { att ->
+                        val ref = attachFileAttachmentToGateway(gw, binding.runtimeId, att)
+                        val hintSuffix = att.contextHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        "Ek dosya: ${att.label}$hintSuffix → ${ref.refText}"
                     }.joinToString("\n")
                     val fullPrompt = listOf(fileNote, body).filter { it.isNotBlank() }.joinToString("\n\n")
+                        .ifBlank { "Ekli UYAP evraklarını incele." }
                     submitConversationPrompt(gw, binding.runtimeId, fullPrompt)
+                    cleanupStagedAttachments(loadedAttachments)
                     DiagLog.i("UyapBridge", "UYAP görevi gönderildi: runtime=${binding.runtimeId} ek=${loadedAttachments.size}")
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e

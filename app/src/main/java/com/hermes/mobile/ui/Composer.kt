@@ -118,7 +118,7 @@ fun ChatComposer(
     online: Boolean = true,
 ) {
     var attachMenu by remember { mutableStateOf(false) }
-    val hasContent = draft.isNotBlank() || attachments.any { it.remotePath != null }
+    val hasContent = draft.isNotBlank() || attachments.any { it.ready }
 
     // tur22-r1 madde-2: gönderme-anı 1sn geri bildirim (✓). DURUM BURADA
     // (Composer kapsamında): gönder basılınca taslak temizlenip when-dalı
@@ -191,6 +191,9 @@ fun ChatComposer(
             }
         }
         if (attachments.isNotEmpty()) {
+            val quickSuggestions = remember(attachments.map { "${it.id}:${it.mime}:${it.contextHint}" }) {
+                buildAttachmentQuickPrompts(attachments)
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -199,6 +202,36 @@ fun ChatComposer(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 attachments.forEach { att -> AttachmentChip(att, onRemoveAttachment) }
+            }
+            if (quickSuggestions.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 14.dp, end = 14.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    quickSuggestions.forEach { (chipLabel, chipPrompt) ->
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(HermesColors.Surface)
+                                .border(1.dp, HermesColors.Midground.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .clickable {
+                                    val next = if (draft.isBlank()) chipPrompt else "${draft.trimEnd()}\n$chipPrompt"
+                                    onDraftChange(next)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = chipLabel,
+                                color = HermesColors.TextPrimary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -611,17 +644,28 @@ private fun AttachmentChip(att: PendingAttachment, onRemove: (String) -> Unit) {
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(120.dp),
+                modifier = Modifier.width(148.dp),
             )
-            att.error?.let {
-                Text(it, color = HermesColors.Danger, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            val metaLine = buildAttachmentMetaLine(att)
+            if (att.error != null) {
+                Text(att.error, color = HermesColors.Danger, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            } else if (metaLine.isNotBlank()) {
+                Text(
+                    metaLine,
+                    color = HermesColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(148.dp),
+                )
             }
         }
         Box(
             Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .clickable { onRemove(att.label) },
+                .clickable { onRemove(att.id) },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -632,4 +676,56 @@ private fun AttachmentChip(att: PendingAttachment, onRemove: (String) -> Unit) {
             )
         }
     }
+}
+
+internal fun buildAttachmentMetaLine(att: PendingAttachment): String {
+    val sizePart = if (att.sizeBytes > 0L) {
+        val kb = att.sizeBytes / 1024.0
+        if (kb < 1024.0) String.format(java.util.Locale.US, "%.0f KB", kb)
+        else String.format(java.util.Locale.US, "%.1f MB", kb / 1024.0)
+    } else ""
+    val hintPart = att.contextHint?.trim().orEmpty()
+    return listOf(sizePart, hintPart).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+/**
+ * WhatsApp, UYAP Plus veya dosya seçiciden eklenen belgelerin türüne göre
+ * tek dokunuşluk akıllı görev çipleri üretir (Claude / ChatGPT Pro belge çubuğu standardı).
+ */
+internal fun buildAttachmentQuickPrompts(attachments: List<PendingAttachment>): List<Pair<String, String>> {
+    if (attachments.isEmpty()) return emptyList()
+    val exts = attachments.map { it.label.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) }.toSet()
+    val mimes = attachments.map { it.mime.lowercase(java.util.Locale.ROOT) }.toSet()
+    val hints = attachments.mapNotNull { it.contextHint?.lowercase(java.util.Locale.ROOT) }
+
+    val hasUdf = "udf" in exts || mimes.any { it.contains("udf") }
+    val hasLegalDoc = hasUdf || exts.any { it in setOf("pdf", "docx", "doc", "tif", "tiff", "xlsx", "xls") }
+    val hasWhatsAppExport = hints.any { it.contains("whatsapp") }
+    val hasAudio = exts.any { it in setOf("ogg", "opus", "m4a", "mp3", "wav") } || mimes.any { it.startsWith("audio/") }
+    val allImages = attachments.all { it.kind == AttachmentKind.Image }
+
+    val chips = LinkedHashMap<String, String>()
+    if (hasAudio) {
+        chips["🎙️ Ses Kaydını Çözümle"] = "Ekli ses kaydını eksiksiz metne çevir, önemli noktaları ve yapılması gerekenleri özetle."
+    }
+    if (hasWhatsAppExport) {
+        chips["💬 Sohbeti Özetle"] = "Ekli WhatsApp sohbet dökümünü ve eklerini incele; kronolojik özeti, alınan kararları ve açık işleri çıkar."
+        chips["📌 Tarih & Talepleri Çıkar"] = "Ekli WhatsApp yazışmasındaki tüm tarihleri, tutarları, belge taleplerini ve taraf beyanlarını tablo halinde listele."
+    }
+    if (hasUdf || hasLegalDoc) {
+        chips["📄 Evrakları Özetle"] = if (attachments.size > 1)
+            "Ekli ${attachments.size} belgeyi tek tek incele; mahkeme/esas bilgilerini, temel iddiaları ve kritik bulguları özetle."
+        else
+            "Ekli belgeyi detaylı incele; mahkeme/esas bilgilerini, talepleri ve kritik noktaları özetle."
+        chips["⚖️ İtiraz & Soruları Çıkar"] = "Ekli evraklardaki mahkeme ara karar sorularını ve taraf itiraz maddelerini eksiksiz numaralandırarak çıkar."
+        chips["🧮 Hesap & Emsal Denetle"] = "Ekli belgedeki tüm alan, hisse, birim fiyat, endeks ve toplam tutar hesaplarını kuruşuna kadar çapraz denetle."
+    }
+    if (allImages) {
+        chips["🔍 Görseli İncele"] = "Ekli görseli detaylı incele ve içeriğini açıkla."
+        chips["📝 Metni Oku (OCR)"] = "Ekli görseldeki tüm metinleri, tabloları ve sayıları aslına sadık kalarak temiz metne çevir."
+    }
+    if (chips.isEmpty()) {
+        chips["📄 İncele & Özetle"] = "Ekli dosyaları incele ve kapsamlı bir özet çıkar."
+    }
+    return chips.entries.take(4).map { it.key to it.value }
 }

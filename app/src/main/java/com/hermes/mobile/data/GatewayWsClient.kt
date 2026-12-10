@@ -249,6 +249,11 @@ class GatewayWsClient(
     private val _connection = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val connection: StateFlow<ConnectionState> = _connection.asStateFlow()
 
+    /** Son el sıkışması veya keepalive ping RTT gecikmesi (ms) — üst şerit canlı sağlık rozeti için. */
+    private val _latencyMs = MutableStateFlow<Long?>(null)
+    val latencyMs: StateFlow<Long?> = _latencyMs.asStateFlow()
+    private val connectStartedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+
     private val _events = MutableSharedFlow<GatewayEvent>(
         replay = 0,
         extraBufferCapacity = 256,
@@ -316,17 +321,33 @@ class GatewayWsClient(
      * HEM de başlıkta gönderilir; başlık HTTP/REST kanalları ve ileride
      * sorguyu bırakacak sunucu sürümleri için korunur.
      */
+    /**
+     * Telefon ağ arayüzü değiştiğinde (ör. Wi-Fi <-> 5G geçişi veya ekran uyanışı)
+     * backoff uykusunu beklemeden sağlıklı adrese anında bağlanır.
+     */
+    fun onNetworkChanged() {
+        if (closedByUser) return
+        candidateIndex = 0
+        if (_connection.value !is ConnectionState.Open && _connection.value !is ConnectionState.Connecting) {
+            reconnectAttempt = 0
+            openSocket()
+        }
+    }
+
     private fun wsCandidateBases(): List<String> {
-        val active = profile.activeUrl
-        val all = profile.candidates
-        if (all.isEmpty()) return listOf(profile.normalizedUrl).filter { it.isNotBlank() }
-        return if (active != null && active in all) listOf(active) + all.filterNot { it == active } else all
+        val all = profile.candidates.ifEmpty { listOf(profile.normalizedUrl).filter { it.isNotBlank() } }
+        if (all.isEmpty()) return emptyList()
+        val planned = AddressHealth.plan(profile.id, all, profile.activeUrl)
+        return planned.ifEmpty { all }
     }
 
     private fun selectedWsUrl(): String {
         val bases = wsCandidateBases()
-        if (bases.isEmpty()) return profile.apiWsUrl
-        val chosen = bases[candidateIndex % bases.size]
+        if (bases.isEmpty()) {
+            currentHttpBase = profile.activeUrl ?: profile.normalizedUrl
+            return profile.apiWsUrl
+        }
+        val chosen = bases[candidateIndex.coerceAtLeast(0) % bases.size]
         currentHttpBase = chosen
         return EndpointNormalizer.normalize(chosen)?.apiWsUrl
             ?: (chosen.replaceFirst("https://", "wss://", ignoreCase = true)
@@ -334,14 +355,9 @@ class GatewayWsClient(
     }
 
     fun openRequest(): Request {
-        // B3 (v6.3): adres kararı TEK yerde — EndpointNormalizer.
-        // OkHttp `HttpUrl` yalnız http/https kabul eder; ws/wss → http/https çevrilir.
-        val wsUrl = if (candidateIndex == 0) {
-            currentHttpBase = profile.activeUrl ?: profile.normalizedUrl
-            profile.apiWsUrl
-        } else {
-            selectedWsUrl()
-        }
+        // B3 (v6.3) + v9 kararlılık: candidateIndex == 0 dahil HER ZAMAN AddressHealth
+        // ve ağ türüne (Wi-Fi vs Hücresel) göre sıralanmış sağlıklı aday seçilir.
+        val wsUrl = selectedWsUrl()
         val httpUrl = wsUrl
             .replaceFirst("wss://", "https://", ignoreCase = true)
             .replaceFirst("ws://", "http://", ignoreCase = true)
@@ -398,9 +414,10 @@ class GatewayWsClient(
                 return
             }
             val listener = Listener(gen)
+            connectStartedAtMs.set(System.currentTimeMillis())
             socket = webSocketFactory?.invoke(request, listener)
                 ?: http.newWebSocket(request, listener)
-            wsDiag("WS gen=$gen açılıyor (attempt=$reconnectAttempt)")
+            wsDiag("WS gen=$gen açılıyor (attempt=$reconnectAttempt base=$currentHttpBase)")
         }
     }
 
@@ -544,6 +561,32 @@ class GatewayWsClient(
     }
 
     /**
+     * `/api/files/upload-stream` ile sunucuya akışlı yüklenmiş dosyanın mutlak sunucu yolunu
+     * (`entry.path`) Base64 belleğe almadan `file.attach(path=...)` ile oturuma iliştirir.
+     * 30–100 MB UYAP PDF/TIFF/ZIP ve WhatsApp arşivlerinde OOM ve WS çerçeve şişmesini önler.
+     */
+    suspend fun attachFileServerPath(
+        sessionId: String,
+        serverPath: String,
+        name: String,
+    ): FileAttachRef? {
+        val result = request(
+            "file.attach",
+            buildJsonObject {
+                put("session_id", JsonPrimitive(sessionId))
+                put("path", JsonPrimitive(serverPath))
+                put("name", JsonPrimitive(name))
+            },
+            timeoutMs = 180_000,
+        )
+        val obj = result?.jsonObject ?: return null
+        val path = obj["path"]?.jsonPrimitive?.contentOrNullSafe().orEmpty()
+        val refText = obj["ref_text"]?.jsonPrimitive?.contentOrNullSafe().orEmpty()
+        if (path.isBlank() && refText.isBlank()) return null
+        return FileAttachRef(name = name, path = path, refText = refText.ifBlank { "@file:$path" })
+    }
+
+    /**
      * V5-1B — SAKLI (Mac'te açılmış, o an canlı olmayan) bir oturumu bütün
      * geçmişiyle çatallar (`session.branch_stored`). `session.branch` yalnız
      * süreç içi canlı oturumda çalışır; pasif Mac oturumunda "Çatalla"
@@ -610,6 +653,201 @@ class GatewayWsClient(
         val runtime = resumeSession(storedSessionId, agentProfile)
         submitPrompt(runtime, text)
         return runtime
+    }
+
+    data class SessionModelSwitchResult(
+        val applied: Boolean,
+        val deferred: Boolean = false,
+        val model: String,
+        val provider: String,
+        val warning: String? = null,
+    )
+
+    /**
+     * Açık WS üzerinden model seçeneklerini çeker (`model.options` JSON-RPC).
+     * REST yoluna göre ek TCP/TLS el sıkışması gerektirmez.
+     */
+    suspend fun modelOptionsRpc(): ModelOptions? {
+        val res = runCatching {
+            request("model.options", buildJsonObject {}, timeoutMs = 15_000)
+        }.getOrNull() ?: return null
+        return runCatching { json.decodeFromJsonElement(ModelOptions.serializer(), res) }.getOrNull()
+    }
+
+    /**
+     * `hermes-gateway-v1` kanonik sunucusunda oturum modelini `session.mutate(operation="model")`
+     * ile değiştirir (`slash.exec("/model ...")` kanonik sunucuda reddedildiği için kök çözüm).
+     *
+     * - Pahalı model veya büyük önbellekli bağlam koruması `confirmation_required` döndürürse
+     *   kullanıcı seçicide bizzat modele dokunduğu için onay jetonuyla (`payload.confirm`)
+     *   aynı isteği otomatik tamamlar.
+     * - `revision_conflict` / `stale_generation` yarışında taze `session.resume` okuyup 1 kez
+     *   yeniden dener.
+     * - Eski bağımsız TUI yan-sunucularında (`unknown method: session.mutate`) şeffaf biçimde
+     *   eski `slash.exec("/model ...")` yoluna düşer.
+     */
+    suspend fun switchSessionModel(
+        sessionId: String,
+        provider: String,
+        model: String,
+        reasoning: String? = null,
+        persistGlobal: Boolean = false,
+    ): SessionModelSwitchResult {
+        for (attempt in 0..1) {
+            try {
+                val snap = request(
+                    "session.resume",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(sessionId))
+                        put("omit_messages", JsonPrimitive(true))
+                    },
+                    timeoutMs = 20_000,
+                )?.jsonObject
+                if (snap != null) {
+                    rememberProtocol(snap)
+                    val targetSid = snap["session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                        ?.takeIf { it.isNotBlank() } ?: sessionId
+                    val rev = snap["revision"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull()
+                    val gen = snap["execution_generation"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull()
+                    if (rev != null) {
+                        val reqId = java.util.UUID.randomUUID().toString().replace("-", "")
+                        fun buildMutateParams(confirmToken: String?): JsonObject = buildJsonObject {
+                            put("session_id", JsonPrimitive(targetSid))
+                            put("operation", JsonPrimitive("model"))
+                            put("request_id", JsonPrimitive(reqId))
+                            put("expected_revision", JsonPrimitive(rev))
+                            if (gen != null) put("expected_generation", JsonPrimitive(gen))
+                            put(
+                                "payload",
+                                buildJsonObject {
+                                    put("model", JsonPrimitive(model))
+                                    put("provider", JsonPrimitive(provider))
+                                    if (!reasoning.isNullOrBlank()) put("reasoning", JsonPrimitive(reasoning))
+                                    if (!confirmToken.isNullOrBlank()) put("confirm", JsonPrimitive(confirmToken))
+                                },
+                            )
+                        }
+                        var mutRes = request("session.mutate", buildMutateParams(null), timeoutMs = 25_000)?.jsonObject
+                        val status = mutRes?.get("status")?.jsonPrimitive?.contentOrNullSafe()
+                        var guardNote: String? = null
+                        if (status == "confirmation_required") {
+                            val token = mutRes["confirm"]?.jsonPrimitive?.contentOrNullSafe()
+                            guardNote = mutRes["confirm_message"]?.jsonPrimitive?.contentOrNullSafe()
+                            if (!token.isNullOrBlank()) {
+                                mutRes = request("session.mutate", buildMutateParams(token), timeoutMs = 25_000)?.jsonObject
+                            }
+                        }
+                        val finalStatus = mutRes?.get("status")?.jsonPrimitive?.contentOrNullSafe()
+                        check(finalStatus != "confirmation_required" && finalStatus != "cancelled") {
+                            guardNote ?: "Model seçimi onaylanamadı"
+                        }
+                        val resolvedModel = mutRes?.get("model")?.jsonPrimitive?.contentOrNullSafe()
+                            ?.takeIf { it.isNotBlank() } ?: model
+                        val resolvedProvider = mutRes?.get("provider")?.jsonPrimitive?.contentOrNullSafe()
+                            ?.takeIf { it.isNotBlank() } ?: provider
+                        return SessionModelSwitchResult(
+                            applied = true,
+                            deferred = false,
+                            model = resolvedModel,
+                            provider = resolvedProvider,
+                            warning = guardNote,
+                        )
+                    }
+                }
+                break
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (attempt == 0 && (msg.contains("revision_conflict", true) || msg.contains("stale_generation", true))) {
+                    continue
+                }
+                if (msg.contains("unknown method", true) || msg.contains("not_found", true)) {
+                    break
+                }
+                if (msg.contains("session_busy", true)) {
+                    return SessionModelSwitchResult(
+                        applied = true,
+                        deferred = true,
+                        model = model,
+                        provider = provider,
+                    )
+                }
+                if (msg.contains("model_resolution_failed", true)) {
+                    throw IllegalStateException("Sunucu '$provider / $model' modelini çözümleyemedi (API anahtarı veya sağlayıcı yapılandırmasını kontrol edin).")
+                }
+                throw e
+            }
+        }
+
+        // Eski bağımsız TUI yan-sunucusu yedeği: slash.exec("/model ...")
+        val command = "/model $model --provider $provider" +
+            (if (persistGlobal) " --global" else "") +
+            (reasoning?.takeIf { it.isNotBlank() }?.let { " --reasoning $it" } ?: "")
+        val output = slashExec(sessionId, command)
+        val reply = modelSwitchReply(output)
+        check(reply != ModelSwitchReply.Rejected) {
+            output.trim().take(1200).ifBlank { "Model değiştirilemedi: $provider/$model" }
+        }
+        return SessionModelSwitchResult(
+            applied = true,
+            deferred = reply == ModelSwitchReply.Deferred,
+            model = model,
+            provider = provider,
+        )
+    }
+
+    /**
+     * `hermes-gateway-v1` üzerinde düşünme seviyesini (`session.mutate(operation="reasoning")`)
+     * günceller; desteklemeyen eski sunucuda `/reasoning <level>` slash komutuna düşer.
+     */
+    suspend fun switchSessionReasoning(sessionId: String, level: String): Boolean {
+        for (attempt in 0..1) {
+            try {
+                val snap = request(
+                    "session.resume",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(sessionId))
+                        put("omit_messages", JsonPrimitive(true))
+                    },
+                    timeoutMs = 15_000,
+                )?.jsonObject ?: break
+                val targetSid = snap["session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                    ?.takeIf { it.isNotBlank() } ?: sessionId
+                val rev = snap["revision"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull() ?: break
+                val gen = snap["execution_generation"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull()
+                request(
+                    "session.mutate",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(targetSid))
+                        put("operation", JsonPrimitive("reasoning"))
+                        put("request_id", JsonPrimitive(java.util.UUID.randomUUID().toString().replace("-", "")))
+                        put("expected_revision", JsonPrimitive(rev))
+                        if (gen != null) put("expected_generation", JsonPrimitive(gen))
+                        put("payload", buildJsonObject { put("effort", JsonPrimitive(level)) })
+                    },
+                    timeoutMs = 15_000,
+                )
+                return true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (attempt == 0 && (msg.contains("revision_conflict", true) || msg.contains("stale_generation", true))) {
+                    continue
+                }
+                if (msg.contains("session_busy", true)) {
+                    // Meşgul oturumda slash.exec pending_reasoning olarak sıraya alır
+                    break
+                }
+                if (msg.contains("unknown method", true) || msg.contains("invalid_params", true)) {
+                    break
+                }
+            }
+        }
+        val output = slashExec(sessionId, "/reasoning $level")
+        return reasoningSwitchAccepted(output, level) ||
+            output.contains(level, ignoreCase = true) && !output.contains("invalid", ignoreCase = true)
     }
 
     /**
@@ -911,14 +1149,18 @@ class GatewayWsClient(
             while (keepaliveJob?.isActive == true) {
                 delay(keepalive.intervalMillis)
                 if (_connection.value !is ConnectionState.Open) continue
+                val t0 = System.nanoTime()
                 val answered = try {
                     request("ping", timeoutMs = KeepalivePolicy.PONG_TIMEOUT_MS)
+                    _latencyMs.value = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                     true
                 } catch (e: java.util.concurrent.CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     // Zaman aşımı dışındaki her sonuç çerçeve aldığımızı gösterir.
-                    !(e is IllegalStateException && e.message?.contains("yanıt yok") == true)
+                    val ok = !(e is IllegalStateException && e.message?.contains("yanıt yok") == true)
+                    if (ok) _latencyMs.value = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    ok
                 }
                 if (answered) {
                     keepalive.onAnswered()
@@ -1012,8 +1254,13 @@ class GatewayWsClient(
             // v6.4 madde C: burada reconnectAttempt SIFIRLANMAZ — sıfırlamak
             // backoff'u (1→2→4→8→15) hiç devreye sokmuyordu (teşhis madde 4).
             // Sıfırlama yalnız 30 sn kararlı açık kaldıktan sonra (stabilityJob).
-            openedAtMs.set(System.currentTimeMillis())
-            lastOpenAt = System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+            val started = connectStartedAtMs.get()
+            if (started > 0L && nowMs >= started) {
+                _latencyMs.value = (nowMs - started).coerceIn(1L, 15_000L)
+            }
+            openedAtMs.set(nowMs)
+            lastOpenAt = nowMs
             if (currentHttpBase.isNotBlank()) {
                 ServerProfile.remember(profile.id, currentHttpBase)
                 AddressHealth.noteSuccess(profile.id, currentHttpBase)
@@ -1128,6 +1375,8 @@ class GatewayWsClient(
                 else -> "Sunucu WS el sıkışmasını reddetti (HTTP ${response.code}) — " +
                     (t.message?.take(120) ?: "gateway geçici olarak meşgul olabilir")
             }
+            val wasReadyBeforeFailure = readySeen.get()
+            val wasOpenBeforeFailure = _connection.value == ConnectionState.Open
             readySeen.set(false)
             readyTimer?.cancel()
             readyTimer = null
@@ -1153,11 +1402,35 @@ class GatewayWsClient(
                     DiagLog.w("ws", "kimlik reddi http=${response.code}; otomatik yeniden deneme yok")
                 }
             } else {
+                val openAt = openedAtMs.get()
+                val lifetime = if (openAt > 0L) System.currentTimeMillis() - openAt else 0L
+                val wasEstablished = wasReadyBeforeFailure || (wasOpenBeforeFailure && openAt > 0L && lifetime >= 3_000L)
+                if (!wasEstablished && currentHttpBase.isNotBlank()) {
+                    // Bağlantı kurulamadı (DNS/ConnectTimeout/Refused): bu adresi kısa süre soğut ki
+                    // bir sonraki deneme anında çalışan diğer adaya (LAN <-> Uzak) geçsin.
+                    AddressHealth.noteFailure(profile.id, currentHttpBase, t.message)
+                }
                 val bases = wsCandidateBases()
-                if (bases.size > 1) {
+                if (!wasEstablished && bases.size > 1) {
                     candidateIndex = (candidateIndex + 1) % bases.size
                 }
-                scheduleReconnect()
+                // Açık olan oturum ağ sarsıntısıyla düştüyse veya alternatif sağlıklı aday hazırsa
+                // ilk kurtarma denemesini 1-2 sn bekletmeden hızlı (350 ms) başlat.
+                if (reconnectAttempt == 0 && (wasEstablished || bases.size > 1)) {
+                    if (closedByUser || reconnectJob?.isActive == true) return
+                    val g = socketGeneration
+                    reconnectAttempt = 1
+                    val fastMs = 350L
+                    _connection.value = ConnectionState.Reconnecting(1, fastMs)
+                    wsDiag("WS hızlı kurtarma #1 in ${fastMs}ms (gen=$g)")
+                    reconnectScheduleCount++
+                    reconnectJob = scope.launch {
+                        delay(fastMs)
+                        if (!closedByUser && g == socketGeneration) openSocket()
+                    }
+                } else {
+                    scheduleReconnect()
+                }
             }
         }
 

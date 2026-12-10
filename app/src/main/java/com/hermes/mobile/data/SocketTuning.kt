@@ -26,9 +26,14 @@ package com.hermes.mobile.data
  */
 object SocketTuning {
 
-    const val GATEWAY_CONNECT_SECONDS = 10L
-    /** Aynı zamanda pong bütçesi (OkHttp: pong pingInterval içinde gelmeli). */
-    const val GATEWAY_PING_SECONDS = 15L
+    const val GATEWAY_CONNECT_SECONDS = 8L
+    /**
+     * Aynı zamanda pong bütçesi (OkHttp: pong pingInterval içinde gelmeli).
+     * Sunucu GIL / `/api/status` taraması 15–18 sn sürebildiği için 15 sn yanlış
+     * `SocketTimeoutException: sent ping but didn't receive pong` kopmaları üretiyordu;
+     * 35 sn ile sahte kopmalar kesilir, uygulama düzeyi `KeepalivePolicy` (25 sn × 2) korunur.
+     */
+    const val GATEWAY_PING_SECONDS = 35L
 
     /**
      * WS çağrı zaman aşımı (ms) — tek yerden okunur: [GatewayWsClient.request]
@@ -42,8 +47,8 @@ object SocketTuning {
      */
     const val GATEWAY_PONG_TIMEOUT_MS = 8_000L
 
-    const val BRIDGE_CONNECT_SECONDS = 12L
-    const val BRIDGE_PING_SECONDS = 20L
+    const val BRIDGE_CONNECT_SECONDS = 10L
+    const val BRIDGE_PING_SECONDS = 40L
 
     const val RELAY_CONNECT_SECONDS = 15L
     /**

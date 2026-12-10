@@ -117,7 +117,7 @@ class ShareUploadPlanTest {
         assertEquals(
             setOf(
                 "hermes_is_share", "hermes_shared_text", "hermes_shared_file",
-                "hermes_share_token", "hermes_staged_file",
+                "hermes_share_token", "hermes_staged_file", "hermes_share_batch_id",
             ),
             ShareHandoff.contractKeys,
         )

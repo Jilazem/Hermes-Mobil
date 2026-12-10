@@ -251,6 +251,8 @@ fun ChatScreen(
     onOpenWebDashboard: (() -> Unit)? = null,
     projectBreadcrumb: String? = null,
     onAssignProject: (() -> Unit)? = null,
+    latencyMs: Long? = null,
+    onReconnect: () -> Unit = {},
 ) {
     // Sheet burada açılıyor: taslak `draft` bu kompozablda, "satıra dokun →
     // taslağı doldur" akışı (onUsePrompt) ancak burada çalışabilir.
@@ -492,6 +494,20 @@ fun ChatScreen(
         }
     }) {
     Column(Modifier.fillMaxSize().imePadding()) {
+
+        if (!chromeVisible) {
+            ChatCompactTopBar(
+                state = state,
+                reasoningLevel = reasoningLevel,
+                latencyMs = latencyMs,
+                onOpenDrawer = onOpenDrawer,
+                onOpenModelPicker = onOpenModelPicker,
+                onOpenReasoning = { onOpenReasoning(); reasoningSheet = true },
+                onReconnect = onReconnect,
+                onNewSession = onNewSession,
+                onExpandTools = { chromeVisible = true },
+            )
+        }
 
         if (!projectBreadcrumb.isNullOrBlank()) {
             ChatProjectBreadcrumbBar(
@@ -802,11 +818,6 @@ fun ChatScreen(
             onRemoveAttachment = onRemoveAttachment,
         )
     }
-    if (!chromeVisible) IconButton(
-        onClick = { chromeVisible = true },
-        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(40.dp)
-            .background(HermesColors.Surface, androidx.compose.foundation.shape.CircleShape),
-    ) { Icon(Icons.Default.MoreVert, contentDescription = chromeActionLabel, tint = HermesColors.Midground) }
     AnimatedVisibility(visible = chromeVisible, modifier = Modifier.align(Alignment.TopCenter)) {
         Surface(color = HermesColors.Background, shadowElevation = 8.dp, modifier = Modifier.fillMaxWidth()) {
             ChatHeader(
@@ -1998,6 +2009,189 @@ private fun AssistantBanner(
                 else S.t2("Yanıtı otomatik oku", "Auto-read reply"),
                 color = if (autoRead) HermesColors.TextSecondary else HermesColors.TextFaint,
                 style = MaterialTheme.typography.labelSmall,
+            )
+        }
+    }
+}
+
+/**
+ * Her zaman görünür, ultra-kompakt Sohbet Üst Denetim Şeridi (ChatGPT / Claude Mobile standardı):
+ * - Sol: `☰` Oturum çekmecesi
+ * - Orta: Tek dokunuşla `ModelPickerSheet` açan aktif model + düşünme seviyesi rozeti
+ * - Sağ: Canlı bağlantı durumu / RTT ms rozeti (kopukken tek dokunuşla **"↻ Bağlan"**) + `+` Yeni sohbet + `⋮` Araçlar
+ */
+@Composable
+private fun ChatCompactTopBar(
+    state: ChatState,
+    reasoningLevel: String?,
+    latencyMs: Long?,
+    onOpenDrawer: () -> Unit,
+    onOpenModelPicker: () -> Unit,
+    onOpenReasoning: () -> Unit,
+    onReconnect: () -> Unit,
+    onNewSession: () -> Unit,
+    onExpandTools: () -> Unit,
+) {
+    val isOnline = state.connection is ConnectionState.Open
+    val isConnecting = state.connection is ConnectionState.Connecting || state.connection is ConnectionState.Reconnecting
+    val dotColor = when {
+        isOnline -> HermesColors.Online
+        isConnecting -> HermesColors.Busy
+        else -> HermesColors.Danger
+    }
+    val modelShort = state.currentModel?.takeIf { it.isNotBlank() }
+        ?.substringAfterLast('/')
+        ?: S.t2("Model seç", "Select model")
+
+    val drawerLabel = S.t2("Sohbetler", "Chats")
+    val newChatLabel = S.t2("Yeni sohbet", "New chat")
+    val toolsLabel = S.t2("Sohbet araçları", "Chat tools")
+    val reconnectText = when (val c = state.connection) {
+        is ConnectionState.Reconnecting -> S.t2("Bağlanıyor #${c.attempt} ↻", "Reconnecting #${c.attempt} ↻")
+        is ConnectionState.Connecting -> S.t2("Bağlanıyor…", "Connecting…")
+        else -> S.t2("↻ Bağlan", "↻ Connect")
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(HermesColors.Background)
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        IconButton(
+            onClick = onOpenDrawer,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                Icons.Default.Menu,
+                contentDescription = drawerLabel,
+                tint = HermesColors.TextSecondary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        // 1-Dokunuş Model Seçici Çipi
+        Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clip(RoundedCornerShape(16.dp))
+                .background(HermesColors.Surface)
+                .border(1.dp, HermesColors.Border, RoundedCornerShape(16.dp))
+                .clickable(onClick = onOpenModelPicker)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Text(
+                text = modelShort,
+                color = HermesColors.TextPrimary,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 155.dp),
+            )
+            Icon(
+                Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = HermesColors.TextMuted,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+
+        // 1-Dokunuş Düşünme (Reasoning) Rozeti
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(HermesColors.SurfaceDim)
+                .clickable(onClick = onOpenReasoning)
+                .padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                Icons.Default.Psychology,
+                contentDescription = null,
+                tint = HermesColors.Midground,
+                modifier = Modifier.size(14.dp),
+            )
+            if (!reasoningLevel.isNullOrBlank()) {
+                Text(
+                    text = reasoningLevel,
+                    color = HermesColors.TextSecondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        // Canlı Gecikme (Online) veya Tek Dokunuş Anında Yeniden Bağlan (Kopuk/Yeniden Bağlanıyor)
+        if (isOnline) {
+            if (latencyMs != null && latencyMs > 0L) {
+                Text(
+                    text = "${latencyMs}ms",
+                    color = HermesColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isConnecting) HermesColors.Busy.copy(alpha = 0.16f) else HermesColors.Danger.copy(alpha = 0.18f))
+                    .border(
+                        1.dp,
+                        if (isConnecting) HermesColors.Busy.copy(alpha = 0.5f) else HermesColors.Danger.copy(alpha = 0.6f),
+                        RoundedCornerShape(14.dp),
+                    )
+                    .clickable(onClick = onReconnect)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = reconnectText,
+                    color = if (isConnecting) HermesColors.Busy else HermesColors.Danger,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        IconButton(
+            onClick = onNewSession,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                Icons.Default.Add,
+                contentDescription = newChatLabel,
+                tint = HermesColors.TextSecondary,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+
+        IconButton(
+            onClick = onExpandTools,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Icon(
+                Icons.Default.MoreVert,
+                contentDescription = toolsLabel,
+                tint = HermesColors.Midground,
+                modifier = Modifier.size(19.dp),
             )
         }
     }

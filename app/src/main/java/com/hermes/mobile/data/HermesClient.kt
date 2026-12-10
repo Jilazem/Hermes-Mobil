@@ -353,13 +353,21 @@ class HermesClient(private val profile: ServerProfile) {
     }
 
     suspend fun setModel(provider: String, model: String) {
-        postRaw(
+        val raw = postRaw(
             "/api/model/set",
             json.encodeToString(
                 ModelSetRequest.serializer(),
-                ModelSetRequest(provider = provider, model = model),
+                ModelSetRequest(provider = provider, model = model, confirm = true),
             ),
         )
+        val parsed = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        val okField = (parsed?.get("ok") as? kotlinx.serialization.json.JsonPrimitive)?.content
+        if (okField == "false") {
+            val detail = (parsed["confirm_message"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?: (parsed["detail"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?: "Sunucu varsayılan modeli kaydedemedi"
+            throw IOException(detail)
+        }
     }
 
     /**
@@ -388,32 +396,59 @@ class HermesClient(private val profile: ServerProfile) {
         uploadManagedFileBlocking(bytes, filename, targetDir)
     }
 
+    data class ManagedStreamUploadResult(
+        val displayPath: String,
+        val absolutePath: String,
+    )
+
+    /**
+     * Dosyayı DISKTEN sabit bellekle akıtarak yükler (`/api/files/upload-stream`, 100 MB'a kadar)
+     * ve sunucunun döndürdüğü gerçek mutlak yolu (`entry.path`) + görünen yolu çözer.
+     * Bu mutlak yol `GatewayWsClient.attachFileServerPath` (`file.attach(path=...)`) ile
+     * Base64 şişmesi ve OOM olmadan doğrudan oturuma iliştirilir.
+     */
+    suspend fun uploadManagedFileDetailed(
+        file: java.io.File,
+        filename: String,
+        targetDir: String = ".hermes/mobile_uploads",
+    ): ManagedStreamUploadResult = withContext(Dispatchers.IO) {
+        val asciiName = IncomingDocumentInspector.toAsciiServerFilename(filename)
+        val uniquePrefix = java.util.UUID.randomUUID().toString().replace("-", "").take(10)
+        val target = "$targetDir/${uniquePrefix}_$asciiName"
+        val body = okhttp3.MultipartBody.Builder()
+            .setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("path", target)
+            .addFormDataPart("overwrite", "true")
+            .addFormDataPart(
+                "file",
+                asciiName,
+                file.asRequestBody("application/octet-stream".toMediaType()),
+            )
+            .build()
+        val base = profile.activeUrl ?: profile.normalizedUrl
+        http.newCall(request(base, "/api/files/upload-stream").post(body).build()).execute().use { res ->
+            val text = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw HermesApiException(res.code, "/api/files/upload-stream", text.take(300))
+            val parsed = runCatching { json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject }.getOrNull()
+            val entryObj = parsed?.get("entry") as? kotlinx.serialization.json.JsonObject
+            val absPath = (entryObj?.get("path") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?.takeIf { it.isNotBlank() }
+            val dispPath = (parsed?.get("path") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?.takeIf { it.isNotBlank() } ?: target
+            ManagedStreamUploadResult(
+                displayPath = dispPath,
+                absolutePath = absPath ?: dispPath,
+            )
+        }
+    }
+
     /**
      * Dosyayı DISKTEN yükler (HIGH-1 teli): paylaşım staging kopyası gibi
      * büyük içeriklerde readBytes ile belleğe almak OOM riski (denetmen #5);
      * OkHttp asRequestBody dosyayı parça parça akıtır.
      */
     suspend fun uploadManagedFile(file: java.io.File, filename: String, targetDir: String = "uploads"): String =
-        withContext(Dispatchers.IO) {
-            val safeName = filename.replace(Regex("""[^A-Za-z0-9._-]+"""), "_")
-            val target = "$targetDir/$safeName"
-            val body = okhttp3.MultipartBody.Builder()
-                .setType(okhttp3.MultipartBody.FORM)
-                .addFormDataPart("path", target)
-                .addFormDataPart("overwrite", "true")
-                .addFormDataPart(
-                    "file",
-                    safeName,
-                    file.asRequestBody("application/octet-stream".toMediaType()),
-                )
-                .build()
-            val base = profile.activeUrl ?: profile.normalizedUrl
-            http.newCall(request(base, "/api/files/upload-stream").post(body).build()).execute().use { res ->
-                val text = res.body?.string().orEmpty()
-                if (!res.isSuccessful) throw HermesApiException(res.code, "/api/files/upload-stream", text.take(300))
-                target
-            }
-        }
+        uploadManagedFileDetailed(file, filename, targetDir).displayPath
 
     private fun uploadManagedFileBlocking(bytes: ByteArray, filename: String, targetDir: String): String {
         val safeName = filename.replace(Regex("""[^A-Za-z0-9._-]+"""), "_")

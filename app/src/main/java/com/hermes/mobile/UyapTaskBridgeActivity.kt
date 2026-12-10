@@ -134,7 +134,7 @@ class UyapTaskBridgeActivity : Activity() {
                             if (n <= 0) break
                             total += n
                             if (total > UyapBridgeContract.MAX_FILE_BYTES) {
-                                error("Dosya 12 MB sınırını aşıyor: $safeName")
+                                error("Dosya ${UyapBridgeContract.MAX_FILE_BYTES / (1024 * 1024)} MB sınırını aşıyor: $safeName")
                             }
                             fos.write(buf, 0, n)
                         }

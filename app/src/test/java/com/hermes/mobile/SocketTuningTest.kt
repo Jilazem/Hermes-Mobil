@@ -20,8 +20,8 @@ class SocketTuningTest {
         assertTrue(SocketTuning.BRIDGE_PING_SECONDS < SocketTuning.RELAY_PING_SECONDS)
         // Rölenin uzun penceresi bilinçli (uzun `hermes_ask` turu) — 45 kalmalı.
         assertEquals(45L, SocketTuning.RELAY_PING_SECONDS)
-        assertEquals(15L, SocketTuning.GATEWAY_PING_SECONDS)
-        assertEquals(20L, SocketTuning.BRIDGE_PING_SECONDS)
+        assertEquals(35L, SocketTuning.GATEWAY_PING_SECONDS)
+        assertEquals(40L, SocketTuning.BRIDGE_PING_SECONDS)
     }
 
     @Test

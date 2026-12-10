@@ -281,6 +281,7 @@ data class ModelSetRequest(
     val scope: String = "main",
     val provider: String,
     val model: String,
+    val confirm: Boolean = true,
 )
 
 /** POST /api/chat/image-upload */

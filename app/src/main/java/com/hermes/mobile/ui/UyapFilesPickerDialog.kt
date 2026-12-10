@@ -75,7 +75,7 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun UyapFilesPickerDialog(
-    onAttachFiles: (List<Triple<ByteArray, String, String>>, contextNote: String) -> Unit,
+    onAttachStagedFiles: (List<com.hermes.mobile.data.StagedIncomingItem>, contextNote: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -525,20 +525,19 @@ fun UyapFilesPickerDialog(
                             if (attaching) return@Surface
                             attaching = true
                             scope.launch {
+                                val inbox = com.hermes.mobile.data.ShareStaging.inboxDir(context.cacheDir)
                                 val loaded = withContext(Dispatchers.IO) {
-                                    selectedFileObjects.take(6).mapNotNull { f ->
-                                        client.fetchFileBytes(f).getOrNull()?.let { bytes ->
-                                            Triple(bytes, f.name, f.mimeType)
-                                        }
+                                    selectedFileObjects.take(com.hermes.mobile.data.UyapBridgeContract.MAX_ATTACHED_FILES).mapNotNull { f ->
+                                        client.stageFileToDisk(f, inbox).getOrNull()
                                     }
                                 }
                                 attaching = false
                                 if (loaded.isNotEmpty()) {
                                     val folder = selectedFileObjects.firstOrNull()?.caseFolder.orEmpty()
                                     val note = if (folder.isNotBlank()) "UYAP Plus ($folder) evrakları eklendi." else ""
-                                    onAttachFiles(loaded, note)
+                                    onAttachStagedFiles(loaded, note)
                                 } else {
-                                    errorMsg = "Seçilen dosyalar okunamadı."
+                                    errorMsg = "Seçilen dosyalar okunamadı (100 MB sınırını kontrol edin)."
                                 }
                             }
                         },

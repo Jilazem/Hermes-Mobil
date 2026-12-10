@@ -125,6 +125,46 @@ fun settleShare(
     else -> SettleOutcome(null, null, plan.cleanupPaths(), text)
 }
 
+/**
+ * Çoklu dosya ve "Birlikte Aç" (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`, `ACTION_VIEW`)
+ * akışında diskte hazırlanmış her bir ek dosyanın doğrulanmış üst verisi.
+ */
+data class StagedIncomingItem(
+    val stagedPath: String,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val isVisionImage: Boolean = false,
+    val contextHint: String? = null,
+)
+
+/**
+ * Süreç içi tek kullanımlık çoklu dosya paylaşım taşıyıcısı.
+ * Intent Bundle boyut sınırına (TransactionTooLargeException) takılmadan 1..30 dosyanın
+ * tüm üst verisini `ShareProxyActivity` → `MainActivity`'ye güvenli nonce ile taşır.
+ */
+object ShareBatchHandoff {
+    private val rng = java.security.SecureRandom()
+    private val pending = java.util.concurrent.ConcurrentHashMap<String, List<StagedIncomingItem>>()
+
+    fun issue(items: List<StagedIncomingItem>): String {
+        val bytes = ByteArray(16)
+        rng.nextBytes(bytes)
+        val id = bytes.joinToString("") { "%02x".format(it) }
+        pending[id] = items
+        return id
+    }
+
+    fun consume(batchId: String?): List<StagedIncomingItem>? {
+        if (batchId.isNullOrBlank()) return null
+        return pending.remove(batchId)
+    }
+
+    internal fun clearForTests() {
+        pending.clear()
+    }
+}
+
 /** Vekil → MainActivity niyet el sıkışması: ekstrap anahtarlarının TEK kaynağı. */
 object ShareHandoff {
     const val EXTRA_IS_SHARE = "hermes_is_share"
@@ -132,6 +172,7 @@ object ShareHandoff {
     const val EXTRA_SHARED_FILE = "hermes_shared_file"
     const val EXTRA_SHARE_TOKEN = "hermes_share_token"
     const val EXTRA_STAGED_FILE = "hermes_staged_file"
+    const val EXTRA_SHARE_BATCH_ID = "hermes_share_batch_id"
 
     /**
      * Süreç-ömrü singleton gizli (denetmen3 fast-follow: nonce self-asserted
@@ -151,6 +192,7 @@ object ShareHandoff {
 
     /** Sözleşme haritası: vekilin koyacağı anahtarlar (test referansı). */
     val contractKeys: Set<String> = setOf(
-        EXTRA_IS_SHARE, EXTRA_SHARED_TEXT, EXTRA_SHARED_FILE, EXTRA_SHARE_TOKEN, EXTRA_STAGED_FILE,
+        EXTRA_IS_SHARE, EXTRA_SHARED_TEXT, EXTRA_SHARED_FILE,
+        EXTRA_SHARE_TOKEN, EXTRA_STAGED_FILE, EXTRA_SHARE_BATCH_ID,
     )
 }

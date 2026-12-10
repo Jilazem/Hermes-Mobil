@@ -48,8 +48,9 @@ object UyapBridgeContract {
 
     const val EXTRA_HANDOFF_NONCE = "hermes_uyap_task_nonce"
 
-    const val MAX_FILE_BYTES = 12L * 1024L * 1024L
-    const val MAX_ATTACHED_FILES = 10
+    /** Mac Gateway `_MANAGED_FILE_MAX_BYTES = 100 MB` ile uyumlu dosya aktarım tavanı. */
+    const val MAX_FILE_BYTES = 100L * 1024L * 1024L
+    const val MAX_ATTACHED_FILES = 25
 }
 
 @Serializable
@@ -228,6 +229,38 @@ class UyapBridgeClient(private val context: Context) {
         ) ?: error("UYAP Plus dosya önizlemesi alınamadı.")
         if (!res.getBoolean("ok", false)) error(res.getString("error") ?: "Metin okunamadı.")
         res.getString("text").orEmpty()
+    }
+
+    /**
+     * Büyük UYAP PDF/TIFF/UDF/ZIP dosyalarını (100 MB'a kadar) belleğe (`ByteArray`) almadan
+     * doğrudan diske akış kopyalar ve sihirli bayt incelemesiyle üst verisini döndürür.
+     */
+    fun stageFileToDisk(
+        file: UyapBridgeFile,
+        destDir: java.io.File,
+        maxBytes: Long = UyapBridgeContract.MAX_FILE_BYTES,
+    ): Result<StagedIncomingItem> = runCatching {
+        require(file.contentUri.startsWith("content://${UyapBridgeContract.BRIDGE_AUTHORITY}/")) {
+            "Geçersiz UYAP dosya adresi"
+        }
+        destDir.mkdirs()
+        val uri = Uri.parse(file.contentUri)
+        val staged = ShareStaging.stage(
+            input = context.contentResolver.openInputStream(uri),
+            dir = destDir,
+            token = java.util.UUID.randomUUID().toString().take(8),
+            displayName = IncomingDocumentInspector.toAsciiServerFilename(file.name),
+            maxBytes = maxBytes,
+        ) ?: error("Dosya okunamadı veya ${maxBytes / (1024 * 1024)} MB sınırını aşıyor: ${file.name}")
+        val inspected = IncomingDocumentInspector.inspect(staged, file.name, file.mimeType)
+        StagedIncomingItem(
+            stagedPath = inspected.file.absolutePath,
+            displayName = inspected.displayName,
+            mimeType = inspected.mimeType,
+            sizeBytes = inspected.sizeBytes,
+            isVisionImage = IncomingDocumentInspector.shouldAttachAsVisionImage(inspected),
+            contextHint = inspected.contextHint,
+        )
     }
 
     fun fetchFileBytes(file: UyapBridgeFile, maxBytes: Long = UyapBridgeContract.MAX_FILE_BYTES): Result<ByteArray> = runCatching {
