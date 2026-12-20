@@ -933,9 +933,20 @@ fun SettingsScreen(
                 ) { v -> onUpdate { it.copy(assistantAutoRead = v) } }
             }
 
-            // ── Gizlilik ─────────────────────────────────────────────────
+            // ── Sağlayıcılar ─────────────────────────────────────────────
         }
 
+        if (open == SettingsCategory.Providers) {
+            item {
+                ProvidersScreen(
+                    providers = botRosterProviders,
+                    onLoad = onBotModelsLoad,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        // ── Gizlilik ─────────────────────────────────────────────────
         if (open == SettingsCategory.Privacy) {
             item {
                 SwitchRow(
@@ -1617,7 +1628,7 @@ private fun ImportThemeDialog(onDismiss: () -> Unit, onImport: (String) -> Strin
 
 
 /** Ayar kategorileri — panonun bölüm listesiyle aynı desen. */
-enum class SettingsCategory { Appearance, Voice, Live, Chat, General, Phone, Assistant, Server, Privacy, OnayMerkezi, Botlarim, Yedekleme, Developer }
+enum class SettingsCategory { Appearance, Voice, Live, Chat, General, Phone, Assistant, Server, Providers, Privacy, OnayMerkezi, Botlarim, Yedekleme, Developer }
 
 /**
  * J1: "Bağlantıyı test et".
@@ -1834,6 +1845,7 @@ private fun catLabel(c: SettingsCategory): String = when (c) {
     SettingsCategory.Phone -> S.t2("Telefon denetimi", "Phone control")
     SettingsCategory.Assistant -> S.t2("Varsayılan asistan", "Default assistant")
     SettingsCategory.Server -> S.t2("Bağlantı", "Connection")
+    SettingsCategory.Providers -> S.t2("Sağlayıcılar", "Providers")
     SettingsCategory.Privacy -> S.t2("Gizlilik ve bildirim", "Privacy & notifications")
     // K18B-G3: merkezi onay kutusu — riskli ajan eylemleri tek listede.
     SettingsCategory.OnayMerkezi -> S.t2("Onay merkezi", "Approval center")
@@ -1854,6 +1866,7 @@ private fun catHint(c: SettingsCategory): String = when (c) {
     SettingsCategory.Phone -> S.t2("Sesli asistanın telefonu kullanması", "Letting voice use the phone")
     SettingsCategory.Assistant -> S.t2("Ajan profili, varsayılan asistan ve uyandırma", "Agent profile, default assistant and wake word")
     SettingsCategory.Server -> S.t2("Ev ve dış erişim, kayıtlı sunucular", "Home and remote access, saved servers")
+    SettingsCategory.Providers -> S.t2("Bağlı hesaplar ve diğer sağlayıcılar", "Connected accounts and other providers")
     SettingsCategory.Privacy -> S.t2("Kilit, token, bildirimler", "Lock, token, notifications")
     SettingsCategory.OnayMerkezi -> S.t2("Senin onayın bekleniyor", "Waiting on your yes")
     SettingsCategory.Botlarim -> S.t2("Kalıcı bot kartları: ad, kişilik, model", "Persistent bot cards: name, personality, model")

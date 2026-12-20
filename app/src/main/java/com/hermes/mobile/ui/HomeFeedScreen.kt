@@ -155,7 +155,7 @@ fun HomeFeedScreen(
     onStopSession: (DrawerRow) -> Unit = {},
     onAssignSessionsToProject: (sessionIds: List<String>, projectId: String?) -> Unit = { _, _ -> },
 ) {
-    var viewMode by rememberSaveable { mutableStateOf(HomeViewMode.Projects) }
+    var viewMode by rememberSaveable { mutableStateOf(HomeViewMode.Cards) }
     var filter by rememberSaveable { mutableStateOf(HomeFilter.All) }
     var unassignedOnly by rememberSaveable { mutableStateOf(false) }
     var bulkMode by rememberSaveable { mutableStateOf(false) }
@@ -163,8 +163,12 @@ fun HomeFeedScreen(
     var commandDialogRow by remember { mutableStateOf<DrawerRow?>(null) }
     var branchDialogRow by remember { mutableStateOf<DrawerRow?>(null) }
     var assignDialogTarget by remember { mutableStateOf<Pair<List<String>, String>?>(null) }
+    var actionSheetRow by remember { mutableStateOf<DrawerRow?>(null) }
+    var renameDialogRow by remember { mutableStateOf<DrawerRow?>(null) }
+    var deleteDialogRow by remember { mutableStateOf<DrawerRow?>(null) }
+    var filterSheetOpen by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var searching by rememberSaveable { mutableStateOf(true) }
+    var searching by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     val en = S.lang == Lang.EN
 
@@ -282,45 +286,31 @@ fun HomeFeedScreen(
         }
     }
 
+    val hasActiveFilter = selectedDomain != PROJECT_DOMAIN_ALL ||
+        selectedProjectId != null ||
+        filter != HomeFilter.All ||
+        unassignedOnly ||
+        bulkMode
+
     Column(
         Modifier
             .fillMaxSize()
             .background(HermesColors.Background)
             .imePadding(),
     ) {
-        // ── Üst şerit: marka + bağlantı + arama/sunucu ────────────────────
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    S.t2("Sohbetler", "Chats"),
-                    color = HermesColors.TextPrimary,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                ConnectionLine(connection, serverName, liveCount, onOpenServers)
-            }
-            IconButton(onClick = {
+        // ── Resmî Hermes sadeliğinde üst başlık şeridi (Başlık · Durum · Filtre · Ara) ──
+        HomeCleanHeaderBar(
+            connection = connection,
+            serverName = serverName,
+            searching = searching,
+            hasActiveFilter = hasActiveFilter,
+            onOpenServers = onOpenServers,
+            onOpenFilters = { filterSheetOpen = true },
+            onToggleSearch = {
                 searching = !searching
                 if (!searching) query = ""
-            }) {
-                Icon(
-                    if (searching) Icons.Default.Close else Icons.Default.Search,
-                    contentDescription = S.t2("Ara", "Search"),
-                    tint = HermesColors.TextSecondary,
-                )
-            }
-            if (onOpenWeb != null) {
-                IconButton(onClick = onOpenWeb) {
-                    Icon(Icons.Default.Language, "Web", tint = HermesColors.TextSecondary)
-                }
-            }
-            IconButton(onClick = onOpenServers) {
-                Icon(Icons.Default.Dns, S.t2("Sunucular", "Servers"), tint = HermesColors.TextSecondary)
-            }
-        }
+            },
+        )
 
         AnimatedVisibility(
             visible = !loadError.isNullOrBlank(),
@@ -332,7 +322,7 @@ fun HomeFeedScreen(
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
                     .border(1.dp, HermesColors.Danger.copy(alpha = 0.35f), MaterialTheme.shapes.medium),
             ) {
                 Row(
@@ -360,6 +350,7 @@ fun HomeFeedScreen(
                 }
             }
         }
+
         AnimatedVisibility(
             visible = searching,
             enter = fadeIn() + expandVertically(),
@@ -368,8 +359,8 @@ fun HomeFeedScreen(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                placeholder = { Text(S.t2("Konularda ara…", "Search topics…")) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                placeholder = { Text(S.t2("Oturumlarda ara…", "Search sessions…")) },
                 leadingIcon = {
                     Icon(Icons.Default.Search, contentDescription = null, tint = HermesColors.TextMuted, modifier = Modifier.size(18.dp))
                 },
@@ -382,7 +373,7 @@ fun HomeFeedScreen(
                 } else null,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                shape = MaterialTheme.shapes.large,
+                shape = MaterialTheme.shapes.extraLarge,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = HermesColors.TextPrimary,
                     unfocusedTextColor = HermesColors.TextPrimary,
@@ -393,72 +384,35 @@ fun HomeFeedScreen(
             )
         }
 
-        // ── 2+1 Proje Ağacı Şeridi (Alan Çipleri + Proje / Opsiyonel Alt-Proje) ──
-        ProjectTreeBar(
-            projects = projects,
-            selectedDomain = selectedDomain,
-            selectedProjectId = selectedProjectId,
-            syncing = projectsSyncing,
-            projectLiveCounts = projectLiveCounts,
-            onSyncProjects = onSyncProjects,
-            onSelectDomain = onSelectDomain,
-            onSelectProject = onSelectProject,
-            onRequestCreateProject = onRequestCreateProject,
-            onRequestEditProject = onRequestEditProject,
-            onTogglePinProject = onTogglePinProject,
-            onRequestDeleteProject = onDeleteProject,
-            onStartProjectChat = onStartProjectChat,
+        // ── Tek satırlık sade görünüm seçici: Oturumlar | Canlı | Projeler ──
+        HomeSegmentedTabBar(
+            viewMode = viewMode,
+            activeNowCount = overviewStats.activeNowCount,
+            projectCount = overviewStats.totalProjectsCount,
+            onSelect = { targetMode ->
+                viewMode = targetMode
+                if (targetMode != HomeViewMode.Cards) unassignedOnly = false
+            },
         )
 
-        // ── Komuta Merkezi Mod Çubuğu (⚡ Canlı · 🗂 Projeler · 📋 Konular · 📥 Projesiz · ☑ Toplu Ata) ──
-        MissionControlModeBar(
-            viewMode = viewMode,
-            stats = overviewStats,
-            unassignedFilterActive = viewMode == HomeViewMode.Cards && unassignedOnly,
+        // ── Yalnızca aktif filtre varsa görünen tek satır temizleme şeridi (yoksa 0dp) ──
+        ActiveFilterBadgeStrip(
+            selectedDomain = selectedDomain,
+            selectedProjectName = selectedProjectId?.let { projectNameById[it] },
+            filter = filter,
+            unassignedOnly = unassignedOnly,
             bulkMode = bulkMode,
-            refreshing = refreshing,
-            onSelectViewMode = { targetMode ->
-                viewMode = targetMode
-                unassignedOnly = false
-            },
-            onSelectUnassignedQuick = {
-                if (viewMode == HomeViewMode.Cards && unassignedOnly) {
-                    unassignedOnly = false
-                } else {
-                    viewMode = HomeViewMode.Cards
-                    filter = HomeFilter.All
-                    unassignedOnly = true
-                }
-            },
+            onClearDomain = { onSelectDomain(PROJECT_DOMAIN_ALL) },
+            onClearProject = { onSelectProject(null) },
+            onClearFilter = { filter = HomeFilter.All },
+            onClearUnassigned = { unassignedOnly = false },
             onToggleBulkMode = {
                 bulkMode = !bulkMode
                 if (!bulkMode) selectedBulkIds = emptySet()
             },
-            onNewChat = { onNewChat("") },
-            onRefresh = onRefresh,
         )
 
-        // `📋 Konular` modundayken alt durum süzgeçleri
-        AnimatedVisibility(visible = viewMode == HomeViewMode.Cards) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                HomeFilter.entries.forEach { f ->
-                    val n = filterCounts[f] ?: 0
-                    val label = (if (en) f.labelEn else f.labelTr) + if (n > 0) " $n" else ""
-                    FilterPill(label, selected = filter == f && !unassignedOnly) {
-                        unassignedOnly = false
-                        filter = f
-                    }
-                }
-            }
-        }
-
-        // ── Görünüme Göre İçerik: ⚡ Canlı Komuta | 🗂 Proje Panosu | 📋 Konu Kartları ──
+        // ── Görünüme Göre İçerik: Oturumlar (Varsayılan) | Canlı | Projeler ──
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = onRefresh,
@@ -469,14 +423,14 @@ fun HomeFeedScreen(
                     loading && rows.isEmpty() -> {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                         ) {
-                            item(key = "skeleton") { SessionListSkeleton(5, Modifier.padding(vertical = 4.dp)) }
+                            item(key = "skeleton") { SessionListSkeleton(6, Modifier.padding(vertical = 4.dp)) }
                         }
                     }
 
                     viewMode == HomeViewMode.Stream -> {
-                        LiveCommandCenterList(
+                        CleanLiveCommandView(
                             deck = liveCommandDeck,
                             listState = streamListState,
                             projects = projects,
@@ -484,69 +438,53 @@ fun HomeFeedScreen(
                             projectNameById = projectNameById,
                             bulkMode = bulkMode,
                             selectedSessionIds = selectedBulkIds,
-                            onToggleSelectSession = { sid ->
-                                if (!bulkMode) bulkMode = true
-                                selectedBulkIds = if (sid in selectedBulkIds) selectedBulkIds - sid else selectedBulkIds + sid
-                            },
                             cwdOf = cwdOf,
                             busyOf = busyOf,
                             speedOf = speedOf,
                             messageCountOf = messageCountOf,
-                            onOpenRow = onOpen,
-                            onCommandRow = { r -> commandDialogRow = r },
-                            onBranchRow = { r -> branchDialogRow = r },
-                            onAssignProjectRow = { r ->
-                                val sid = canonicalRowSessionId(r)
-                                assignDialogTarget = listOf(sid) to displayLabel(r.title)
-                            },
-                            onStopRow = onStopSession,
-                            onSwitchToProjectsBoard = { viewMode = HomeViewMode.Projects },
-                        )
-                    }
-
-                    viewMode == HomeViewMode.Projects -> {
-                        ProjectMissionBoardView(
-                            board = projectBoard,
-                            listState = projectsListState,
-                            projects = projects,
-                            sessionProjectMap = sessionProjectMap,
-                            bulkMode = bulkMode,
-                            selectedSessionIds = selectedBulkIds,
-                            onToggleBulkMode = {
-                                bulkMode = !bulkMode
-                                if (!bulkMode) selectedBulkIds = emptySet()
-                            },
                             onToggleSelectSession = { sid ->
                                 if (!bulkMode) bulkMode = true
                                 selectedBulkIds = if (sid in selectedBulkIds) selectedBulkIds - sid else selectedBulkIds + sid
                             },
-                            onSelectAllUnassigned = { ids ->
-                                bulkMode = true
-                                selectedBulkIds = selectedBulkIds + ids
-                            },
-                            cwdOf = cwdOf,
-                            busyOf = busyOf,
-                            speedOf = speedOf,
                             onOpenRow = onOpen,
                             onCommandRow = { r -> commandDialogRow = r },
                             onBranchRow = { r -> branchDialogRow = r },
-                            onAssignProjectRow = { r ->
-                                val sid = canonicalRowSessionId(r)
-                                assignDialogTarget = listOf(sid) to displayLabel(r.title)
-                            },
                             onStopRow = onStopSession,
+                            onLongPressRow = { r -> actionSheetRow = r },
+                        )
+                    }
+
+                    viewMode == HomeViewMode.Projects -> {
+                        CleanProjectsDirectoryView(
+                            board = projectBoard,
+                            listState = projectsListState,
+                            projectsSyncing = projectsSyncing,
+                            busyOf = busyOf,
+                            speedOf = speedOf,
+                            messageCountOf = messageCountOf,
+                            onOpenUnassignedList = {
+                                onSelectDomain(PROJECT_DOMAIN_ALL)
+                                onSelectProject(null)
+                                filter = HomeFilter.All
+                                unassignedOnly = true
+                                viewMode = HomeViewMode.Cards
+                            },
+                            onOpenProjectFilter = { proj ->
+                                onSelectDomain(proj.domain)
+                                onSelectProject(proj.id)
+                                unassignedOnly = false
+                                viewMode = HomeViewMode.Cards
+                            },
                             onStartProjectChat = onStartProjectChat,
+                            onEditProject = onRequestEditProject,
                             onCreateProject = {
                                 val targetDomain = if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain
                                 onRequestCreateProject(targetDomain, null)
                             },
                             onCreateSubProject = { parent -> onRequestCreateProject(parent.domain, parent) },
-                            onEditProject = onRequestEditProject,
-                            onSelectProjectFilter = { proj ->
-                                onSelectDomain(proj.domain)
-                                onSelectProject(proj.id)
-                                viewMode = HomeViewMode.Cards
-                            },
+                            onSyncProjects = onSyncProjects,
+                            onOpenRow = onOpen,
+                            onLongPressRow = { r -> actionSheetRow = r },
                         )
                     }
 
@@ -554,9 +492,16 @@ fun HomeFeedScreen(
                         LazyColumn(
                             state = cardsListState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
                         ) {
+                            if (liveCommandDeck.activeNow.isNotEmpty() && !unassignedOnly && query.isBlank()) {
+                                item(key = "home-live-compact-strip") {
+                                    LiveActivityCompactStrip(
+                                        activeRows = liveCommandDeck.activeNow,
+                                        onOpenLiveTab = { viewMode = HomeViewMode.Stream },
+                                    )
+                                }
+                            }
                             items(feed, key = { "home-${it.key}" }) { row ->
                                 val assignedProjectName = ProjectRepository.badgeLabelForSession(
                                     sessionKeys = listOf(row.dbId, row.liveId, row.key),
@@ -566,38 +511,20 @@ fun HomeFeedScreen(
                                     projectNameById = projectNameById,
                                 )
                                 val sid = canonicalRowSessionId(row)
-                                TopicCard(
+                                CleanSessionRow(
                                     row = row,
-                                    source = sourceOf(row),
-                                    long = isLongSession(messageCountOf(row)),
+                                    projectName = assignedProjectName,
                                     messageCount = messageCountOf(row),
+                                    busy = busyOf(row),
+                                    speed = speedOf(row),
                                     bulkMode = bulkMode,
                                     selected = sid in selectedBulkIds,
+                                    onOpen = { onOpen(row) },
                                     onToggleSelect = {
                                         if (!bulkMode) bulkMode = true
                                         selectedBulkIds = if (sid in selectedBulkIds) selectedBulkIds - sid else selectedBulkIds + sid
                                     },
-                                    onOpen = { onOpen(row) },
-                                    onOpenChild = { onOpen(it) },
-                                    onCommand = { commandDialogRow = row },
-                                    onCommandChild = { child -> commandDialogRow = child },
-                                    onBranch = { branchDialogRow = row },
-                                    onStop = { onStopSession(row) },
-                                    onTogglePin = { onTogglePin(row) },
-                                    onArchive = { onArchive(row) },
-                                    onCzip = { onCzip(row) },
-                                    onRename = { title -> onRename(row, title) },
-                                    onAutoName = { onAutoName(row) },
-                                    onDelete = { onDelete(row) },
-                                    onAssignProject = {
-                                        assignDialogTarget = listOf(sid) to displayLabel(row.title)
-                                    },
-                                    onAssignChildProject = { child ->
-                                        assignDialogTarget = listOf(canonicalRowSessionId(child)) to displayLabel(child.title)
-                                    },
-                                    projectName = assignedProjectName,
-                                    busy = busyOf(row),
-                                    speed = speedOf(row),
+                                    onLongPressMenu = { actionSheetRow = row },
                                 )
                             }
                             if (!loading && feed.isEmpty()) {
@@ -623,17 +550,21 @@ fun HomeFeedScreen(
                                         else -> EmptyState(
                                             icon = EmptyStateIcons.NoSessions,
                                             message = if (unassignedOnly) S.t2(
-                                                "Harika — tüm konuların bir projeye atanmış durumda!",
-                                                "All topics are assigned to a project!",
+                                                "Harika — tüm oturumların bir projeye atanmış durumda!",
+                                                "All sessions are assigned to a project!",
                                             ) else S.t2(
-                                                "Burada henüz konu yok. Aşağıdan yeni bir konu başlat.",
-                                                "No topics here yet. Start one below.",
+                                                "Burada henüz oturum yok. Aşağıdan yeni bir sohbet başlat.",
+                                                "No sessions here yet. Start one below.",
                                             ),
                                             modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                            actionLabel = if (filter != HomeFilter.All || unassignedOnly) S.t2("Tümünü Göster", "Show All") else null,
-                                            onAction = if (filter != HomeFilter.All || unassignedOnly) ({
+                                            actionLabel = if (filter != HomeFilter.All || unassignedOnly || selectedProjectId != null || selectedDomain != PROJECT_DOMAIN_ALL) {
+                                                S.t2("Filtreleri Temizle", "Clear Filters")
+                                            } else null,
+                                            onAction = if (filter != HomeFilter.All || unassignedOnly || selectedProjectId != null || selectedDomain != PROJECT_DOMAIN_ALL) ({
                                                 unassignedOnly = false
                                                 filter = HomeFilter.All
+                                                onSelectDomain(PROJECT_DOMAIN_ALL)
+                                                onSelectProject(null)
                                             }) else null,
                                         )
                                     }
@@ -756,6 +687,109 @@ fun HomeFeedScreen(
                 }
             },
             onVoice = onVoice,
+        )
+    }
+
+    // ── Uzun Basma Alt Eylem Sayfası & Filtre Alt Sayfası (Resmî Sade UX) ──
+    actionSheetRow?.let { target ->
+        val pName = ProjectRepository.badgeLabelForSession(
+            sessionKeys = listOf(target.dbId, target.liveId, target.key),
+            sessionCwd = cwdOf(target),
+            sessionMap = sessionProjectMap,
+            projects = projects,
+            projectNameById = projectNameById,
+        )
+        val sid = canonicalRowSessionId(target)
+        SessionActionBottomSheet(
+            row = target,
+            projectName = pName,
+            busy = busyOf(target) || target.working,
+            onDismiss = { actionSheetRow = null },
+            onQuickCommand = { commandDialogRow = target },
+            onBranch = { branchDialogRow = target },
+            onAssignProject = { assignDialogTarget = listOf(sid) to displayLabel(target.title) },
+            onAutoName = { onAutoName(target) },
+            onTogglePin = { onTogglePin(target) },
+            onRename = { renameDialogRow = target },
+            onCzip = { onCzip(target) },
+            onArchive = { onArchive(target) },
+            onStop = { onStopSession(target) },
+            onDelete = { deleteDialogRow = target },
+        )
+    }
+
+    if (filterSheetOpen) {
+        HomeFilterBottomSheet(
+            filter = filter,
+            filterCounts = filterCounts,
+            unassignedOnly = unassignedOnly,
+            unassignedCount = overviewStats.unassignedCount,
+            selectedDomain = selectedDomain,
+            selectedProjectId = selectedProjectId,
+            projects = projects,
+            bulkMode = bulkMode,
+            projectsSyncing = projectsSyncing,
+            onSelectFilter = { chosen ->
+                filter = chosen
+                viewMode = HomeViewMode.Cards
+            },
+            onSelectUnassigned = { only ->
+                unassignedOnly = only
+                if (only) viewMode = HomeViewMode.Cards
+            },
+            onSelectDomain = { dom ->
+                onSelectDomain(dom)
+                viewMode = HomeViewMode.Cards
+            },
+            onSelectProject = { pid ->
+                onSelectProject(pid)
+                viewMode = HomeViewMode.Cards
+            },
+            onToggleBulkMode = {
+                bulkMode = !bulkMode
+                if (!bulkMode) selectedBulkIds = emptySet()
+            },
+            onCreateProject = {
+                val targetDomain = if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain
+                onRequestCreateProject(targetDomain, null)
+            },
+            onSyncProjects = onSyncProjects,
+            onOpenWeb = onOpenWeb,
+            onOpenServers = onOpenServers,
+            onResetAll = {
+                filter = HomeFilter.All
+                unassignedOnly = false
+                bulkMode = false
+                selectedBulkIds = emptySet()
+                onSelectDomain(PROJECT_DOMAIN_ALL)
+                onSelectProject(null)
+            },
+            onDismiss = { filterSheetOpen = false },
+        )
+    }
+
+    renameDialogRow?.let { target ->
+        TopicRenameDeleteDialogs(
+            title = target.title,
+            renaming = true,
+            deleting = false,
+            closeRename = { renameDialogRow = null },
+            closeDelete = {},
+            onRename = { newTitle -> onRename(target, newTitle) },
+            onDelete = {},
+            onAutoName = { onAutoName(target) },
+        )
+    }
+
+    deleteDialogRow?.let { target ->
+        TopicRenameDeleteDialogs(
+            title = target.title,
+            renaming = false,
+            deleting = true,
+            closeRename = {},
+            closeDelete = { deleteDialogRow = null },
+            onRename = {},
+            onDelete = { onDelete(target) },
         )
     }
 
@@ -1202,11 +1236,11 @@ private fun AskBar(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 5.dp)
             .clip(MaterialTheme.shapes.extraLarge)
             .background(HermesColors.Surface)
             .border(1.dp, HermesColors.Border, MaterialTheme.shapes.extraLarge)
-            .padding(start = 4.dp, end = 4.dp),
+            .padding(start = 6.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TextField(

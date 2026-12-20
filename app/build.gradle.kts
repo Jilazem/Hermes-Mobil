@@ -15,8 +15,8 @@ android {
         applicationId = "com.hermes.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 68
-        versionName = "9.0.3"
+        versionCode = 69
+        versionName = "9.1.0"
         vectorDrawables { useSupportLibrary = true }
         // Proof screens can only be launched externally in an explicit local test build.
         manifestPlaceholders["hermesProofExported"] = providers.gradleProperty("hermesProofScreens").getOrElse("false")

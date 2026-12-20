@@ -119,6 +119,7 @@ import com.hermes.mobile.ui.drawerRows
 import com.hermes.mobile.ui.visibleDrawerRows
 import com.hermes.mobile.ui.lastSessionToRestore
 import com.hermes.mobile.ui.SettingsScreen
+import com.hermes.mobile.ui.AppLockGate
 import com.hermes.mobile.data.CrashGuard
 import com.hermes.mobile.data.AssistantModeLogic
 import com.hermes.mobile.data.AssistantRole
@@ -821,6 +822,10 @@ class MainActivity : ComponentActivity() {
                 val assistantRoleState by assistantRole.collectAsStateWithLifecycle()
                 val uyapTaskState by incomingUyapTask.collectAsStateWithLifecycle()
 
+                AppLockGate(
+                    enabled = settings.biometricLock,
+                    onDisable = { viewModel.settingsStore.update { it.copy(biometricLock = false) } },
+                ) {
                 HermesApp(
                     onFinish = { finish() },
                     state = state,
@@ -848,6 +853,7 @@ class MainActivity : ComponentActivity() {
                     onEnterAssistantMode = ::enterAssistantMode,
                     onMakeDefaultAssistant = ::makeDefaultAssistant,
                 )
+                }
               }
             }
         }
