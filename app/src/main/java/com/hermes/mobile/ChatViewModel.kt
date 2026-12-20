@@ -385,6 +385,13 @@ fun interventionNotice(kind: InterventionKind, status: String): String = when {
         tr("Talimat iletilemedi ($status)", "Instruction could not be sent ($status)")
 }
 
+data class PendingIncomingShare(
+    val items: List<com.hermes.mobile.data.StagedIncomingItem> = emptyList(),
+    val sharedText: String? = null,
+    val fileNote: String? = null,
+    val suggestedTitle: String = "",
+)
+
 /**
  * `/api/ws` JSON-RPC üzerinden canlı sohbet.
  *
@@ -461,6 +468,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     val shareTargetVisible: StateFlow<Boolean> = _shareTargetVisible.asStateFlow()
 
     /**
+     * Evrensel paylaşım / Birlikte Aç bekleyen çoklu dosya + görsel + metin paketi (v9.0.3).
+     * Açık oturumu ezmeden önce kullanıcıya "Yeni Başlık Aç" veya "Açık/Mevcut Oturuma Ekle"
+     * seçimi sunar.
+     */
+    private val _pendingIncomingShare = MutableStateFlow<PendingIncomingShare?>(null)
+    val pendingIncomingShare: StateFlow<PendingIncomingShare?> = _pendingIncomingShare.asStateFlow()
+
+    /** Yeni oluşturulan veya başlıksız gönderilen dosya/resim oturumlarını sunucuda da adlandırmak için geri çağrı. */
+    var onAutoTitleSession: ((sessionId: String, title: String) -> Unit)? = null
+
+    /**
      * Paylaşım niyeti sonucunda hedef seçim ekranını açar.
      *
      * [sessionId] == null ise "Yeni konu" seçildi; oturum kimliği verilirse o
@@ -502,7 +520,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * yüklenmez, metin taslağa DÜŞMEZ; yalnız staging kopyaları silinir ve
      * ekran kapanır. İptal, yüklemenin tersi bir niyettir.
      */
-    fun cancelPendingShare() = settleShareIntent(applyUpload = false)
+    fun cancelPendingShare() {
+        _pendingIncomingShare.value?.items?.forEach { item ->
+            runCatching { java.io.File(item.stagedPath).delete() }
+        }
+        _pendingIncomingShare.value = null
+        settleShareIntent(applyUpload = false)
+    }
 
     private fun settleShareIntent(applyUpload: Boolean) {
         val plan = _pendingSharePlan.value
@@ -614,9 +638,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Dış uygulamadan (WhatsApp tekli/çoklu paylaşım, Birlikte Aç, UYAP vb.) gelen dosya grubu ve
-     * metni yeni bir sohbette atomik olarak karşılar; `SaveableStateProvider` taslak yarışını önlemek
-     * için yeni oturum bağlandıktan sonra metni kompozitöre yazar.
+     * Dış uygulamadan (Galeri, WhatsApp tekli/çoklu paylaşım, Birlikte Aç, UYAP, Dosyalar vb.)
+     * gelen her türlü dosya, görsel ve metni mevcut açık oturumu EZMEDEN önce `ShareTargetScreen`
+     * üzerinde karşılar: kullanıcı isterse yeni bir başlık adı vererek yeni konu açar, isterse
+     * şu an açık oturuma ya da mevcut bir oturuma ekler.
      */
     fun ingestIncomingShare(
         sharedText: String?,
@@ -625,23 +650,185 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         batchItems: List<com.hermes.mobile.data.StagedIncomingItem>?,
     ) {
         viewModelScope.launch {
-            newSession()
-            requestOpenChat()
-            when {
-                !batchItems.isNullOrEmpty() -> attachStagedItems(batchItems)
-                !singleStagedPath.isNullOrBlank() || !sharedFileNote.isNullOrBlank() -> {
-                    pickShareTarget(
-                        sessionId = null,
-                        sharedText = null,
-                        sharedFile = sharedFileNote,
-                        stagedPath = singleStagedPath,
-                    )
-                    consumePendingShare()
+            val maxStreamBytes = 100L * 1024L * 1024L
+            val resolvedItems: List<com.hermes.mobile.data.StagedIncomingItem> = when {
+                !batchItems.isNullOrEmpty() -> batchItems
+                !singleStagedPath.isNullOrBlank() -> {
+                    val f = java.io.File(singleStagedPath)
+                    if (!f.isFile || f.length() <= 0L || f.length() > maxStreamBytes) {
+                        runCatching { f.delete() }
+                        _shareWarning.value = tr(
+                            "Dosya okunamadı veya 100 MB sınırını aşıyor: ",
+                            "Could not read file or exceeds 100 MB: ",
+                        ) + (sharedFileNote ?: f.name)
+                        emptyList()
+                    } else {
+                        val inspected = withContext(Dispatchers.IO) {
+                            com.hermes.mobile.data.IncomingDocumentInspector.inspect(
+                                file = f,
+                                rawDisplayName = sharedFileNote?.substringBefore(" (") ?: f.name,
+                                declaredMime = null,
+                            )
+                        }
+                        listOf(
+                            com.hermes.mobile.data.StagedIncomingItem(
+                                stagedPath = inspected.file.absolutePath,
+                                displayName = inspected.displayName,
+                                mimeType = inspected.mimeType,
+                                sizeBytes = inspected.sizeBytes,
+                                isVisionImage = com.hermes.mobile.data.IncomingDocumentInspector.shouldAttachAsVisionImage(inspected),
+                                contextHint = inspected.contextHint,
+                            )
+                        )
+                    }
+                }
+                else -> {
+                    if (!sharedFileNote.isNullOrBlank()) {
+                        _shareWarning.value = tr(
+                            "Dosya okunamadı ve yüklenemedi: ",
+                            "Could not read file, not uploaded: ",
+                        ) + sharedFileNote
+                    }
+                    emptyList()
                 }
             }
-            if (!sharedText.isNullOrBlank()) {
-                newSessionJob?.join()
-                shareText(sharedText)
+
+            if (resolvedItems.isEmpty() && sharedText.isNullOrBlank()) {
+                return@launch
+            }
+
+            // Önceki tüketilmemiş geçici paylaşım kopyası varsa sızıntı olmasın
+            val newPaths = resolvedItems.map { it.stagedPath }.toSet()
+            _pendingIncomingShare.value?.items?.forEach { old ->
+                if (old.stagedPath !in newPaths) {
+                    runCatching { java.io.File(old.stagedPath).delete() }
+                }
+            }
+
+            val suggested = com.hermes.mobile.ui.SmartSessionTitle.suggestTitleForIncomingShare(
+                items = resolvedItems,
+                sharedText = sharedText,
+            )
+            _pendingIncomingShare.value = PendingIncomingShare(
+                items = resolvedItems,
+                sharedText = sharedText,
+                fileNote = sharedFileNote ?: resolvedItems.firstOrNull()?.displayName,
+                suggestedTitle = suggested,
+            )
+            _pendingShareText.value = sharedText
+            _pendingShareFile.value = sharedFileNote ?: resolvedItems.firstOrNull()?.displayName
+            _pendingSharePlan.value = ShareUploadPlan.None
+            pendingStagedPath = null
+            _shareTargetVisible.value = true
+        }
+    }
+
+    /**
+     * `ShareTargetScreen` → "✨ Yeni Başlık Aç":
+     * Kullanıcının verdiği (veya önerilen) başlıkla yepyeni bir oturum kurar, paylaşılan tüm
+     * görsel/dosyaları yeni oturuma iliştirir, sunucu başlığını kaydeder ve seçime göre ya
+     * taslakta hazır bekletir ya da anında gönderir.
+     */
+    fun confirmIncomingShareAsNewTopic(
+        customTitle: String,
+        promptNote: String?,
+        sendImmediately: Boolean = false,
+        workspaceCwd: String? = null,
+        onSessionCreatedWithTitle: (sessionId: String, title: String) -> Unit = { _, _ -> },
+    ) {
+        val incoming = _pendingIncomingShare.value
+        val legacyPlan = _pendingSharePlan.value
+        val fallbackNote = promptNote ?: incoming?.sharedText ?: _pendingShareText.value
+        val items = incoming?.items.orEmpty()
+        val effectiveTitle = customTitle.trim().ifBlank {
+            incoming?.suggestedTitle?.takeIf { it.isNotBlank() }
+                ?: com.hermes.mobile.ui.SmartSessionTitle.suggestTitleForIncomingShare(items, fallbackNote)
+        }
+
+        _pendingIncomingShare.value = null
+        _pendingSharePlan.value = ShareUploadPlan.None
+        pendingStagedPath = null
+        _pendingShareText.value = null
+        _pendingShareFile.value = null
+        _pendingShareSession.value = null
+        _shareTargetVisible.value = false
+
+        pendingProjectCwd = workspaceCwd?.trim()?.takeIf { it.isNotBlank() }
+        newSession(
+            onSessionCreated = { newSid ->
+                onSessionCreatedWithTitle(newSid, effectiveTitle)
+                onAutoTitleSession?.invoke(newSid, effectiveTitle)
+            }
+        )
+        _state.update { it.copy(topic = effectiveTitle) }
+        requestOpenChat()
+
+        viewModelScope.launch {
+            if (items.isNotEmpty()) {
+                attachStagedItems(items)
+            } else if (legacyPlan is ShareUploadPlan.Upload) {
+                attachShareFile(legacyPlan)
+            }
+            newSessionJob?.join()
+            val cleanNote = fallbackNote?.trim().orEmpty()
+            if (sendImmediately) {
+                send(cleanNote)
+            } else if (cleanNote.isNotEmpty()) {
+                shareText(cleanNote)
+            }
+        }
+    }
+
+    /**
+     * `ShareTargetScreen` → "💬 Açık veya Mevcut Bir Oturuma Ekle":
+     * Hedef oturum zaten ekranda açıksa geçmişini/eklerini SIFIRLAMADAN doğrudan üstüne ekler;
+     * farklı bir oturumsa önce o oturumu yükler, ardından görsel/dosyaları iliştirir.
+     */
+    fun confirmIncomingShareToExistingSession(
+        targetLiveId: String,
+        targetDbId: String,
+        targetTitle: String,
+        promptNote: String?,
+        sendImmediately: Boolean = false,
+    ) {
+        val incoming = _pendingIncomingShare.value
+        val legacyPlan = _pendingSharePlan.value
+        val fallbackNote = promptNote ?: incoming?.sharedText ?: _pendingShareText.value
+        val items = incoming?.items.orEmpty()
+
+        _pendingIncomingShare.value = null
+        _pendingSharePlan.value = ShareUploadPlan.None
+        pendingStagedPath = null
+        _pendingShareText.value = null
+        _pendingShareFile.value = null
+        _pendingShareSession.value = null
+        _shareTargetVisible.value = false
+
+        val cur = _state.value
+        val isAlreadyOpen =
+            (targetLiveId.isNotBlank() && (cur.sessionId == targetLiveId || cur.storedSessionId == targetLiveId)) ||
+                (targetDbId.isNotBlank() && (cur.storedSessionId == targetDbId || cur.sessionId == targetDbId))
+
+        requestOpenChat()
+        viewModelScope.launch {
+            if (!isAlreadyOpen && (targetLiveId.isNotBlank() || targetDbId.isNotBlank())) {
+                continueSession(
+                    liveId = targetLiveId.ifBlank { targetDbId },
+                    dbId = targetDbId.ifBlank { targetLiveId },
+                    title = targetTitle,
+                )
+                sessionLoadJob?.join()
+            }
+            if (items.isNotEmpty()) {
+                attachStagedItems(items)
+            } else if (legacyPlan is ShareUploadPlan.Upload) {
+                attachShareFile(legacyPlan)
+            }
+            val cleanNote = fallbackNote?.trim().orEmpty()
+            if (sendImmediately) {
+                send(cleanNote)
+            } else if (cleanNote.isNotEmpty()) {
+                shareText(cleanNote)
             }
         }
     }
@@ -1739,9 +1926,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     "📂 Gönderilen Dosya Klasörü: $dir (${fileLines.size} dosya)"
                 }
                 val fileNote = (listOfNotNull(folderHeader) + fileLines).joinToString("\n")
-                val combinedPrompt = listOf(fileNote, body).filter { it.isNotBlank() }.joinToString("\n\n")
+                // Kullanıcının gerçek mesajı ÖNCE yazılır ki sunucu otomatik başlığı ve önizlemeler
+                // klasör tesisat satırını (`📂 Gönderilen Dosya Klasörü:...`) başlık sanmasın.
+                val combinedPrompt = listOf(body, fileNote).filter { it.isNotBlank() }.joinToString("\n\n")
                 val prompt = combinedPrompt.ifBlank {
                     tr("Ekli görseli/belgeyi incele ve özetle.", "Inspect and summarize the attached media/document.")
+                }
+                if (ready.isNotEmpty() && com.hermes.mobile.ui.SmartSessionTitle.isGeneric(_state.value.topic)) {
+                    val syntheticItems = ready.map { att ->
+                        com.hermes.mobile.data.StagedIncomingItem(
+                            stagedPath = att.localPath.orEmpty(),
+                            displayName = att.label,
+                            mimeType = att.mime,
+                            sizeBytes = att.sizeBytes,
+                            isVisionImage = att.kind == AttachmentKind.Image,
+                            contextHint = att.contextHint,
+                        )
+                    }
+                    val autoTitle = com.hermes.mobile.ui.SmartSessionTitle.suggestTitleForIncomingShare(
+                        items = syntheticItems,
+                        sharedText = body.takeIf { it.isNotBlank() },
+                    )
+                    if (!com.hermes.mobile.ui.SmartSessionTitle.isGeneric(autoTitle)) {
+                        _state.update { st ->
+                            if (com.hermes.mobile.ui.SmartSessionTitle.isGeneric(st.topic)) st.copy(topic = autoTitle) else st
+                        }
+                        onAutoTitleSession?.invoke(gw.storedSessionId(sid), autoTitle)
+                    }
                 }
                 submitConversationPrompt(gw, sid, prompt)
                 archiveSentPhotos(gw, sid, prompt, ready)
@@ -3528,7 +3739,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (profile == null) return
         // Üretim sürerken soketi yeniden açmak yanıtı koparır: yeni sohbet
         // ekranı temiz kalır, gerçek oturum ilk gönderimde kurulur.
-        if (wasBusy) return
+        if (wasBusy && gw.connection.value !is ConnectionState.Open) return
         newSessionJob = viewModelScope.launch {
             val started = System.currentTimeMillis()
             try {

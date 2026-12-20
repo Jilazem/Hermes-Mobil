@@ -170,14 +170,23 @@ fun sessionTopic(
     flags.renames[session.id]?.takeIf { it.isNotBlank() }?.let {
         return SessionTopic(it, TopicKind.Rename)
     }
-    session.serverTitle?.takeIf { meaningfulTopic(it, session.id) }?.let {
-        return SessionTopic(it.trim(), TopicKind.ServerTitle)
+    session.serverTitle?.takeIf { meaningfulTopic(it, session.id) }?.let { rawServer ->
+        val humanized = SmartSessionTitle.humanizeIfCryptic(rawServer, session.preview) ?: rawServer.trim()
+        return SessionTopic(humanized, TopicKind.ServerTitle)
     }
-    session.displayName?.takeIf { meaningfulTopic(it, session.id) }?.let {
-        return SessionTopic(it.trim(), TopicKind.GatewayTitle)
+    session.displayName?.takeIf { meaningfulTopic(it, session.id) }?.let { rawDisplay ->
+        val humanized = SmartSessionTitle.humanizeIfCryptic(rawDisplay, session.preview) ?: rawDisplay.trim()
+        return SessionTopic(humanized, TopicKind.GatewayTitle)
     }
-    topicFromPreview(session.preview).takeIf { it.isNotBlank() }?.let {
-        return SessionTopic(it, TopicKind.Preview)
+    val rawPrev = session.preview?.trim().orEmpty()
+    val previewCandidate = if (rawPrev.isNotEmpty() && SmartSessionTitle.isCrypticTitle(rawPrev.lineSequence().firstOrNull())) {
+        SmartSessionTitle.humanizeIfCryptic(rawPrev.lineSequence().firstOrNull(), rawPrev)
+            ?: topicFromPreview(session.preview).takeIf { it.isNotBlank() }
+    } else {
+        topicFromPreview(session.preview).takeIf { it.isNotBlank() }
+    }
+    if (!previewCandidate.isNullOrBlank()) {
+        return SessionTopic(previewCandidate, TopicKind.Preview)
     }
     CRON_SESSION_ID.find(session.id)?.groupValues?.get(1)
         ?.let { hash -> cronNames[hash]?.takeIf { it.isNotBlank() } }

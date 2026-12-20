@@ -355,9 +355,9 @@
             </intent-filter>
         </activity>
 
-        <!-- Birlikte Aç (ACTION_VIEW) vekili: WhatsApp / Dosyalar / UYAP içinden bir belgeye
-             (.udf, .pdf, .docx, .xlsx, .tif, .zip, .txt vb.) dokunulduğunda "Hermes ile İncele"
-             seçeneği olarak doğrudan Hermes'e alır. -->
+        <!-- Birlikte Aç (ACTION_VIEW) vekili: WhatsApp / Galeri / Dosyalar / UYAP içinden bir dosyaya
+             (görsel, .udf, .pdf, .docx, .xlsx, ses, video, .zip, .txt vb.) dokunulduğunda "Hermes ile İncele"
+             seçeneği olarak doğrudan Hermes hedef seçim ekranına alır. -->
         <activity
             android:name=".DocumentViewProxyActivity"
             android:label="Hermes ile İncele"
@@ -370,6 +370,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="content" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="video/*" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="application/udf" />
                 <data android:mimeType="application/x-udf" />
@@ -412,7 +415,10 @@
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="*/*" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
         <service android:name=".data.MacroMonitorService" android:exported="false" android:foregroundServiceType="specialUse">

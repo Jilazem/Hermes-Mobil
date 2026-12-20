@@ -129,6 +129,7 @@ fun HomeFeedScreen(
     onArchive: (DrawerRow) -> Unit,
     onCzip: (DrawerRow) -> Unit,
     onRename: (DrawerRow, String) -> Unit = { _, _ -> },
+    onAutoName: (DrawerRow) -> Unit = {},
     onDelete: (DrawerRow) -> Unit = {},
     loadError: String? = null,
     onOpenWeb: (() -> Unit)? = null,
@@ -586,6 +587,7 @@ fun HomeFeedScreen(
                                     onArchive = { onArchive(row) },
                                     onCzip = { onCzip(row) },
                                     onRename = { title -> onRename(row, title) },
+                                    onAutoName = { onAutoName(row) },
                                     onDelete = { onDelete(row) },
                                     onAssignProject = {
                                         assignDialogTarget = listOf(sid) to displayLabel(row.title)
@@ -1007,6 +1009,7 @@ private fun TopicCard(
     onArchive: () -> Unit,
     onCzip: () -> Unit,
     onRename: (String) -> Unit = {},
+    onAutoName: () -> Unit = {},
     onDelete: () -> Unit = {},
     onAssignProject: () -> Unit = {},
     onAssignChildProject: (DrawerRow) -> Unit = {},
@@ -1018,7 +1021,7 @@ private fun TopicCard(
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
-    TopicRenameDeleteDialogs(row.title, renaming, deleting, { renaming = false }, { deleting = false }, onRename, onDelete)
+    TopicRenameDeleteDialogs(row.title, renaming, deleting, { renaming = false }, { deleting = false }, onRename, onDelete, onAutoName)
     val en = S.lang == Lang.EN
 
     Box {
@@ -1140,6 +1143,10 @@ private fun TopicCard(
                 text = { Text(S.t2("Czip ile yeni oturumda sürdür", "Continue in new session with czip")) },
                 leadingIcon = { Icon(Icons.Default.Compress, null) },
                 onClick = { menu = false; onCzip() },
+            )
+            DropdownMenuItem(
+                text = { Text(S.t2("✨ İçerikten otomatik adlandır", "✨ Auto-name from content")) },
+                onClick = { menu = false; onAutoName() },
             )
             DropdownMenuItem(
                 text = { Text(S.t2("Yeniden adlandır", "Rename")) },
@@ -1303,6 +1310,7 @@ private fun StreamItemCard(
     onArchive: () -> Unit,
     onCzip: () -> Unit,
     onRename: (String) -> Unit = {},
+    onAutoName: () -> Unit = {},
     onDelete: () -> Unit = {},
     onAssignProject: () -> Unit = {},
     projectName: String? = null,
@@ -1313,7 +1321,7 @@ private fun StreamItemCard(
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
-    TopicRenameDeleteDialogs(row.title, renaming, deleting, { renaming = false }, { deleting = false }, onRename, onDelete)
+    TopicRenameDeleteDialogs(row.title, renaming, deleting, { renaming = false }, { deleting = false }, onRename, onDelete, onAutoName)
     val en = S.lang == Lang.EN
 
     Box {
@@ -1435,6 +1443,10 @@ private fun StreamItemCard(
                 text = { Text(S.t2("Czip ile yeni oturumda sürdür", "Continue in new session with czip")) },
                 leadingIcon = { Icon(Icons.Default.Compress, null) },
                 onClick = { menu = false; onCzip() },
+            )
+            DropdownMenuItem(
+                text = { Text(S.t2("✨ İçerikten otomatik adlandır", "✨ Auto-name from content")) },
+                onClick = { menu = false; onAutoName() },
             )
             DropdownMenuItem(
                 text = { Text(S.t2("Yeniden adlandır", "Rename")) },
@@ -1654,6 +1666,7 @@ private fun TopicRenameDeleteDialogs(
     closeDelete: () -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
+    onAutoName: (() -> Unit)? = null,
 ) {
     if (renaming) {
         var text by remember(title) { mutableStateOf(displayLabel(title)) }
@@ -1661,7 +1674,19 @@ private fun TopicRenameDeleteDialogs(
             onDismissRequest = closeRename,
             title = { Text(S.t2("Yeniden adlandır", "Rename")) },
             text = {
-                OutlinedTextField(text, { text = it.take(60) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(text, { text = it.take(60) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (onAutoName != null) {
+                        TextButton(
+                            onClick = {
+                                onAutoName()
+                                closeRename()
+                            },
+                        ) {
+                            Text(S.t2("✨ İçerikten otomatik adlandır", "✨ Auto-name from content"))
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(enabled = text.isNotBlank(), onClick = { onRename(text.trim()); closeRename() }) { Text(S.t2("Kaydet", "Save")) }

@@ -777,6 +777,11 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                    chatViewModel.onAutoTitleSession = { sid, autoTitle ->
+                        if (sid.isNotBlank() && autoTitle.isNotBlank()) {
+                            viewModel.renameSession(sid, autoTitle)
+                        }
+                    }
                     chatViewModel.onModelBroken = { key ->
                         viewModel.settingsStore.update {
                             it.copy(brokenModels = it.brokenModels + key)
@@ -1186,10 +1191,11 @@ private fun HermesApp(
     }
     val shizukuState by chatViewModel.shizuku.state.collectAsStateWithLifecycle()
     val sharedText by chatViewModel.sharedText.collectAsStateWithLifecycle()
-    // Paylaşım hedefi seçim ekranı (ShareProxyActivity'den gelir).
+    // Paylaşım hedefi seçim ekranı (ShareProxyActivity / DocumentViewProxyActivity'den gelir).
     val shareTargetVisible by chatViewModel.shareTargetVisible.collectAsStateWithLifecycle()
     val shareTextSnippet by chatViewModel.pendingShareText.collectAsStateWithLifecycle()
     val shareFileNote by chatViewModel.pendingShareFile.collectAsStateWithLifecycle()
+    val pendingIncomingShare by chatViewModel.pendingIncomingShare.collectAsStateWithLifecycle()
 
     // Paylaşım geldiğinde hangi sekmede olursak olalım sohbete geç.
     val openChatRequest by chatViewModel.openChatRequest.collectAsStateWithLifecycle()
@@ -1652,35 +1658,158 @@ private fun HermesApp(
             } else if (detail != null) {
                 SessionDetailScreen(detail, onBack = viewModel::closeSession)
             } else if (shareTargetVisible) {
-                ShareTargetScreen(
-                    textSnippet = shareTextSnippet,
-                    fileNote = shareFileNote,
-                    recentSessions = state.sessions.take(10),
-                    titleOf = { s -> readableTitle(s, state.flags, state.cronNames) },
-                    onNewTopic = {
-                        chatViewModel.pickShareTarget(
-                            sessionId = null,
-                            sharedText = shareTextSnippet,
-                            sharedFile = shareFileNote,
+                val projectNameMap = remember(projects) { projects.associate { it.id to it.name } }
+                val currentOpenTarget = remember(
+                    chat.sessionId,
+                    chat.storedSessionId,
+                    chat.topic,
+                    chat.agentBusy,
+                    chat.sending,
+                    drawerAllRows,
+                    projects,
+                    sessionProjectMap,
+                    restById,
+                ) {
+                    val liveSid = chat.sessionId?.takeIf { it.isNotBlank() }.orEmpty()
+                    val dbSid = chat.storedSessionId?.takeIf { it.isNotBlank() }.orEmpty()
+                    if (liveSid.isEmpty() && dbSid.isEmpty()) {
+                        null
+                    } else {
+                        val matchedRow = drawerAllRows.firstOrNull { r ->
+                            (liveSid.isNotEmpty() && (r.liveId == liveSid || r.dbId == liveSid)) ||
+                                (dbSid.isNotEmpty() && (r.dbId == dbSid || r.liveId == dbSid))
+                        }
+                        val resolvedTitle = matchedRow?.title?.takeIf { it.isNotBlank() }
+                            ?: chat.topic.takeIf { it.isNotBlank() }
+                            ?: "Açık Sohbet"
+                        val cwd = (restById[dbSid] ?: restById[liveSid])?.cwd
+                        val pLabel = ProjectRepository.badgeLabelForSession(
+                            sessionKeys = listOfNotNull(
+                                dbSid.takeIf { it.isNotEmpty() },
+                                liveSid.takeIf { it.isNotEmpty() },
+                                matchedRow?.key,
+                            ),
+                            sessionCwd = cwd,
+                            sessionMap = sessionProjectMap,
+                            projects = projects,
+                            projectNameById = projectNameMap,
                         )
-                        chatViewModel.consumePendingShare()
+                        com.hermes.mobile.ui.OpenSessionShareTarget(
+                            liveId = liveSid.ifBlank { dbSid },
+                            dbId = dbSid.ifBlank { liveSid },
+                            title = resolvedTitle,
+                            busy = chat.agentBusy || chat.sending || (matchedRow?.working == true),
+                            projectName = pLabel,
+                        )
+                    }
+                }
+
+                ShareTargetScreen(
+                    textSnippet = pendingIncomingShare?.sharedText ?: shareTextSnippet,
+                    fileNote = pendingIncomingShare?.fileNote ?: shareFileNote,
+                    recentSessions = state.sessions.take(25),
+                    titleOf = { s -> readableTitle(s, state.flags, state.cronNames) },
+                    incomingItems = pendingIncomingShare?.items.orEmpty(),
+                    suggestedTitle = pendingIncomingShare?.suggestedTitle.orEmpty(),
+                    currentOpenSession = currentOpenTarget,
+                    candidateRows = drawerAllRows,
+                    projects = projects,
+                    defaultProjectId = selectedProjectId,
+                    projectNameOfRow = { row ->
+                        val cwd = (restById[row.dbId] ?: restById[row.liveId])?.cwd
+                        ProjectRepository.badgeLabelForSession(
+                            sessionKeys = listOf(row.dbId, row.liveId, row.key),
+                            sessionCwd = cwd,
+                            sessionMap = sessionProjectMap,
+                            projects = projects,
+                            projectNameById = projectNameMap,
+                        )
+                    },
+                    busyOfRow = { row ->
+                        row.working || (currentOpenTarget != null &&
+                            (row.liveId == currentOpenTarget.liveId || row.dbId == currentOpenTarget.dbId) &&
+                            currentOpenTarget.busy)
+                    },
+                    onCreateTitledTopic = { customTitle, promptNote, chosenPid, sendNow ->
+                        val chosenProj = chosenPid?.let { pid -> projects.firstOrNull { it.id == pid } }
+                        var targetCwd: String? = null
+                        if (chosenProj != null) {
+                            val ctx = ProjectRepository.contextFor(chosenProj, projects)
+                            targetCwd = ctx.workspacePath.takeIf { it.isNotBlank() }
+                            if (ctx.defaultProfile.isNotBlank()) {
+                                chatViewModel.selectedProfileValue = ctx.defaultProfile
+                            }
+                            if (ctx.defaultModel.contains('/')) {
+                                val parts = ctx.defaultModel.split('/', limit = 2)
+                                chatViewModel.selectModel(parts[0], parts[1])
+                            }
+                        }
+                        activeNewChatTargetId = chosenPid
+                        tab = Tab.Chat
+                        showHome = false
+                        chatViewModel.confirmIncomingShareAsNewTopic(
+                            customTitle = customTitle,
+                            promptNote = promptNote,
+                            sendImmediately = sendNow,
+                            workspaceCwd = targetCwd,
+                            onSessionCreatedWithTitle = { newSid, finalTitle ->
+                                if (chosenPid != null) {
+                                    projectScope.launch {
+                                        projectRepo.assignSession(newSid, chosenPid)
+                                        chatViewModel.syncProjectMembershipToGateway(newSid, chosenPid)
+                                        if (activeNewChatTargetId == chosenPid) activeNewChatTargetId = null
+                                    }
+                                }
+                                viewModel.renameSession(newSid, finalTitle)
+                            },
+                        )
+                    },
+                    onAppendToOpenSession = { promptNote, sendNow ->
+                        val open = currentOpenTarget
+                        if (open != null) {
+                            tab = Tab.Chat
+                            showHome = false
+                            chatViewModel.confirmIncomingShareToExistingSession(
+                                targetLiveId = open.liveId,
+                                targetDbId = open.dbId,
+                                targetTitle = open.title,
+                                promptNote = promptNote,
+                                sendImmediately = sendNow,
+                            )
+                        }
+                    },
+                    onPickDrawerRow = { row, promptNote, sendNow ->
+                        activeNewChatTargetId = null
+                        tab = Tab.Chat
+                        showHome = false
+                        chatViewModel.confirmIncomingShareToExistingSession(
+                            targetLiveId = row.liveId.ifBlank { row.dbId },
+                            targetDbId = row.dbId.ifBlank { row.liveId },
+                            targetTitle = row.title,
+                            promptNote = promptNote,
+                            sendImmediately = sendNow,
+                        )
+                    },
+                    onNewTopic = {
+                        tab = Tab.Chat
+                        showHome = false
+                        chatViewModel.confirmIncomingShareAsNewTopic(
+                            customTitle = pendingIncomingShare?.suggestedTitle.orEmpty(),
+                            promptNote = pendingIncomingShare?.sharedText ?: shareTextSnippet,
+                            sendImmediately = false,
+                        )
                     },
                     onPickSession = { s ->
-                        // Sıra kritik (HIGH-1): continueSession ChatState'i
-                        // sıfırlıyor (attachments dahil) — önce bağlan, sonra
-                        // paylaşımı tüket ki yük çipi silinmesin.
-                        chatViewModel.continueSession(
-                            liveId = s.id,
-                            dbId = s.id,
-                            // FR-001: okunabilir başlık; ham id yedek olarak bile geçmez.
-                            title = readableTitle(s, state.flags, state.cronNames),
+                        val title = readableTitle(s, state.flags, state.cronNames)
+                        tab = Tab.Chat
+                        showHome = false
+                        chatViewModel.confirmIncomingShareToExistingSession(
+                            targetLiveId = s.id,
+                            targetDbId = s.id,
+                            targetTitle = title,
+                            promptNote = pendingIncomingShare?.sharedText ?: shareTextSnippet,
+                            sendImmediately = false,
                         )
-                        chatViewModel.pickShareTarget(
-                            sessionId = s.id,
-                            sharedText = shareTextSnippet,
-                            sharedFile = shareFileNote,
-                        )
-                        chatViewModel.consumePendingShare()
                     },
                     onCancel = chatViewModel::cancelPendingShare,
                 )
@@ -1805,6 +1934,16 @@ private fun HermesApp(
                                 showHome = false
                             },
                             onRename = { row, title -> viewModel.renameSession(row.dbId.ifBlank { row.liveId }, title) },
+                            onAutoName = { row ->
+                                val sid = row.dbId.ifBlank { row.liveId }
+                                viewModel.autoNameSessionFromContent(sid, row.title) { resolvedTitle ->
+                                    android.widget.Toast.makeText(
+                                        toastContext,
+                                        "✨ Başlık güncellendi: $resolvedTitle",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
                             onDelete = { row -> viewModel.deleteSession(row.dbId.ifBlank { row.liveId }) },
                             onOpenWeb = { appContext.startActivity(HermesWebAppActivity.intent(appContext)) },
                             projects = projects,

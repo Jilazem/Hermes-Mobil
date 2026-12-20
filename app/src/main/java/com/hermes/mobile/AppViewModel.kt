@@ -337,6 +337,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Oturumun gerçek mesaj geçmişini (`user` + `assistant`) sunucudan okuyup içerik odaklı
+     * Türkçe bir başlık üretir ve hem telefona hem Mac sunucusuna kaydeder.
+     */
+    fun autoNameSessionFromContent(
+        sessionId: String,
+        fallbackTitle: String = "",
+        onResolved: (String) -> Unit = {},
+    ) {
+        if (sessionId.isBlank()) return
+        val profile = _state.value.active
+        if (profile == null || profile.token.isBlank()) {
+            val localGuess = com.hermes.mobile.ui.SmartSessionTitle.humanizeIfCryptic(fallbackTitle, null)
+                ?: fallbackTitle.ifBlank { "Sohbet" }
+            renameSession(sessionId, localGuess)
+            onResolved(localGuess)
+            return
+        }
+        viewModelScope.launch {
+            val msgs = runCatching { HermesClient(profile).sessionMessages(sessionId) }.getOrDefault(emptyList())
+            val generated = com.hermes.mobile.ui.SmartSessionTitle.summarizeTitleFromMessages(
+                messages = msgs,
+                fallbackTitle = fallbackTitle,
+            ).trim().take(60)
+            if (generated.isNotBlank()) {
+                renameSession(sessionId, generated)
+                onResolved(generated)
+            }
+        }
+    }
+
+    /**
      * K10c — onaylı sohbet silme. Önce sunucudaki oturum kaydı silinir
      * (DELETE /api/sessions/{id}); başarılıysa id'ye ait tüm yerel bayraklar
      * da temizlenir ve liste tazelenir. Sunucuya ulaşılamazsa eski davranış —

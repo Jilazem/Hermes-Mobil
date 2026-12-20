@@ -56,7 +56,8 @@ private val TOOL_MARKERS = listOf(
     "\"stderr\":",
     "traceback (most recent call last)",
     "=== eslesme",
-    "len ",
+    "=== esblesme",
+    " len ",
 )
 
 /** Markdown süsleri — önizlemede düz metin istenir. */
@@ -85,13 +86,26 @@ fun isMachineNoise(raw: String?): Boolean {
     return false
 }
 
-/** Satır düzeyi gürültü: JSON anahtar-değer, çit, yalnız noktalama. */
+/** Dahili dosya/görsel ekleme ve köprü üst-bilgi satırları — önizleme veya başlık olmamalı. */
+private val ATTACHMENT_PLUMBING_PREFIXES = listOf(
+    "📂 gönderilen dosya klasörü:",
+    "ek dosya:",
+    "[czip bağlantısı]",
+    "[🌿 alt dal",
+)
+
+private val INLINE_FILE_REF_REGEX = Regex("""@(?:image|file):[^\s]+""")
+
+/** Satır düzeyi gürültü: JSON anahtar-değer, çit, yalnız noktalama, ek dosya yolu tesisatı. */
 private fun isNoiseLine(line: String): Boolean {
     val t = line.trim()
     if (t.isEmpty()) return true
     if (isFenceLine(t)) return true
     if (JSON_START.containsMatchIn(t)) return true
-    if (SYSTEM_MARKERS.any { t.lowercase().contains(it) }) return true
+    val lower = t.lowercase()
+    if (SYSTEM_MARKERS.any { lower.contains(it) }) return true
+    if (ATTACHMENT_PLUMBING_PREFIXES.any { lower.startsWith(it) }) return true
+    if (lower.startsWith("@image:") || lower.startsWith("@file:")) return true
     if (t.length < 2) return true
     // Yalnız süs/noktalama satırı (ör. "---", "===", "•••").
     if (t.none { it.isLetterOrDigit() }) return true
@@ -101,9 +115,12 @@ private fun isNoiseLine(line: String): Boolean {
     return false
 }
 
-/** Markdown süslerini ve fazla boşluğu temizler. */
+/** Markdown süslerini, satır içi `@image:...`/`@file:...` yollarını ve fazla boşluğu temizler. */
 private fun plainLine(line: String): String =
-    line.replace(MD_LEAD, "").replace(Regex("""\s+"""), " ").trim()
+    line.replace(MD_LEAD, "")
+        .replace(INLINE_FILE_REF_REGEX, "")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
 
 /**
  * Metnin ilk ANLAMLI satırı (ham hâliyle gürültü kontrolü, süsleri soyulmuş
