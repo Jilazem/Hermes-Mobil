@@ -1085,8 +1085,9 @@ private fun HermesApp(
     // Tur-16: çekmece satırları — karar mantığı SessionDrawerLogic'te (testli).
     // Tur22 madde-4: 3. sekme (tab==2) = arşiv görünümü — showArchived sekmeden
     // gelir (drawerArchived state'i KULLANILMIYORDU, ölüydü: grep 0 set yeri).
+    val userBranchRecords by com.hermes.mobile.data.SessionBranchStore.recordsFlow.collectAsStateWithLifecycle()
     val drawerAllRows = remember(
-        state.sessions, live.sessions, state.flags, state.cronNames, drawerTab, chat.sessionId,
+        state.sessions, live.sessions, state.flags, state.cronNames, drawerTab, chat.sessionId, userBranchRecords,
     ) {
         drawerRows(
             sessions = state.sessions,
@@ -1863,6 +1864,73 @@ private fun HermesApp(
                                 showHome = false
                             },
                             cwdOf = { row -> restById[row.dbId]?.cwd ?: restById[row.liveId]?.cwd },
+                            onQuickCommand = { row, cmdText, kind, openChat ->
+                                val isBusyNow = row.working || (isOpenChat(row) && (chat.agentBusy || chat.sending))
+                                chatViewModel.dispatchQuickCommandToSession(
+                                    liveId = row.liveId,
+                                    dbId = row.dbId,
+                                    title = row.title,
+                                    commandText = cmdText,
+                                    isCurrentlyRunning = isBusyNow,
+                                    interventionKind = kind,
+                                    openInChat = openChat,
+                                ) { notice ->
+                                    android.widget.Toast.makeText(toastContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                    liveViewModel.refresh(quiet = true)
+                                    viewModel.refreshAll()
+                                }
+                                if (openChat) showHome = false
+                            },
+                            onCreateBranch = { parentRow, branchTitle, initialCmd, targetPid, openChat ->
+                                val targetProj = targetPid?.let { pid -> projects.firstOrNull { it.id == pid } }
+                                val wsCwd = targetProj?.let { ProjectRepository.contextFor(it, projects).workspacePath }
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: restById[parentRow.dbId]?.cwd
+                                    ?: restById[parentRow.liveId]?.cwd
+                                chatViewModel.createSubBranchFromSession(
+                                    parentLiveId = parentRow.liveId,
+                                    parentDbId = parentRow.dbId,
+                                    parentTitle = parentRow.title,
+                                    branchTitle = branchTitle,
+                                    initialCommand = initialCmd,
+                                    workspaceCwd = wsCwd,
+                                    projectIdForRecord = targetPid,
+                                    openInChat = openChat,
+                                ) { newSid, notice ->
+                                    if (newSid.isNotBlank() && !targetPid.isNullOrBlank()) {
+                                        projectScope.launch { projectRepo.assignSession(newSid, targetPid) }
+                                    }
+                                    android.widget.Toast.makeText(toastContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+                                    liveViewModel.refresh(quiet = true)
+                                    viewModel.refreshAll()
+                                }
+                                if (openChat) showHome = false
+                            },
+                            onStopSession = { row ->
+                                val liveObj = row.liveSession
+                                if (liveObj != null && !isOpenChat(row)) {
+                                    liveViewModel.interrupt(liveObj)
+                                } else {
+                                    chatViewModel.interruptSessionById(row.liveId.ifBlank { row.dbId }) { msg ->
+                                        android.widget.Toast.makeText(toastContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onAssignSessionsToProject = { sids, targetPid ->
+                                projectScope.launch {
+                                    sids.forEach { sid ->
+                                        if (targetPid == null) projectRepo.unassignSession(sid)
+                                        else projectRepo.assignSession(sid, targetPid)
+                                        chatViewModel.syncProjectMembershipToGateway(sid, targetPid)
+                                    }
+                                    val msg = if (targetPid == null) "Projeden çıkarıldı (${sids.size})"
+                                    else {
+                                        val pName = projects.firstOrNull { it.id == targetPid }?.name ?: "Proje"
+                                        "📁 $pName projesine atandı (${sids.size})"
+                                    }
+                                    android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            },
                         )
                     } else {
                         // Tur-16: sol ray KALDIRILDI — oturum değişimi soldan
@@ -2307,24 +2375,26 @@ private fun HermesApp(
             }
 
             assignSessionDialog?.let { (sid, title) ->
-                AssignSessionProjectDialog(
-                    sessionTitle = title,
+                com.hermes.mobile.ui.QuickAssignProjectDialog(
+                    titleSummary = title,
+                    sessionCount = 1,
                     projects = projects,
                     currentProjectId = sessionProjectMap[sid],
                     onAssign = { pid ->
                         projectScope.launch {
                             if (pid == null) projectRepo.unassignSession(sid)
                             else projectRepo.assignSession(sid, pid)
+                            chatViewModel.syncProjectMembershipToGateway(sid, pid)
                         }
                         assignSessionDialog = null
                     },
-                    onCreateNew = {
+                    onCreateNewProject = { dom ->
                         assignSessionDialog = null
-                        projectEditorState = Triple(
-                            if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain,
-                            null,
-                            null,
-                        )
+                        projectEditorState = Triple(dom, null, null)
+                    },
+                    onCreateSubProject = { rootProj ->
+                        assignSessionDialog = null
+                        projectEditorState = Triple(rootProj.domain, rootProj, null)
                     },
                     onDismiss = { assignSessionDialog = null },
                 )

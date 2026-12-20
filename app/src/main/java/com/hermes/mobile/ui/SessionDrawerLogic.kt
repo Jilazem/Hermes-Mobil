@@ -283,7 +283,10 @@ fun drawerRows(
     val childKeys = mutableSetOf<String>()
 
     sorted.forEach { row ->
+        val userBranchRec = com.hermes.mobile.data.SessionBranchStore.recordFor(row.dbId)
+            ?: com.hermes.mobile.data.SessionBranchStore.recordFor(row.liveId)
         val parent = row.parentId
+            ?: userBranchRec?.parentSessionId
             ?: bindings[row.dbId]
             ?: bindings[row.liveId]
             ?: sessionParentMap[row.dbId]
@@ -292,17 +295,18 @@ fun drawerRows(
             val parentRow = sorted.firstOrNull { it.dbId == parent || it.liveId == parent || it.key == parent }
             if (parentRow != null) {
                 childKeys.add(row.key)
-                val cleanChildTitle = if (SmartSessionTitle.isGeneric(row.title)) {
-                    SmartSessionTitle.deriveTitle(
+                val preferredBranchTitle = userBranchRec?.branchTitle?.takeIf { it.isNotBlank() }
+                val cleanChildTitle = when {
+                    preferredBranchTitle != null && SmartSessionTitle.isGeneric(row.title) -> preferredBranchTitle
+                    SmartSessionTitle.isGeneric(row.title) -> SmartSessionTitle.deriveTitle(
                         rawTitle = row.title,
                         preview = row.preview,
-                        isSubagent = true,
+                        isSubagent = userBranchRec == null,
                         subagentTarget = parentRow.title,
                         epochSeconds = row.epochSeconds,
                         sessionId = row.dbId.ifBlank { row.liveId },
                     )
-                } else {
-                    row.title
+                    else -> row.title
                 }
                 val childRow = row.copy(
                     title = cleanChildTitle,

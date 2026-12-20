@@ -54,12 +54,20 @@ class UyapTaskBridgeActivity : Activity() {
         val taskType = incoming.getStringExtra(UyapBridgeContract.EXTRA_TASK_TYPE)?.trim().orEmpty().ifBlank { "serbest" }
         val domain = incoming.getStringExtra(UyapBridgeContract.EXTRA_PROJECT_DOMAIN)?.trim().orEmpty().ifBlank { "Adliye" }
         val drivePath = incoming.getStringExtra(UyapBridgeContract.EXTRA_DRIVE_PATH)?.trim().orEmpty()
+        val rawCaseFolder = incoming.getStringExtra(UyapBridgeContract.EXTRA_CASE_FOLDER)?.trim().orEmpty()
+        val folderSlug = UyapBridgeContract.buildSafeFolderName(
+            caseFolder = rawCaseFolder,
+            mahkeme = mahkeme,
+            esasNo = esasNo,
+            title = title,
+            fallbackHint = taskType.ifBlank { "uyap_evrak" },
+        )
         val autoSend = incoming.getBooleanExtra(UyapBridgeContract.EXTRA_AUTO_SEND, true)
         val taskId = incoming.getStringExtra(UyapBridgeContract.EXTRA_TASK_ID)?.trim().orEmpty()
             .ifBlank { UUID.randomUUID().toString() }
 
         val uris = collectIncomingUris(incoming)
-        val stagedFiles = stageIncomingUris(uris)
+        val stagedFiles = stageIncomingUris(uris, folderSlug)
         if (prompt.isBlank() && stagedFiles.isEmpty()) {
             DiagLog.w("UyapBridge", "boş UYAP görevi atlandı")
             return
@@ -74,6 +82,7 @@ class UyapTaskBridgeActivity : Activity() {
             taskType = taskType,
             projectDomain = domain,
             drivePath = drivePath,
+            caseFolder = folderSlug,
             autoSend = autoSend,
             stagedFiles = stagedFiles,
         )
@@ -105,14 +114,18 @@ class UyapTaskBridgeActivity : Activity() {
         return out.take(UyapBridgeContract.MAX_ATTACHED_FILES)
     }
 
-    private fun stageIncomingUris(uris: List<Uri>): List<UyapStagedFile> {
+    private fun stageIncomingUris(uris: List<Uri>, folderSlug: String): List<UyapStagedFile> {
         if (uris.isEmpty()) return emptyList()
         val inbox = File(cacheDir, "uyap_bridge_inbox").apply { mkdirs() }
-        // Eski tek kullanımlık önbellek artıklarını temizle (1 saatten eski)
+        // Eski tek kullanımlık önbellek artıklarını temizle (1 saatten eski dosya ve klasörler)
         val cutoff = System.currentTimeMillis() - 3_600_000L
         inbox.listFiles()?.forEach { f ->
-            if (f.isFile && f.lastModified() < cutoff) runCatching { f.delete() }
+            if (f.lastModified() < cutoff) {
+                runCatching { if (f.isDirectory) f.deleteRecursively() else f.delete() }
+            }
         }
+        val taskDir = File(inbox, folderSlug).apply { mkdirs() }
+        val usedNames = HashSet<String>()
 
         val out = mutableListOf<UyapStagedFile>()
         for (uri in uris) {
@@ -123,8 +136,9 @@ class UyapTaskBridgeActivity : Activity() {
                     .trim('_', ' ', '.')
                     .ifBlank { "uyap_evrak_${out.size + 1}.bin" }
                     .take(110)
+                val uniqueName = deduplicateFileName(safeName, usedNames)
                 val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-                val dest = File(inbox, "${System.currentTimeMillis()}_${out.size}_$safeName")
+                val dest = File(taskDir, uniqueName)
                 var total = 0L
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { fos ->
@@ -146,7 +160,7 @@ class UyapTaskBridgeActivity : Activity() {
                 }
                 out += UyapStagedFile(
                     stagedPath = dest.absolutePath,
-                    name = safeName,
+                    name = uniqueName,
                     mimeType = mime,
                     sizeBytes = total,
                 )
@@ -155,6 +169,19 @@ class UyapTaskBridgeActivity : Activity() {
             }
         }
         return out
+    }
+
+    private fun deduplicateFileName(name: String, usedLower: MutableSet<String>): String {
+        if (usedLower.add(name.lowercase())) return name
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var n = 2
+        while (true) {
+            val candidate = "${stem}_$n$ext"
+            if (usedLower.add(candidate.lowercase())) return candidate
+            n++
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String =

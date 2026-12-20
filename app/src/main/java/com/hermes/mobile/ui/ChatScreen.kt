@@ -509,11 +509,86 @@ fun ChatScreen(
             )
         }
 
-        if (!projectBreadcrumb.isNullOrBlank()) {
-            ChatProjectBreadcrumbBar(
-                breadcrumb = projectBreadcrumb,
-                onClick = { onAssignProject?.invoke() },
-            )
+        if (!projectBreadcrumb.isNullOrBlank() || (!canonicalSession.isNullOrBlank() && onAssignProject != null)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(
+                    onClick = { onAssignProject?.invoke() },
+                    color = HermesColors.SurfaceCard,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .border(
+                            1.dp,
+                            if (projectBreadcrumb.isNullOrBlank()) HermesColors.Busy.copy(alpha = 0.45f) else HermesColors.Border,
+                            RoundedCornerShape(10.dp),
+                        ),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = if (projectBreadcrumb.isNullOrBlank()) {
+                                "📁 " + S.t2("+ Projeye Ata", "+ Assign Project")
+                            } else {
+                                "📁 $projectBreadcrumb"
+                            },
+                            color = if (projectBreadcrumb.isNullOrBlank()) HermesColors.Busy else HermesColors.TextPrimary,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!projectBreadcrumb.isNullOrBlank()) {
+                            Text(
+                                text = S.t2("Değiştir", "Change"),
+                                color = HermesColors.Midground,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+                if (!canonicalSession.isNullOrBlank()) {
+                    Surface(
+                        onClick = onFork,
+                        color = HermesColors.SurfaceCard,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.border(1.dp, HermesColors.Border, RoundedCornerShape(10.dp)),
+                    ) {
+                        Text(
+                            text = S.t2("🌿 Alt Dal", "🌿 Branch"),
+                            color = HermesColors.TextPrimary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+                if (onBackToFeed != null) {
+                    Surface(
+                        onClick = onBackToFeed,
+                        color = HermesColors.Midground.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.border(1.dp, HermesColors.Midground.copy(alpha = 0.4f), RoundedCornerShape(10.dp)),
+                    ) {
+                        Text(
+                            text = S.t2("🗂 Pano", "🗂 Board"),
+                            color = HermesColors.Midground,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
         }
 
         val a11yRunning = remember(textContext) {

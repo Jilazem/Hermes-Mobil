@@ -411,10 +411,16 @@ class HermesClient(private val profile: ServerProfile) {
         file: java.io.File,
         filename: String,
         targetDir: String = ".hermes/mobile_uploads",
+        preserveFilename: Boolean = false,
     ): ManagedStreamUploadResult = withContext(Dispatchers.IO) {
         val asciiName = IncomingDocumentInspector.toAsciiServerFilename(filename)
-        val uniquePrefix = java.util.UUID.randomUUID().toString().replace("-", "").take(10)
-        val target = "$targetDir/${uniquePrefix}_$asciiName"
+        val cleanDir = targetDir.trim().trimEnd('/').ifBlank { ".hermes/mobile_uploads" }
+        val target = if (preserveFilename) {
+            "$cleanDir/$asciiName"
+        } else {
+            val uniquePrefix = java.util.UUID.randomUUID().toString().replace("-", "").take(10)
+            "$cleanDir/${uniquePrefix}_$asciiName"
+        }
         val body = okhttp3.MultipartBody.Builder()
             .setType(okhttp3.MultipartBody.FORM)
             .addFormDataPart("path", target)

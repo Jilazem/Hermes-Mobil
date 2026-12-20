@@ -611,15 +611,165 @@ class GatewayWsClient(
     companion object {
         fun parseForkResponse(result: JsonElement?): ForkedSession? {
             val obj = result?.jsonObject ?: return null
-            val sid = obj["session_id"]?.jsonPrimitive?.contentOrNullSafe() ?: return null
+            val sid = obj["branched_session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                ?.takeIf { it.isNotBlank() }
+                ?: obj["session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                    ?.takeIf { it.isNotBlank() }
+                ?: return null
+            val stored = obj["stored_session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                ?.takeIf { it.isNotBlank() }
+                ?: obj["branched_session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                    ?.takeIf { it.isNotBlank() }
+                ?: sid
             return ForkedSession(
                 sessionId = sid,
-                storedSessionId = obj["stored_session_id"]?.jsonPrimitive?.contentOrNullSafe().orEmpty(),
+                storedSessionId = stored,
                 title = obj["title"]?.jsonPrimitive?.contentOrNullSafe().orEmpty(),
-                parent = obj["parent"]?.jsonPrimitive?.contentOrNullSafe().orEmpty(),
+                parent = obj["parent"]?.jsonPrimitive?.contentOrNullSafe()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: obj["session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                        ?.takeIf { it != sid }.orEmpty(),
                 messageCount = (obj["message_count"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0,
             )
         }
+    }
+
+    /**
+     * `hermes-gateway-v1` kanonik sunucusunda oturumu tam geçmişiyle yeni bir alt dala (`branch`)
+     * çatallar (`session.resume` -> `session.mutate(operation="branch")`).
+     *
+     * - Kanonik sunucuda `branched_session_id` döner.
+     * - Oturum o an aktif turdaysa (`session_busy`), `IllegalStateException("session_busy")`
+     *   fırlatır; çağıran katman turu kesmeden paralel canlı alt dal açar.
+     * - Eski bağımsız TUI yan-sunucusunda `forkSession` / `forkStoredSession` yedeğine düşer.
+     */
+    suspend fun branchSessionCanonical(
+        sessionId: String,
+        title: String? = null,
+        idempotencyKey: String? = null,
+    ): ForkedSession? {
+        val cleanId = sessionId.trim()
+        if (cleanId.isEmpty()) return null
+        val reqBase = (idempotencyKey ?: java.util.UUID.randomUUID().toString()).replace("-", "")
+        for (attempt in 0..1) {
+            try {
+                val snap = request(
+                    "session.resume",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(cleanId))
+                        put("omit_messages", JsonPrimitive(true))
+                    },
+                    timeoutMs = 20_000,
+                )?.jsonObject ?: break
+                rememberProtocol(snap)
+                val targetSid = snap["session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                    ?.takeIf { it.isNotBlank() } ?: cleanId
+                val rev = snap["revision"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull() ?: break
+                val gen = snap["execution_generation"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull()
+                val reqId = if (attempt == 0) reqBase else "${reqBase}_r1"
+                val mutRes = request(
+                    "session.mutate",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(targetSid))
+                        put("operation", JsonPrimitive("branch"))
+                        put("request_id", JsonPrimitive(reqId))
+                        put("expected_revision", JsonPrimitive(rev))
+                        if (gen != null) put("expected_generation", JsonPrimitive(gen))
+                        put(
+                            "payload",
+                            buildJsonObject {
+                                title?.trim()?.takeIf { it.isNotBlank() }?.let {
+                                    put("title", JsonPrimitive(it.take(120)))
+                                }
+                            },
+                        )
+                    },
+                    timeoutMs = 30_000,
+                )
+                val parsed = parseForkResponse(mutRes)
+                if (parsed != null) {
+                    return parsed.copy(
+                        title = parsed.title.ifBlank { title?.trim().orEmpty() },
+                        parent = parsed.parent.ifBlank { targetSid },
+                    )
+                }
+                break
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (attempt == 0 && (msg.contains("revision_conflict", true) || msg.contains("stale_generation", true))) {
+                    continue
+                }
+                if (msg.contains("session_busy", true)) {
+                    throw IllegalStateException("session_busy", e)
+                }
+                if (msg.contains("unknown method", true) || msg.contains("unknown_method", true)) {
+                    break
+                }
+                DiagLog.w("branch", "kanonik branch hatası ($cleanId): $msg")
+                break
+            }
+        }
+        return runCatching { forkSession(cleanId, name = title, idempotencyKey = idempotencyKey) }.getOrNull()
+            ?: runCatching { forkStoredSession(cleanId, name = title, idempotencyKey = idempotencyKey) }.getOrNull()
+    }
+
+    /**
+     * `hermes-gateway-v1` üzerinde oturumun proje üyeliğini (`session.mutate(operation="sidebar")`)
+     * Mac Hermes Desktop / `state.db` ile senkronlar.
+     * Yalnızca Mac'te karşılığı olan `p_*` projeleri veya projeden çıkarma (`null`) için çağrılır.
+     */
+    suspend fun syncSessionProjectMembership(
+        sessionId: String,
+        projectId: String?,
+    ): Boolean {
+        val cleanSid = sessionId.trim()
+        if (cleanSid.isEmpty()) return false
+        if (projectId != null && !ProjectRepository.isMacProjectId(projectId)) return false
+        for (attempt in 0..1) {
+            try {
+                val snap = request(
+                    "session.resume",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(cleanSid))
+                        put("omit_messages", JsonPrimitive(true))
+                    },
+                    timeoutMs = 15_000,
+                )?.jsonObject ?: return false
+                val targetSid = snap["session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                    ?.takeIf { it.isNotBlank() } ?: cleanSid
+                val rev = snap["revision"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull() ?: return false
+                val membership = if (projectId.isNullOrBlank()) {
+                    buildJsonObject { put("state", JsonPrimitive("detached")) }
+                } else {
+                    buildJsonObject {
+                        put("state", JsonPrimitive("assigned"))
+                        put("project_id", JsonPrimitive(projectId))
+                    }
+                }
+                request(
+                    "session.mutate",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(targetSid))
+                        put("operation", JsonPrimitive("sidebar"))
+                        put("request_id", JsonPrimitive(java.util.UUID.randomUUID().toString().replace("-", "")))
+                        put("expected_revision", JsonPrimitive(rev))
+                        put("payload", buildJsonObject { put("project_membership", membership) })
+                    },
+                    timeoutMs = 15_000,
+                )
+                return true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (attempt == 0 && msg.contains("revision_conflict", true)) continue
+                DiagLog.w("project", "oturum proje üyeliği Mac'e yazılamadı ($cleanSid -> $projectId): $msg")
+                return false
+            }
+        }
+        return false
     }
 
     suspend fun forkStoredSession(

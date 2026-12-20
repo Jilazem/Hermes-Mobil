@@ -43,6 +43,7 @@ object UyapBridgeContract {
     const val EXTRA_PROJECT_DOMAIN = "uyap_project_domain"
     const val EXTRA_AUTO_SEND = "uyap_auto_send"
     const val EXTRA_DRIVE_PATH = "uyap_drive_path"
+    const val EXTRA_CASE_FOLDER = "uyap_case_folder"
     const val EXTRA_FILE_URIS = "uyap_file_uris"
     const val EXTRA_REQUEST_NOTE = "uyap_request_note"
 
@@ -51,6 +52,41 @@ object UyapBridgeContract {
     /** Mac Gateway `_MANAGED_FILE_MAX_BYTES = 100 MB` ile uyumlu dosya aktarım tavanı. */
     const val MAX_FILE_BYTES = 100L * 1024L * 1024L
     const val MAX_ATTACHED_FILES = 25
+
+    /**
+     * Her UYAP dava gönderimi veya toplu dosya paketi için çakışmasız, ASCII-güvenli
+     * ve kronolojik sıralı klasör adı üretir (`20261211_2255_Antalya_19_AHM_2026_443`).
+     */
+    fun buildSafeFolderName(
+        caseFolder: String = "",
+        mahkeme: String = "",
+        esasNo: String = "",
+        title: String = "",
+        fallbackHint: String = "dosyalar",
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): String {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+            .format(java.util.Date(nowEpochMs))
+        val rawBase = when {
+            caseFolder.isNotBlank() -> caseFolder
+            mahkeme.isNotBlank() || esasNo.isNotBlank() -> listOf(mahkeme, esasNo).filter { it.isNotBlank() }.joinToString("_")
+            title.isNotBlank() -> title
+            else -> fallbackHint
+        }
+        val ascii = rawBase
+            .replace('ğ', 'g').replace('Ğ', 'G')
+            .replace('ü', 'u').replace('Ü', 'U')
+            .replace('ş', 's').replace('Ş', 'S')
+            .replace('ı', 'i').replace('İ', 'I')
+            .replace('ö', 'o').replace('Ö', 'O')
+            .replace('ç', 'c').replace('Ç', 'C')
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_', '.', '-')
+            .take(56)
+            .ifBlank { "paket" }
+        return "${stamp}_$ascii"
+    }
 }
 
 @Serializable
@@ -111,6 +147,7 @@ data class UyapIncomingTask(
     val taskType: String = "serbest",
     val projectDomain: String = "Adliye",
     val drivePath: String = "",
+    val caseFolder: String = "",
     val autoSend: Boolean = true,
     val stagedFiles: List<UyapStagedFile> = emptyList(),
 )

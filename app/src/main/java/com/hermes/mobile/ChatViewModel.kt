@@ -286,6 +286,8 @@ data class PendingAttachment(
     val sizeBytes: Long = -1L,
     /** Sihirli bayt inceleyicisinin ürettiği kısa tür/esas ipucu (`İmzalı UYAP UDF · Esas: 2026/12` vb.). */
     val contextHint: String? = null,
+    /** Dosyaların sunucuda karışmadan toplanacağı dava/paket alt klasörü (`.hermes/mobile_uploads/<batchFolder>/`). */
+    val batchFolder: String? = null,
 ) {
     /** Gönderime hazır mı: bellek veya disk kaynağı mevcut ve hata yok. */
     val ready: Boolean get() = (contentBase64 != null || localPath != null) && error == null && !uploading
@@ -1708,13 +1710,35 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 ready.filter { it.kind == AttachmentKind.Image }.forEach { att ->
                     attachImageAttachmentToGateway(gw, sid, att)
                 }
-                val fileNote = ready
-                    .filter { it.kind == AttachmentKind.File }
-                    .map { att ->
-                        val ref = attachFileAttachmentToGateway(gw, sid, att)
-                        val hintSuffix = att.contextHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                        "Ek dosya: ${att.label}$hintSuffix → ${ref.refText}"
-                    }.joinToString("\n")
+                val fileAttachments = ready.filter { it.kind == AttachmentKind.File }
+                val batchFolder = if (fileAttachments.isNotEmpty()) {
+                    fileAttachments.firstNotNullOfOrNull { it.batchFolder?.takeIf(String::isNotBlank) }
+                        ?: com.hermes.mobile.data.UyapBridgeContract.buildSafeFolderName(
+                            title = body.lineSequence().firstOrNull().orEmpty().take(48),
+                            fallbackHint = "sohbet_dosyalari",
+                        )
+                } else ""
+                val usedBatchNames = HashSet<String>()
+                var resolvedServerDir: String? = null
+                val fileLines = fileAttachments.map { att ->
+                    val uniqueLabel = deduplicateBatchFilename(att.label, usedBatchNames)
+                    val ref = attachFileAttachmentToGateway(
+                        gw = gw,
+                        sid = sid,
+                        att = att,
+                        uploadFolderSlug = batchFolder,
+                        overrideFilename = uniqueLabel,
+                    )
+                    if (resolvedServerDir == null && ref.path.contains('/')) {
+                        resolvedServerDir = ref.path.substringBeforeLast('/')
+                    }
+                    val hintSuffix = att.contextHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    "Ek dosya: $uniqueLabel$hintSuffix → ${ref.refText}"
+                }
+                val folderHeader = resolvedServerDir?.let { dir ->
+                    "📂 Gönderilen Dosya Klasörü: $dir (${fileLines.size} dosya)"
+                }
+                val fileNote = (listOfNotNull(folderHeader) + fileLines).joinToString("\n")
                 val combinedPrompt = listOf(fileNote, body).filter { it.isNotBlank() }.joinToString("\n\n")
                 val prompt = combinedPrompt.ifBlank {
                     tr("Ekli görseli/belgeyi incele ve özetle.", "Inspect and summarize the attached media/document.")
@@ -2204,50 +2228,288 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val st = _state.value
         val live = st.sessionId
         val stored = st.storedSessionId ?: live?.let { gw.storedSessionId(it) }
-        if (live == null && stored == null) {
+        val baseId = stored ?: live
+        if (baseId == null) {
             _state.update {
                 it.copy(items = it.items + ChatItem.Notice(nextKey("n"), forkFailedNotice("oturum yok"), isError = true))
             }
             return
         }
 
-        viewModelScope.launch {
-            // Aynı istek kaybolursa yeniden deneme AYNI çocuğu döndürür.
-            val idem = java.util.UUID.randomUUID().toString()
-            var failure: String? = null
-
-            // 1) Canlı oturum: o ana kadarki bağlam (session.branch).
-            var result = live?.let { sid ->
-                runCatching { gw.forkSession(sid, idempotencyKey = idem) }
-                    .onFailure { failure = it.message }
-                    .getOrNull()
-            }
-
-            // 2) V5-1B: canlı değilse SAKLI oturum (Mac'te açılmış, süreç içi
-            //    kaydı düşmüş olabilir) → session.branch_stored bütün geçmişi
-            //    sunucuda kopyalar. Eski kod yalnız session.branch deniyordu ve
-            //    pasif Mac oturumunda sessizce başarısız oluyordu.
-            if (result == null && stored != null) {
-                result = runCatching { gw.forkStoredSession(stored, idempotencyKey = idem) }
-                    .onFailure { failure = it.message }
-                    .getOrNull()
-            }
-
-            if (result == null) {
+        val suggestedTitle = st.topic.trim().takeIf { it.isNotBlank() }?.let { "$it · Alt Dal" } ?: "Alt Dal"
+        createSubBranchFromSession(
+            parentLiveId = live.orEmpty(),
+            parentDbId = stored.orEmpty(),
+            parentTitle = st.topic.ifBlank { "Ana Oturum" },
+            branchTitle = suggestedTitle,
+            initialCommand = "",
+            openInChat = true,
+        ) { _, notice ->
+            if (notice.startsWith("Hata:")) {
                 _state.update {
                     it.copy(
                         items = it.items + ChatItem.Notice(
-                            nextKey("n"), forkFailedNotice(failure ?: "bilinmeyen hata"), isError = true,
+                            nextKey("n"),
+                            forkFailedNotice(notice.removePrefix("Hata:").trim()),
+                            isError = true,
                         ),
                     )
                 }
-                return@launch
+            }
+        }
+    }
+
+    private val userBranchStore by lazy { com.hermes.mobile.data.SessionBranchStore(getApplication()) }
+
+    /** Oturumun proje atamasını Mac Gateway `state.db` ile arka planda eşitler (`p_*` projeleri). */
+    fun syncProjectMembershipToGateway(sessionId: String, projectId: String?) {
+        val gw = client ?: return
+        if (sessionId.isBlank()) return
+        viewModelScope.launch {
+            runCatching { gw.syncSessionProjectMembership(sessionId, projectId) }
+        }
+    }
+
+    /** Ana komuta ekranından seçilen herhangi bir oturumun aktif turunu durdurur. */
+    fun interruptSessionById(sessionId: String, onDone: (String) -> Unit = {}) {
+        val clean = sessionId.trim()
+        if (clean.isEmpty()) return
+        if (_state.value.sessionId == clean || _state.value.storedSessionId == clean) {
+            stopGeneration()
+            onDone(tr("⏹ Oturum durduruldu", "⏹ Session stopped"))
+            return
+        }
+        val gw = client ?: return
+        viewModelScope.launch {
+            runCatching { gw.interrupt(clean) }
+                .onSuccess { onDone(tr("⏹ Oturum durduruldu", "⏹ Session stopped")) }
+                .onFailure { e -> onDone(tr("Durdurulamadı: ", "Could not stop: ") + (e.message ?: "").take(80)) }
+        }
+    }
+
+    /**
+     * Ana komuta ekranından (`⚡ Canlı`, `🗂 Projeler`, `📋 Konular`) bir oturuma doğrudan
+     * emir/talimat gönderir veya süren turu yönlendirir (`steer` / `redirect` / `continueStoredSession`).
+     *
+     * [openInChat] `false` ise kullanıcı panodan ayrılmadan arka planda çalışmaya başlar;
+     * `true` ise ilgili oturum ekranda açılıp mesaj canlı akışla gönderilir.
+     */
+    fun dispatchQuickCommandToSession(
+        liveId: String,
+        dbId: String,
+        title: String,
+        commandText: String,
+        isCurrentlyRunning: Boolean,
+        interventionKind: InterventionKind = InterventionKind.Add,
+        openInChat: Boolean = false,
+        onCompleted: (String) -> Unit = {},
+    ) {
+        val cleanCmd = commandText.trim()
+        if (cleanCmd.isEmpty()) return
+        val gw = client ?: run {
+            onCompleted(tr("Sunucu bağlantısı yok — emir gönderilemedi", "Not connected — command not sent"))
+            return
+        }
+        val targetLive = liveId.ifBlank { dbId }
+        val targetDb = dbId.ifBlank { liveId }
+        if (targetLive.isBlank() && targetDb.isBlank()) return
+
+        if (openInChat && !isCurrentlyRunning) {
+            viewModelScope.launch {
+                continueSession(
+                    liveId = targetLive,
+                    dbId = targetDb,
+                    title = title,
+                )
+                sessionLoadJob?.join()
+                send(cleanCmd)
+                onCompleted(tr("Emir gönderildi: $title", "Command sent: $title"))
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val outcome = runCatching {
+                if (isCurrentlyRunning && targetLive.isNotBlank()) {
+                    when (interventionKind) {
+                        InterventionKind.Add -> gw.steer(targetLive, cleanCmd)
+                        InterventionKind.Redirect -> runCatching { gw.redirect(targetLive, cleanCmd) }
+                            .getOrElse { gw.steer(targetLive, cleanCmd) }
+                    }
+                } else {
+                    val agentProf = profile?.let { sessionAgent(it.id, targetDb) }
+                    gw.continueStoredSession(targetDb, cleanCmd, agentProf)
+                    "started"
+                }
+            }
+            outcome.onSuccess { status ->
+                if (openInChat) {
+                    continueSession(liveId = targetLive, dbId = targetDb, title = title)
+                }
+                val msg = when {
+                    status == "started" -> tr("⚡ Emir başlatıldı: $title", "⚡ Command started: $title")
+                    status.startsWith("queued") -> tr("⚡ Emir çalışan tura eklendi: $title", "⚡ Steered running turn: $title")
+                    else -> tr("⚡ İletildi ($status): $title", "⚡ Dispatched ($status): $title")
+                }
+                onCompleted(msg)
+            }.onFailure { e ->
+                // `session.steer` oturum az önce bittiyse reddedilebilir -> otomatik continueStoredSession yedeği
+                val fallback = runCatching {
+                    val agentProf = profile?.let { sessionAgent(it.id, targetDb) }
+                    gw.continueStoredSession(targetDb, cleanCmd, agentProf)
+                }
+                if (fallback.isSuccess) {
+                    if (openInChat) continueSession(liveId = targetLive, dbId = targetDb, title = title)
+                    onCompleted(tr("⚡ Emir başlatıldı: $title", "⚡ Command started: $title"))
+                } else {
+                    onCompleted(
+                        tr("Emir gönderilemedi: ", "Command failed: ") +
+                            (e.message ?: "bilinmeyen hata").take(120),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Aktif veya geçmiş bir işten **Alt Dal (`🌿 Alt Dal`)** açar:
+     * 1. Oturum uygunsa kanonik `session.mutate(operation="branch")` ile sunucudaki tam geçmişi çatallar.
+     * 2. Ana oturum o an harıl harıl çalışıyorsa (`session_busy`), ana işi KESMEDEN son mesajların
+     *    özet bağlamını taşıyan paralel bir çocuk oturum (`createSessionWithProfile`) oluşturur.
+     * 3. Ebeveyn -> Alt Dal bağını [com.hermes.mobile.data.SessionBranchStore] içine yazar ve
+     *    varsa ilk talimatı ([initialCommand]) hemen ateşler.
+     */
+    fun createSubBranchFromSession(
+        parentLiveId: String,
+        parentDbId: String,
+        parentTitle: String,
+        branchTitle: String,
+        initialCommand: String = "",
+        workspaceCwd: String? = null,
+        projectIdForRecord: String? = null,
+        openInChat: Boolean = true,
+        onBranchCreated: (newSessionId: String, notice: String) -> Unit = { _, _ -> },
+    ) {
+        val gw = client ?: run {
+            onBranchCreated("", "Hata: Sunucu bağlantısı açık değil")
+            return
+        }
+        val cleanParentDb = parentDbId.ifBlank { parentLiveId }.trim()
+        val cleanParentLive = parentLiveId.ifBlank { parentDbId }.trim()
+        if (cleanParentDb.isEmpty() && cleanParentLive.isEmpty()) {
+            onBranchCreated("", "Hata: Kaynak oturum kimliği bulunamadı")
+            return
+        }
+        val cleanBranchTitle = branchTitle.trim().ifBlank {
+            "${parentTitle.trim().ifBlank { "İş" }} · Alt Dal"
+        }.take(80)
+        val cleanCmd = initialCommand.trim()
+
+        viewModelScope.launch {
+            val idem = java.util.UUID.randomUUID().toString()
+            var busyFallbackUsed = false
+            var branchErr: String? = null
+
+            val forked = runCatching {
+                gw.branchSessionCanonical(
+                    sessionId = cleanParentDb.ifBlank { cleanParentLive },
+                    title = cleanBranchTitle,
+                    idempotencyKey = idem,
+                )
+            }.onFailure { e ->
+                branchErr = e.message
+            }.getOrNull()
+
+            var childRuntimeId = forked?.sessionId.orEmpty()
+            var childStoredId = forked?.storedSessionId?.ifBlank { childRuntimeId }.orEmpty()
+            var parallelContextPrefix = ""
+
+            if (childRuntimeId.isBlank()) {
+                // Çalışan oturumda (`session_busy`) veya eski oturumda ana işi durdurmadan paralel alt dal kur!
+                busyFallbackUsed = true
+                val contextSnippet = runCatching {
+                    val msgs = runCatching {
+                        if (cleanParentLive.isNotBlank()) gw.sessionHistory(cleanParentLive) else emptyList()
+                    }.getOrNull().orEmpty().ifEmpty {
+                        profile?.let { p -> HermesClient(p).sessionMessages(cleanParentDb) }.orEmpty()
+                    }
+                    msgs.filter { it.role == "user" || it.role == "assistant" }
+                        .takeLast(6)
+                        .joinToString("\n") { m ->
+                            val who = if (m.role == "user") "Kullanıcı" else "Asistan"
+                            "- $who: ${m.content?.trim().orEmpty().replace(Regex("\\s+"), " ").take(260)}"
+                        }
+                }.getOrDefault("")
+
+                val created = runCatching {
+                    if (!workspaceCwd.isNullOrBlank()) pendingProjectCwd = workspaceCwd
+                    val rt = createSessionWithProfile(gw)
+                    applyPreferredModel(gw, rt)
+                    rt
+                }.getOrElse { e ->
+                    onBranchCreated("", "Hata: ${(e.message ?: branchErr ?: "alt dal açılamadı").take(120)}")
+                    return@launch
+                }
+                childRuntimeId = created
+                childStoredId = gw.storedSessionId(created).ifBlank { created }
+                parallelContextPrefix = buildString {
+                    append("[🌿 ALT DAL — Ana İş: \"${parentTitle.trim()}\" (#${cleanParentDb.take(8)})]")
+                    if (contextSnippet.isNotBlank()) {
+                        append("\nAna işteki son bağlam özeti:\n")
+                        append(contextSnippet)
+                    }
+                    append("\nAlt dal başlığı: \"$cleanBranchTitle\". Ana işi bozmadan yalnız bu alt dal görevine odaklan.")
+                }
             }
 
-            val title = result.title.ifBlank { st.topic.ifBlank { "Çatal" } }
-            // Mobil yeni çatala geçer; banner continueSession'da Notice olur ve
-            // durum sıfırlamasından korunur.
-            continueSession(result.sessionId, result.storedSessionId, title, forkNotice(title))
+            // Sunucudaki başlığı da anlamlı kıl (ham ID görünmesin)
+            profile?.takeIf { it.token.isNotBlank() }?.let { p ->
+                runCatching { HermesClient(p).renameSession(childStoredId, cleanBranchTitle) }
+            }
+
+            // Kullanıcı alt dal ağacına kaydet
+            userBranchStore.rememberBranch(
+                com.hermes.mobile.data.SessionBranchRecord(
+                    childSessionId = childStoredId,
+                    parentSessionId = cleanParentDb.ifBlank { cleanParentLive },
+                    parentTitle = parentTitle.trim(),
+                    branchTitle = cleanBranchTitle,
+                    projectId = projectIdForRecord,
+                ),
+            )
+            if (!projectIdForRecord.isNullOrBlank()) {
+                runCatching { gw.syncSessionProjectMembership(childStoredId, projectIdForRecord) }
+            }
+
+            val promptToSubmit = when {
+                cleanCmd.isNotBlank() && parallelContextPrefix.isNotBlank() -> "$parallelContextPrefix\n\nGörev / Emir:\n$cleanCmd"
+                cleanCmd.isNotBlank() -> cleanCmd
+                else -> ""
+            }
+
+            val modeNote = if (busyFallbackUsed) {
+                tr("🌿 Paralel alt dal açıldı: $cleanBranchTitle", "🌿 Parallel branch opened: $cleanBranchTitle")
+            } else {
+                forkNotice(cleanBranchTitle)
+            }
+
+            if (openInChat) {
+                continueSession(
+                    liveId = childRuntimeId,
+                    dbId = childStoredId,
+                    title = cleanBranchTitle,
+                    banner = modeNote,
+                )
+                if (promptToSubmit.isNotBlank()) {
+                    sessionLoadJob?.join()
+                    send(promptToSubmit)
+                }
+            } else if (promptToSubmit.isNotBlank()) {
+                runCatching { gw.submitPrompt(childRuntimeId, promptToSubmit) }
+                    .recoverCatching { gw.continueStoredSession(childStoredId, promptToSubmit) }
+            }
+
+            onBranchCreated(childStoredId, modeNote)
         }
     }
 
@@ -2367,26 +2629,51 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * bellekte (100 MB'a kadar, sıfır Base64 şişmesiyle) sunucuya iliştirir; uzak kapsayıcı vb.
      * nedeniyle doğrudan yol çözülmezse ≤16 MB dosyalar için otomatik `data_url` yedeğine düşer.
      */
+    private fun deduplicateBatchFilename(rawName: String, usedLower: MutableSet<String>): String {
+        val clean = rawName.ifBlank { "dosya.bin" }
+        if (usedLower.add(clean.lowercase())) return clean
+        val dot = clean.lastIndexOf('.')
+        val stem = if (dot > 0) clean.substring(0, dot) else clean
+        val ext = if (dot > 0) clean.substring(dot) else ""
+        var n = 2
+        while (true) {
+            val candidate = "${stem}_$n$ext"
+            if (usedLower.add(candidate.lowercase())) return candidate
+            n++
+        }
+    }
+
     private suspend fun attachFileAttachmentToGateway(
         gw: GatewayWsClient,
         sid: String,
         att: PendingAttachment,
+        uploadFolderSlug: String = "",
+        overrideFilename: String = att.label,
     ): com.hermes.mobile.data.FileAttachRef {
+        val effectiveName = overrideFilename.ifBlank { att.label }
+        val targetDir = uploadFolderSlug.trim().takeIf { it.isNotBlank() }
+            ?.let { ".hermes/mobile_uploads/$it" }
+            ?: ".hermes/mobile_uploads"
         val diskPath = att.localPath
         if (!diskPath.isNullOrBlank()) {
             val file = java.io.File(diskPath)
             require(file.isFile && file.length() > 0L) {
-                tr("Ek dosya okunamadı: ", "Attachment file unreadable: ") + att.label
+                tr("Ek dosya okunamadı: ", "Attachment file unreadable: ") + effectiveName
             }
             val activeProf = profile
             if (activeProf != null) {
                 val streamedRef = runCatching {
                     val uploaded = com.hermes.mobile.data.HermesClient(activeProf)
-                        .uploadManagedFileDetailed(file, att.label)
-                    gw.attachFileServerPath(sid, uploaded.absolutePath, att.label)
-                        ?: gw.attachFileServerPath(sid, uploaded.displayPath, att.label)
+                        .uploadManagedFileDetailed(
+                            file = file,
+                            filename = effectiveName,
+                            targetDir = targetDir,
+                            preserveFilename = uploadFolderSlug.isNotBlank(),
+                        )
+                    gw.attachFileServerPath(sid, uploaded.absolutePath, effectiveName)
+                        ?: gw.attachFileServerPath(sid, uploaded.displayPath, effectiveName)
                 }.onFailure { e ->
-                    DiagLog.w("Attach", "akışlı yükleme yedeğe düşüyor (${att.label}): ${e.message}")
+                    DiagLog.w("Attach", "akışlı yükleme yedeğe düşüyor ($effectiveName): ${e.message}")
                 }.getOrNull()
                 if (streamedRef != null) return streamedRef
             }
@@ -2395,24 +2682,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 tr(
                     "Büyük dosya akışlı yüklenemedi (${file.length() / (1024 * 1024)} MB): ",
                     "Large file stream upload failed: ",
-                ) + att.label
+                ) + effectiveName
             }
             val dataUrl = withContext(Dispatchers.IO) {
                 val b64 = android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
                 "data:${att.mime};base64,$b64"
             }
-            return gw.attachFileDataUrl(sid, dataUrl, att.label)
-                ?: error(tr("Dosya eklenemedi: ", "Could not attach file: ") + att.label)
+            return gw.attachFileDataUrl(sid, dataUrl, effectiveName)
+                ?: error(tr("Dosya eklenemedi: ", "Could not attach file: ") + effectiveName)
         }
 
-        val b64 = att.contentBase64 ?: error("Dosya içeriği boş: ${att.label}")
-        return gw.attachFileDataUrl(sid, "data:${att.mime};base64,$b64", att.label)
-            ?: error(tr("Dosya eklenemedi: ", "Could not attach file: ") + att.label)
+        val b64 = att.contentBase64 ?: error("Dosya içeriği boş: $effectiveName")
+        return gw.attachFileDataUrl(sid, "data:${att.mime};base64,$b64", effectiveName)
+            ?: error(tr("Dosya eklenemedi: ", "Could not attach file: ") + effectiveName)
     }
 
     private fun cleanupStagedAttachments(sent: List<PendingAttachment>) {
+        val parents = HashSet<java.io.File>()
         sent.forEach { att ->
-            att.localPath?.let { p -> runCatching { java.io.File(p).delete() } }
+            att.localPath?.let { p ->
+                val f = java.io.File(p)
+                f.parentFile?.let { parents.add(it) }
+                runCatching { f.delete() }
+            }
+        }
+        parents.forEach { dir ->
+            if (dir.parentFile?.name == "uyap_bridge_inbox" && dir.listFiles().isNullOrEmpty()) {
+                runCatching { dir.delete() }
+            }
         }
     }
 
@@ -3429,6 +3726,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         onSessionCreated: ((String) -> Unit)? = null,
     ) {
         viewModelScope.launch {
+            val taskFolderSlug = task.caseFolder.takeIf { it.isNotBlank() }
+                ?: com.hermes.mobile.data.UyapBridgeContract.buildSafeFolderName(
+                    mahkeme = task.mahkeme,
+                    esasNo = task.esasNo,
+                    title = task.title,
+                    fallbackHint = task.taskType.ifBlank { "uyap_evrak" },
+                )
             val loadedAttachments = withContext(Dispatchers.IO) {
                 task.stagedFiles.mapNotNull { sf ->
                     val file = java.io.File(sf.stagedPath)
@@ -3444,6 +3748,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         localPath = inspected.file.absolutePath,
                         sizeBytes = inspected.sizeBytes,
                         contextHint = inspected.contextHint,
+                        batchFolder = taskFolderSlug,
                     )
                 }
             }
@@ -3549,11 +3854,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     loadedAttachments.filter { it.kind == AttachmentKind.Image }.forEach { att ->
                         attachImageAttachmentToGateway(gw, binding.runtimeId, att)
                     }
-                    val fileNote = loadedAttachments.filter { it.kind == AttachmentKind.File }.map { att ->
-                        val ref = attachFileAttachmentToGateway(gw, binding.runtimeId, att)
+                    val usedTaskNames = HashSet<String>()
+                    var resolvedTaskDir: String? = null
+                    val fileLines = loadedAttachments.filter { it.kind == AttachmentKind.File }.map { att ->
+                        val uniqueLabel = deduplicateBatchFilename(att.label, usedTaskNames)
+                        val ref = attachFileAttachmentToGateway(
+                            gw = gw,
+                            sid = binding.runtimeId,
+                            att = att,
+                            uploadFolderSlug = taskFolderSlug,
+                            overrideFilename = uniqueLabel,
+                        )
+                        if (resolvedTaskDir == null && ref.path.contains('/')) {
+                            resolvedTaskDir = ref.path.substringBeforeLast('/')
+                        }
                         val hintSuffix = att.contextHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                        "Ek dosya: ${att.label}$hintSuffix → ${ref.refText}"
-                    }.joinToString("\n")
+                        "Ek dosya: $uniqueLabel$hintSuffix → ${ref.refText}"
+                    }
+                    val folderHeader = resolvedTaskDir?.let { dir ->
+                        "📂 Gönderilen Dosya Klasörü: $dir (${fileLines.size} dosya)"
+                    }
+                    val fileNote = (listOfNotNull(folderHeader) + fileLines).joinToString("\n")
                     val fullPrompt = listOf(fileNote, body).filter { it.isNotBlank() }.joinToString("\n\n")
                         .ifBlank { "Ekli UYAP evraklarını incele." }
                     submitConversationPrompt(gw, binding.runtimeId, fullPrompt)

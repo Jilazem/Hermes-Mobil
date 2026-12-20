@@ -149,17 +149,70 @@ fun HomeFeedScreen(
     onRequestAssignProject: (DrawerRow) -> Unit = {},
     onStartProjectChat: (ProjectEntity) -> Unit = {},
     cwdOf: (DrawerRow) -> String? = { null },
+    onQuickCommand: (row: DrawerRow, commandText: String, kind: com.hermes.mobile.InterventionKind, openInChat: Boolean) -> Unit = { _, _, _, _ -> },
+    onCreateBranch: (parentRow: DrawerRow, branchTitle: String, initialCommand: String, targetProjectId: String?, openInChat: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onStopSession: (DrawerRow) -> Unit = {},
+    onAssignSessionsToProject: (sessionIds: List<String>, projectId: String?) -> Unit = { _, _ -> },
 ) {
-    var viewMode by rememberSaveable { mutableStateOf(HomeViewMode.Cards) }
+    var viewMode by rememberSaveable { mutableStateOf(HomeViewMode.Projects) }
     var filter by rememberSaveable { mutableStateOf(HomeFilter.All) }
+    var unassignedOnly by rememberSaveable { mutableStateOf(false) }
+    var bulkMode by rememberSaveable { mutableStateOf(false) }
+    var selectedBulkIds by remember { mutableStateOf(setOf<String>()) }
+    var commandDialogRow by remember { mutableStateOf<DrawerRow?>(null) }
+    var branchDialogRow by remember { mutableStateOf<DrawerRow?>(null) }
+    var assignDialogTarget by remember { mutableStateOf<Pair<List<String>, String>?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(true) }
     var draft by rememberSaveable { mutableStateOf("") }
     val en = S.lang == Lang.EN
 
+    val branchRecords by com.hermes.mobile.data.SessionBranchStore.recordsFlow.collectAsStateWithLifecycle()
+    val projectsById = remember(projects) { projects.associateBy { it.id } }
+    val projectNameById = remember(projects) { projects.associate { it.id to it.name } }
+    val projectLiveCounts = remember(rows, projects, sessionProjectMap) {
+        computeProjectLiveCounts(rows, projects, sessionProjectMap, cwdOf, busyOf)
+    }
+    val overviewStats = remember(rows, projects, sessionProjectMap, branchRecords) {
+        computeWorkOverviewStats(
+            rows = rows,
+            projects = projects,
+            sessionProjectMap = sessionProjectMap,
+            sourceOf = sourceOf,
+            cwdOf = cwdOf,
+            busyOf = busyOf,
+        )
+    }
+    val liveCommandDeck = remember(rows, projects, sessionProjectMap, selectedDomain, selectedProjectId, query, branchRecords) {
+        buildLiveCommandDeck(
+            rows = rows,
+            sourceOf = sourceOf,
+            projects = projects,
+            sessionProjectMap = sessionProjectMap,
+            selectedDomain = selectedDomain,
+            selectedProjectId = selectedProjectId,
+            query = query,
+            cwdOf = cwdOf,
+            busyOf = busyOf,
+        )
+    }
+    val projectBoard = remember(rows, projects, sessionProjectMap, selectedDomain, selectedProjectId, query, branchRecords) {
+        buildProjectMissionBoard(
+            rows = rows,
+            projects = projects,
+            sessionProjectMap = sessionProjectMap,
+            sourceOf = sourceOf,
+            selectedDomain = selectedDomain,
+            selectedProjectId = selectedProjectId,
+            query = query,
+            cwdOf = cwdOf,
+            busyOf = busyOf,
+        )
+    }
+
     val baseFeed = remember(rows, filter, query, showSystemAndSubagents) { homeFeed(rows, filter, query, sourceOf, showSystemAndSubagents) }
-    val feed = remember(baseFeed, sessionProjectMap, projects, selectedDomain, selectedProjectId) {
-        ProjectRepository.filterByProject(
+    val feed = remember(baseFeed, sessionProjectMap, projects, selectedDomain, selectedProjectId, unassignedOnly) {
+        val projFiltered = ProjectRepository.filterByProject(
             items = baseFeed,
             sessionKeysOf = { r -> listOf(r.dbId, r.liveId, r.key).filter { it.isNotBlank() } },
             sessionMap = sessionProjectMap,
@@ -168,16 +221,30 @@ fun HomeFeedScreen(
             selectedProjectId = selectedProjectId,
             sessionCwdOf = cwdOf,
         )
+        if (!unassignedOnly) projFiltered
+        else projFiltered.filter { r ->
+            val resolved = ProjectRepository.resolveProjectIdForSession(
+                sessionKeys = listOf(r.dbId, r.liveId, r.key),
+                sessionCwd = cwdOf(r),
+                sessionMap = sessionProjectMap,
+                projects = projects,
+            )
+            resolved == null || !projectsById.containsKey(resolved)
+        }
     }
-    val projectNameById = remember(projects) { projects.associate { it.id to it.name } }
     val filterCounts = remember(rows, showSystemAndSubagents) { homeFilterCounts(rows, sourceOf, showSystemAndSubagents) }
-    val liveCount = remember(rows) { rows.count { !it.archived && isLiveRow(it) } }
+    val liveCount = overviewStats.activeNowCount
     val liveEvents by LiveBotEventStore.events.collectAsStateWithLifecycle()
     // Canlı akış en yeniden en eskiye: yeni olay listenin TEPESİNE gelir.
     val filteredEvents = remember(liveEvents, filter, query) { chatOnlyLiveEvents(filterLiveEvents(liveEvents, filter, query)).asReversed() }
     val cardsListState = rememberLazyListState()
     val streamListState = rememberLazyListState()
-    val activeListState = if (viewMode == HomeViewMode.Stream) streamListState else cardsListState
+    val projectsListState = rememberLazyListState()
+    val activeListState = when (viewMode) {
+        HomeViewMode.Stream -> streamListState
+        HomeViewMode.Projects -> projectsListState
+        HomeViewMode.Cards -> cardsListState
+    }
     val showScrollToTop by remember(activeListState) {
         derivedStateOf { activeListState.firstVisibleItemIndex >= 4 }
     }
@@ -331,6 +398,7 @@ fun HomeFeedScreen(
             selectedDomain = selectedDomain,
             selectedProjectId = selectedProjectId,
             syncing = projectsSyncing,
+            projectLiveCounts = projectLiveCounts,
             onSyncProjects = onSyncProjects,
             onSelectDomain = onSelectDomain,
             onSelectProject = onSelectProject,
@@ -341,151 +409,237 @@ fun HomeFeedScreen(
             onStartProjectChat = onStartProjectChat,
         )
 
-        // ── Görünüm Modu ve Süzgeç Çipleri ──────────────────────────────────
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            IconButton(onClick={onNewChat("")}) {
-                Icon(Icons.Default.Add,S.t2("Yeni sohbet","New chat"),tint=HermesColors.Midground)
-            }
-            IconButton(enabled=!refreshing,onClick=onRefresh) {
-                Icon(Icons.Default.Refresh,S.t2("Yenile","Refresh"),tint=HermesColors.TextSecondary)
-            }
-            FilterPill(
-                label = S.t2("Canlı", "Live"),
-                selected = viewMode == HomeViewMode.Stream,
-                onClick = { viewMode = HomeViewMode.Stream },
-            )
-            FilterPill(
-                label = S.t2("📋 Kartlar", "📋 Cards"),
-                selected = viewMode == HomeViewMode.Cards,
-                onClick = { viewMode = HomeViewMode.Cards },
-            )
-            Spacer(Modifier.width(4.dp))
-            HomeFilter.entries.forEach { f ->
-                val n = filterCounts[f] ?: 0
-                val label = (if (en) f.labelEn else f.labelTr) + if (n > 0) " $n" else ""
-                FilterPill(label, selected = filter == f) { filter = f }
+        // ── Komuta Merkezi Mod Çubuğu (⚡ Canlı · 🗂 Projeler · 📋 Konular · 📥 Projesiz · ☑ Toplu Ata) ──
+        MissionControlModeBar(
+            viewMode = viewMode,
+            stats = overviewStats,
+            unassignedFilterActive = viewMode == HomeViewMode.Cards && unassignedOnly,
+            bulkMode = bulkMode,
+            refreshing = refreshing,
+            onSelectViewMode = { targetMode ->
+                viewMode = targetMode
+                unassignedOnly = false
+            },
+            onSelectUnassignedQuick = {
+                if (viewMode == HomeViewMode.Cards && unassignedOnly) {
+                    unassignedOnly = false
+                } else {
+                    viewMode = HomeViewMode.Cards
+                    filter = HomeFilter.All
+                    unassignedOnly = true
+                }
+            },
+            onToggleBulkMode = {
+                bulkMode = !bulkMode
+                if (!bulkMode) selectedBulkIds = emptySet()
+            },
+            onNewChat = { onNewChat("") },
+            onRefresh = onRefresh,
+        )
+
+        // `📋 Konular` modundayken alt durum süzgeçleri
+        AnimatedVisibility(visible = viewMode == HomeViewMode.Cards) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                HomeFilter.entries.forEach { f ->
+                    val n = filterCounts[f] ?: 0
+                    val label = (if (en) f.labelEn else f.labelTr) + if (n > 0) " $n" else ""
+                    FilterPill(label, selected = filter == f && !unassignedOnly) {
+                        unassignedOnly = false
+                        filter = f
+                    }
+                }
             }
         }
 
-        // ── Konu kartları ───────────────────────────────────────────────────
+        // ── Görünüme Göre İçerik: ⚡ Canlı Komuta | 🗂 Proje Panosu | 📋 Konu Kartları ──
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = onRefresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             Box(Modifier.fillMaxSize()) {
-                LazyColumn(
-                    state = if (viewMode == HomeViewMode.Stream) streamListState else cardsListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                if (loading && rows.isEmpty()) {
-                    item(key = "skeleton") { SessionListSkeleton(5, Modifier.padding(vertical = 4.dp)) }
-                }
-                if (viewMode == HomeViewMode.Stream && filteredEvents.isNotEmpty()) {
-                    items(filteredEvents, key = { "ev-${it.id}" }) { event ->
-                        val matchingRow = rows.firstOrNull { it.dbId == event.sessionId || it.liveId == event.sessionId || it.key == event.sessionId }
-                        LiveChatStreamItem(
-                            event = event,
-                            topic = matchingRow?.title,
-                            onOpen = {
-                                if (matchingRow != null) onOpen(matchingRow)
-                                else onRefresh() // Never substitute another conversation for an unresolved event.
+                when {
+                    loading && rows.isEmpty() -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            item(key = "skeleton") { SessionListSkeleton(5, Modifier.padding(vertical = 4.dp)) }
+                        }
+                    }
+
+                    viewMode == HomeViewMode.Stream -> {
+                        LiveCommandCenterList(
+                            deck = liveCommandDeck,
+                            listState = streamListState,
+                            projects = projects,
+                            sessionProjectMap = sessionProjectMap,
+                            projectNameById = projectNameById,
+                            bulkMode = bulkMode,
+                            selectedSessionIds = selectedBulkIds,
+                            onToggleSelectSession = { sid ->
+                                if (!bulkMode) bulkMode = true
+                                selectedBulkIds = if (sid in selectedBulkIds) selectedBulkIds - sid else selectedBulkIds + sid
+                            },
+                            cwdOf = cwdOf,
+                            busyOf = busyOf,
+                            speedOf = speedOf,
+                            messageCountOf = messageCountOf,
+                            onOpenRow = onOpen,
+                            onCommandRow = { r -> commandDialogRow = r },
+                            onBranchRow = { r -> branchDialogRow = r },
+                            onAssignProjectRow = { r ->
+                                val sid = canonicalRowSessionId(r)
+                                assignDialogTarget = listOf(sid) to displayLabel(r.title)
+                            },
+                            onStopRow = onStopSession,
+                            onSwitchToProjectsBoard = { viewMode = HomeViewMode.Projects },
+                        )
+                    }
+
+                    viewMode == HomeViewMode.Projects -> {
+                        ProjectMissionBoardView(
+                            board = projectBoard,
+                            listState = projectsListState,
+                            projects = projects,
+                            sessionProjectMap = sessionProjectMap,
+                            bulkMode = bulkMode,
+                            selectedSessionIds = selectedBulkIds,
+                            onToggleBulkMode = {
+                                bulkMode = !bulkMode
+                                if (!bulkMode) selectedBulkIds = emptySet()
+                            },
+                            onToggleSelectSession = { sid ->
+                                if (!bulkMode) bulkMode = true
+                                selectedBulkIds = if (sid in selectedBulkIds) selectedBulkIds - sid else selectedBulkIds + sid
+                            },
+                            onSelectAllUnassigned = { ids ->
+                                bulkMode = true
+                                selectedBulkIds = selectedBulkIds + ids
+                            },
+                            cwdOf = cwdOf,
+                            busyOf = busyOf,
+                            speedOf = speedOf,
+                            onOpenRow = onOpen,
+                            onCommandRow = { r -> commandDialogRow = r },
+                            onBranchRow = { r -> branchDialogRow = r },
+                            onAssignProjectRow = { r ->
+                                val sid = canonicalRowSessionId(r)
+                                assignDialogTarget = listOf(sid) to displayLabel(r.title)
+                            },
+                            onStopRow = onStopSession,
+                            onStartProjectChat = onStartProjectChat,
+                            onCreateProject = {
+                                val targetDomain = if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain
+                                onRequestCreateProject(targetDomain, null)
+                            },
+                            onCreateSubProject = { parent -> onRequestCreateProject(parent.domain, parent) },
+                            onEditProject = onRequestEditProject,
+                            onSelectProjectFilter = { proj ->
+                                onSelectDomain(proj.domain)
+                                onSelectProject(proj.id)
+                                viewMode = HomeViewMode.Cards
                             },
                         )
                     }
-                } else {
-                    items(feed, key = { "home-${it.key}" }) { row ->
-                        val assignedProjectName = ProjectRepository.badgeLabelForSession(
-                            sessionKeys = listOf(row.dbId, row.liveId, row.key),
-                            sessionCwd = cwdOf(row),
-                            sessionMap = sessionProjectMap,
-                            projects = projects,
-                            projectNameById = projectNameById,
-                        )
-                        if (viewMode == HomeViewMode.Stream) {
-                            StreamItemCard(
-                                row = row,
-                                source = sourceOf(row),
-                                long = isLongSession(messageCountOf(row)),
-                                messageCount = messageCountOf(row),
-                                onOpen = { onOpen(row) },
-                                onOpenChild = { onOpen(it) },
-                                onTogglePin = { onTogglePin(row) },
-                                onArchive = { onArchive(row) },
-                                onCzip = { onCzip(row) },
-                                onRename = { title -> onRename(row, title) },
-                                onDelete = { onDelete(row) },
-                                onAssignProject = { onRequestAssignProject(row) },
-                                projectName = assignedProjectName,
-                                busy = busyOf(row),
-                                speed = speedOf(row),
-                            )
-                        } else {
-                            TopicCard(
-                                row = row,
-                                source = sourceOf(row),
-                                long = isLongSession(messageCountOf(row)),
-                                messageCount = messageCountOf(row),
-                                onOpen = { onOpen(row) },
-                                onOpenChild = { onOpen(it) },
-                                onTogglePin = { onTogglePin(row) },
-                                onArchive = { onArchive(row) },
-                                onCzip = { onCzip(row) },
-                                onRename = { title -> onRename(row, title) },
-                                onDelete = { onDelete(row) },
-                                onAssignProject = { onRequestAssignProject(row) },
-                                projectName = assignedProjectName,
-                                busy = busyOf(row),
-                                speed = speedOf(row),
-                            )
+
+                    else -> {
+                        LazyColumn(
+                            state = cardsListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(feed, key = { "home-${it.key}" }) { row ->
+                                val assignedProjectName = ProjectRepository.badgeLabelForSession(
+                                    sessionKeys = listOf(row.dbId, row.liveId, row.key),
+                                    sessionCwd = cwdOf(row),
+                                    sessionMap = sessionProjectMap,
+                                    projects = projects,
+                                    projectNameById = projectNameById,
+                                )
+                                val sid = canonicalRowSessionId(row)
+                                TopicCard(
+                                    row = row,
+                                    source = sourceOf(row),
+                                    long = isLongSession(messageCountOf(row)),
+                                    messageCount = messageCountOf(row),
+                                    bulkMode = bulkMode,
+                                    selected = sid in selectedBulkIds,
+                                    onToggleSelect = {
+                                        if (!bulkMode) bulkMode = true
+                                        selectedBulkIds = if (sid in selectedBulkIds) selectedBulkIds - sid else selectedBulkIds + sid
+                                    },
+                                    onOpen = { onOpen(row) },
+                                    onOpenChild = { onOpen(it) },
+                                    onCommand = { commandDialogRow = row },
+                                    onCommandChild = { child -> commandDialogRow = child },
+                                    onBranch = { branchDialogRow = row },
+                                    onStop = { onStopSession(row) },
+                                    onTogglePin = { onTogglePin(row) },
+                                    onArchive = { onArchive(row) },
+                                    onCzip = { onCzip(row) },
+                                    onRename = { title -> onRename(row, title) },
+                                    onDelete = { onDelete(row) },
+                                    onAssignProject = {
+                                        assignDialogTarget = listOf(sid) to displayLabel(row.title)
+                                    },
+                                    onAssignChildProject = { child ->
+                                        assignDialogTarget = listOf(canonicalRowSessionId(child)) to displayLabel(child.title)
+                                    },
+                                    projectName = assignedProjectName,
+                                    busy = busyOf(row),
+                                    speed = speedOf(row),
+                                )
+                            }
+                            if (!loading && feed.isEmpty()) {
+                                item(key = "empty") {
+                                    when {
+                                        connection is ConnectionState.Error && rows.isEmpty() -> EmptyState(
+                                            icon = EmptyStateIcons.NoConnection,
+                                            message = S.t2(
+                                                "Sunucuya ulaşılamadı. Adres ve anahtarı kontrol et.",
+                                                "Could not reach the server. Check the address and token.",
+                                            ),
+                                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                            actionLabel = S.t2("Sunucular", "Servers"),
+                                            onAction = onOpenServers,
+                                        )
+                                        query.isNotBlank() -> EmptyState(
+                                            icon = EmptyStateIcons.NoResults,
+                                            message = emptyStateNoResults(query),
+                                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                            actionLabel = S.t2("Aramayı temizle", "Clear search"),
+                                            onAction = { query = "" },
+                                        )
+                                        else -> EmptyState(
+                                            icon = EmptyStateIcons.NoSessions,
+                                            message = if (unassignedOnly) S.t2(
+                                                "Harika — tüm konuların bir projeye atanmış durumda!",
+                                                "All topics are assigned to a project!",
+                                            ) else S.t2(
+                                                "Burada henüz konu yok. Aşağıdan yeni bir konu başlat.",
+                                                "No topics here yet. Start one below.",
+                                            ),
+                                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                            actionLabel = if (filter != HomeFilter.All || unassignedOnly) S.t2("Tümünü Göster", "Show All") else null,
+                                            onAction = if (filter != HomeFilter.All || unassignedOnly) ({
+                                                unassignedOnly = false
+                                                filter = HomeFilter.All
+                                            }) else null,
+                                        )
+                                    }
+                                }
+                            }
+                            item(key = "bottom-space") { Spacer(Modifier.height(8.dp)) }
                         }
                     }
-                }
-                if (!loading && feed.isEmpty()) {
-                    item(key = "empty") {
-                        when {
-                            connection is ConnectionState.Error && rows.isEmpty() -> EmptyState(
-                                icon = EmptyStateIcons.NoConnection,
-                                message = S.t2(
-                                    "Sunucuya ulaşılamadı. Adres ve anahtarı kontrol et.",
-                                    "Could not reach the server. Check the address and token.",
-                                ),
-                                modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                actionLabel = S.t2("Sunucular", "Servers"),
-                                onAction = onOpenServers,
-                            )
-                            query.isNotBlank() -> EmptyState(
-                                icon = EmptyStateIcons.NoResults,
-                                message = emptyStateNoResults(query),
-                                modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                actionLabel = S.t2("Aramayı temizle", "Clear search"),
-                                onAction = { query = "" },
-                            )
-                            else -> EmptyState(
-                                icon = EmptyStateIcons.NoSessions,
-                                message = if (filter == HomeFilter.All) S.t2(
-                                    "Şu an devam eden iş yok. Bildirimler ayrı sekmede; geçmiş konular Sohbetler'de.",
-                                    "No work in progress right now. Notifications live in their own tab; past topics are under Chats.",
-                                ) else S.t2(
-                                    "Burada henüz konu yok. Aşağıdan yeni bir konu başlat.",
-                                    "No topics here yet. Start one below.",
-                                ),
-                                modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                actionLabel = if (filter != HomeFilter.All) S.t2("Tümünü Göster", "Show All") else null,
-                                onAction = if (filter != HomeFilter.All) ({ filter = HomeFilter.All }) else null,
-                            )
-                        }
-                    }
-                }
-                item(key = "bottom-space") { Spacer(Modifier.height(8.dp)) }
                 }
 
                 if (viewMode == HomeViewMode.Stream && unreadCount > 0 && !isAtBottom) {
@@ -554,6 +708,31 @@ fun HomeFeedScreen(
             }
         }
 
+        // Toplu Seçim Çubuğu (açıksa soru kutusunun hemen üstünde)
+        AnimatedVisibility(visible = bulkMode) {
+            BulkProjectAssignBar(
+                selectedCount = selectedBulkIds.size,
+                onSelectAllVisible = {
+                    val visibleIds = when (viewMode) {
+                        HomeViewMode.Stream -> (liveCommandDeck.activeNow + liveCommandDeck.recentFocus).map(::canonicalRowSessionId)
+                        HomeViewMode.Projects -> projectBoard.unassignedSessions.map(::canonicalRowSessionId)
+                        HomeViewMode.Cards -> feed.map(::canonicalRowSessionId)
+                    }
+                    selectedBulkIds = selectedBulkIds + visibleIds
+                },
+                onAssignSelected = {
+                    val list = selectedBulkIds.toList()
+                    if (list.isNotEmpty()) {
+                        assignDialogTarget = list to (if (en) "${list.size} selected topics" else "${list.size} seçili iş")
+                    }
+                },
+                onCancelBulk = {
+                    bulkMode = false
+                    selectedBulkIds = emptySet()
+                },
+            )
+        }
+
         // ── Her zaman hazır soru kutusu ────────────────────────────────────
         val activeTargetLabel = remember(selectedProjectId, selectedDomain, projectNameById) {
             selectedProjectId?.let { projectNameById[it] }
@@ -575,6 +754,77 @@ fun HomeFeedScreen(
                 }
             },
             onVoice = onVoice,
+        )
+    }
+
+    // ── Komuta Merkezi Diyalogları: ⚡ Emir Ver · 🌿 Alt Dal Aç · 📁 Projeye Ata ──
+    commandDialogRow?.let { target ->
+        val pName = ProjectRepository.badgeLabelForSession(
+            sessionKeys = listOf(target.dbId, target.liveId, target.key),
+            sessionCwd = cwdOf(target),
+            sessionMap = sessionProjectMap,
+            projects = projects,
+            projectNameById = projectNameById,
+        )
+        QuickCommandDialog(
+            targetRow = target,
+            projectName = pName,
+            isCurrentlyRunning = busyOf(target) || target.working,
+            onDismiss = { commandDialogRow = null },
+            onStopTurn = { onStopSession(target) },
+            onSubmitCommand = { cmdText, kind, openChat ->
+                onQuickCommand(target, cmdText, kind, openChat)
+            },
+        )
+    }
+
+    branchDialogRow?.let { parent ->
+        val currentPid = ProjectRepository.resolveProjectIdForSession(
+            sessionKeys = listOf(parent.dbId, parent.liveId, parent.key),
+            sessionCwd = cwdOf(parent),
+            sessionMap = sessionProjectMap,
+            projects = projects,
+        )?.takeIf { projectsById.containsKey(it) } ?: selectedProjectId
+        CreateSubBranchDialog(
+            parentRow = parent,
+            projects = projects,
+            initialProjectId = currentPid,
+            parentIsBusy = busyOf(parent) || parent.working,
+            onDismiss = { branchDialogRow = null },
+            onRequestCreateSubProject = { rootProj ->
+                branchDialogRow = null
+                onRequestCreateProject(rootProj.domain, rootProj)
+            },
+            onConfirmBranch = { branchTitle, initialCmd, targetPid, openChat ->
+                onCreateBranch(parent, branchTitle, initialCmd, targetPid, openChat)
+            },
+        )
+    }
+
+    assignDialogTarget?.let { (sids, labelSummary) ->
+        val currentPid = if (sids.size == 1) sessionProjectMap[sids.first()] else null
+        QuickAssignProjectDialog(
+            titleSummary = labelSummary,
+            sessionCount = sids.size,
+            projects = projects,
+            currentProjectId = currentPid,
+            onAssign = { targetPid ->
+                onAssignSessionsToProject(sids, targetPid)
+                assignDialogTarget = null
+                if (bulkMode) {
+                    bulkMode = false
+                    selectedBulkIds = emptySet()
+                }
+            },
+            onCreateNewProject = { dom ->
+                assignDialogTarget = null
+                onRequestCreateProject(dom, null)
+            },
+            onCreateSubProject = { rootProj ->
+                assignDialogTarget = null
+                onRequestCreateProject(rootProj.domain, rootProj)
+            },
+            onDismiss = { assignDialogTarget = null },
         )
     }
 }
@@ -744,14 +994,22 @@ private fun TopicCard(
     source: String?,
     long: Boolean,
     messageCount: Int,
+    bulkMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
     onOpen: () -> Unit,
     onOpenChild: (DrawerRow) -> Unit = {},
+    onCommand: () -> Unit = {},
+    onCommandChild: (DrawerRow) -> Unit = {},
+    onBranch: () -> Unit = {},
+    onStop: () -> Unit = {},
     onTogglePin: () -> Unit,
     onArchive: () -> Unit,
     onCzip: () -> Unit,
     onRename: (String) -> Unit = {},
     onDelete: () -> Unit = {},
     onAssignProject: () -> Unit = {},
+    onAssignChildProject: (DrawerRow) -> Unit = {},
     projectName: String? = null,
     busy: Boolean = row.working,
     speed: String? = null,
@@ -769,9 +1027,9 @@ private fun TopicCard(
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.large)
                 .background(HermesColors.SurfaceCard)
-                .workingBorder(busy, MaterialTheme.shapes.large, HermesColors.Border)
+                .workingBorder(busy, MaterialTheme.shapes.large, if (selected) HermesColors.Midground else HermesColors.Border)
                 .combinedClickable(
-                    onClick = onOpen,
+                    onClick = { if (bulkMode) onToggleSelect() else onOpen() },
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         menu = true
@@ -780,7 +1038,16 @@ private fun TopicCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusDot(row)
+                if (bulkMode) {
+                    androidx.compose.material3.Checkbox(
+                        checked = selected,
+                        onCheckedChange = { onToggleSelect() },
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                } else {
+                    StatusDot(row)
+                }
                 Text(
                     displayLabel(row.title),
                     color = HermesColors.TextPrimary,
@@ -827,13 +1094,35 @@ private fun TopicCard(
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
-                if (!projectName.isNullOrBlank()) Badge("📁 $projectName", HermesColors.Midground)
                 if (long) Badge(S.t2("uzun · czip", "long · czip"), HermesColors.Midground)
             }
 
-            SubagentBranchList(row.childRows, onOpenChild)
+            WorkCardQuickActionBar(
+                projectName = projectName,
+                busy = busy,
+                onAssignProject = onAssignProject,
+                onQuickCommand = onCommand,
+                onBranch = onBranch,
+                onStop = if (busy) onStop else null,
+            )
+
+            InteractiveBranchTree(
+                childRows = row.childRows,
+                busyOf = { it.working },
+                onOpenChild = onOpenChild,
+                onCommandChild = onCommandChild,
+                onAssignChildProject = onAssignChildProject,
+            )
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(S.t2("Hızlı emir ver", "Quick command")) },
+                onClick = { menu = false; onCommand() },
+            )
+            DropdownMenuItem(
+                text = { Text(S.t2("Alt dal aç", "Open sub-branch")) },
+                onClick = { menu = false; onBranch() },
+            )
             DropdownMenuItem(
                 text = { Text(S.t2("Projeye taşı", "Move to project")) },
                 leadingIcon = { Icon(Icons.Default.Folder, null) },
@@ -999,7 +1288,7 @@ fun CzipBanner(
 }
 
 
-enum class HomeViewMode { Stream, Cards }
+enum class HomeViewMode { Stream, Projects, Cards }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

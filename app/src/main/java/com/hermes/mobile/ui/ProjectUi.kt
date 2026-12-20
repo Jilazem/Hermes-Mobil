@@ -66,6 +66,7 @@ fun ProjectTreeBar(
     selectedDomain: String,
     selectedProjectId: String?,
     syncing: Boolean = false,
+    projectLiveCounts: Map<String, Int> = emptyMap(),
     onSyncProjects: () -> Unit = {},
     onSelectDomain: (String) -> Unit,
     onSelectProject: (String?) -> Unit,
@@ -163,6 +164,8 @@ fun ProjectTreeBar(
             PROJECT_DOMAINS.forEach { domain ->
                 val count = if (domain == PROJECT_DOMAIN_ALL) projects.size
                 else projects.count { it.domain.equals(domain, ignoreCase = true) }
+                val liveInDomain = if (domain == PROJECT_DOMAIN_ALL) 0
+                else (projectLiveCounts[ProjectRepository.domainTargetId(domain)] ?: 0)
                 val selected = selectedDomain == domain && selectedProjectId == null
                 val domainActive = selectedDomain == domain
                 Surface(
@@ -178,17 +181,32 @@ fun ProjectTreeBar(
                     },
                     modifier = Modifier.border(
                         1.dp,
-                        if (domainActive) HermesColors.Midground else HermesColors.Border,
+                        if (domainActive) HermesColors.Midground
+                        else if (liveInDomain > 0) HermesColors.Online.copy(alpha = 0.6f)
+                        else HermesColors.Border,
                         RoundedCornerShape(16.dp),
                     ),
                 ) {
-                    Text(
-                        text = if (count > 0 && domain != PROJECT_DOMAIN_ALL) "$domain $count" else domain,
-                        color = if (selected) HermesColors.OnAccent else HermesColors.TextSecondary,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (domainActive) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                    )
+                    Row(
+                        Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (liveInDomain > 0) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(if (selected) HermesColors.OnAccent else HermesColors.Online),
+                            )
+                        }
+                        Text(
+                            text = if (count > 0 && domain != PROJECT_DOMAIN_ALL) "$domain $count" else domain,
+                            color = if (selected) HermesColors.OnAccent else HermesColors.TextSecondary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (domainActive || liveInDomain > 0) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
                 }
             }
         }
@@ -209,16 +227,20 @@ fun ProjectTreeBar(
                     val isSub = project.parentProjectId != null
                     val isMacSynced = ProjectRepository.isMacProjectId(project.id)
                     Box {
+                        val liveInProject = projectLiveCounts[project.id] ?: 0
                         Row(
                             Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (isSelected) HermesColors.Midground.copy(alpha = 0.22f)
+                                    else if (liveInProject > 0) HermesColors.Online.copy(alpha = 0.10f)
                                     else HermesColors.SurfaceDim,
                                 )
                                 .border(
                                     1.dp,
-                                    if (isSelected) HermesColors.Midground else HermesColors.Border,
+                                    if (isSelected) HermesColors.Midground
+                                    else if (liveInProject > 0) HermesColors.Online.copy(alpha = 0.55f)
+                                    else HermesColors.Border,
                                     RoundedCornerShape(12.dp),
                                 )
                                 .combinedClickable(
@@ -235,7 +257,11 @@ fun ProjectTreeBar(
                             Icon(
                                 if (isSub) Icons.Default.SubdirectoryArrowRight else Icons.Default.Folder,
                                 contentDescription = null,
-                                tint = if (isSelected) HermesColors.Midground else HermesColors.TextMuted,
+                                tint = when {
+                                    liveInProject > 0 -> HermesColors.Online
+                                    isSelected -> HermesColors.Midground
+                                    else -> HermesColors.TextMuted
+                                },
                                 modifier = Modifier.size(13.dp),
                             )
                             if (project.pinned) {
@@ -248,12 +274,20 @@ fun ProjectTreeBar(
                             }
                             Text(
                                 text = project.name,
-                                color = if (isSelected) HermesColors.TextPrimary else HermesColors.TextSecondary,
+                                color = if (isSelected || liveInProject > 0) HermesColors.TextPrimary else HermesColors.TextSecondary,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                fontWeight = if (isSelected || liveInProject > 0) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (liveInProject > 0) {
+                                Text(
+                                    text = "●$liveInProject",
+                                    color = HermesColors.Online,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                             if (isMacSynced) {
                                 Icon(
                                     Icons.Default.CloudDone,
