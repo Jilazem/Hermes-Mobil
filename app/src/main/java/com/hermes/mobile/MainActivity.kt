@@ -1942,10 +1942,12 @@ private fun HermesApp(
                             showSystemAndSubagents = settings.showSystemAndSubagentsInFeed,
                             onOpen = { row ->
                                 activeNewChatTargetId = null
+                                val restModel = (restById[row.dbId] ?: restById[row.liveId])?.model
                                 chatViewModel.continueSession(
                                     liveId = row.liveId.ifBlank { row.dbId },
                                     dbId = row.dbId.ifBlank { row.liveId },
                                     title = row.title,
+                                    initialModel = restModel,
                                 )
                                 showHome = false
                             },

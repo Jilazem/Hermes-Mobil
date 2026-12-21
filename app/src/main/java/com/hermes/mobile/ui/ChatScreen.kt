@@ -858,6 +858,17 @@ fun ChatScreen(
             statusStrip()
         }
 
+        // Antigravity (AGY) tarzı hızlı model + düşünme çubuğu — composer'ın hemen üstünde,
+        // başparmak mesafesinde her zaman görünür.
+        AgyComposerModelBar(
+            currentModel = state.currentModel,
+            currentProvider = state.currentProvider,
+            reasoningLevel = reasoningLevel,
+            online = state.connection is ConnectionState.Open,
+            onOpenModelPicker = onOpenModelPicker,
+            onOpenReasoning = { onOpenReasoning(); reasoningSheet = true },
+        )
+
         ChatComposer(
             draft = draft,
             // Yazmak her zaman açık; kopukken mesaj kuyruğa giriyor.
@@ -1104,8 +1115,15 @@ private fun ChatHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(state.currentModel?.takeIf { it.isNotBlank() } ?: S.t2("Model seç ▾", "Choose model ▾"),
-                color = HermesColors.TextMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val headerModel = state.currentModel?.takeIf { it.isNotBlank() }?.let { AgyModelDisplay.formatModelName(it) }
+                ?: S.t2("Model seç ▾", "Choose model ▾")
+            Text(
+                headerModel,
+                color = HermesColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             problem?.let {
                 Text(it, color = HermesColors.Danger, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
@@ -2114,9 +2132,11 @@ private fun ChatCompactTopBar(
         isConnecting -> HermesColors.Busy
         else -> HermesColors.Danger
     }
+    val en = S.lang == Lang.EN
     val modelShort = state.currentModel?.takeIf { it.isNotBlank() }
-        ?.substringAfterLast('/')
+        ?.let { AgyModelDisplay.formatModelName(it) }
         ?: S.t2("Model seç", "Select model")
+    val effortBadge = AgyModelDisplay.compactEffortBadge(reasoningLevel, en)
 
     val drawerLabel = S.t2("Sohbetler", "Chats")
     val newChatLabel = S.t2("Yeni sohbet", "New chat")
@@ -2131,9 +2151,9 @@ private fun ChatCompactTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(HermesColors.Background)
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         IconButton(
             onClick = onOpenDrawer,
@@ -2147,15 +2167,15 @@ private fun ChatCompactTopBar(
             )
         }
 
-        // 1-Dokunuş Model Seçici Çipi
+        // Antigravity (AGY) tarzı 1-Dokunuş Model + Düşünme Seçici Kapsülü
         Row(
             modifier = Modifier
                 .weight(1f, fill = false)
-                .clip(RoundedCornerShape(16.dp))
-                .background(HermesColors.Surface)
-                .border(1.dp, HermesColors.Border, RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
+                .background(HermesColors.SurfaceCard)
+                .border(1.dp, HermesColors.BorderStrong.copy(alpha = 0.75f), RoundedCornerShape(18.dp))
                 .clickable(onClick = onOpenModelPicker)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -2172,41 +2192,31 @@ private fun ChatCompactTopBar(
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 155.dp),
+                modifier = Modifier.widthIn(max = 185.dp),
             )
+            if (effortBadge != null) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(HermesColors.Midground.copy(alpha = 0.16f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = effortBadge,
+                        color = HermesColors.Midground,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
             Icon(
                 Icons.Default.ExpandMore,
                 contentDescription = null,
                 tint = HermesColors.TextMuted,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(16.dp),
             )
-        }
-
-        // 1-Dokunuş Düşünme (Reasoning) Rozeti
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(14.dp))
-                .background(HermesColors.SurfaceDim)
-                .clickable(onClick = onOpenReasoning)
-                .padding(horizontal = 7.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Icon(
-                Icons.Default.Psychology,
-                contentDescription = null,
-                tint = HermesColors.Midground,
-                modifier = Modifier.size(14.dp),
-            )
-            if (!reasoningLevel.isNullOrBlank()) {
-                Text(
-                    text = reasoningLevel,
-                    color = HermesColors.TextSecondary,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                )
-            }
         }
 
         Spacer(Modifier.weight(1f))
@@ -2268,6 +2278,110 @@ private fun ChatCompactTopBar(
                 tint = HermesColors.Midground,
                 modifier = Modifier.size(19.dp),
             )
+        }
+    }
+}
+
+/**
+ * Antigravity (AGY) tarzı composer üstü model + düşünme şeridi.
+ * Kullanıcı mesaj yazarken hangi model ve düşünme seviyesinde olduğunu göz ucuyla görür,
+ * tek dokunuşla AGY model seçicisini açar.
+ */
+@Composable
+private fun AgyComposerModelBar(
+    currentModel: String?,
+    currentProvider: String?,
+    reasoningLevel: String?,
+    online: Boolean,
+    onOpenModelPicker: () -> Unit,
+    onOpenReasoning: () -> Unit,
+) {
+    val en = S.lang == Lang.EN
+    val formattedModel = currentModel?.takeIf { it.isNotBlank() }
+        ?.let { AgyModelDisplay.formatModelName(it) }
+        ?: S.t2("Model seç", "Select model")
+    val formattedProvider = AgyModelDisplay.formatProviderName(currentProvider)
+    val effort = AgyModelDisplay.compactEffortBadge(reasoningLevel, en)
+    val isLocal = AgyModelDisplay.isLocalProvider(currentProvider, currentModel)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clip(RoundedCornerShape(12.dp))
+                .background(HermesColors.SurfaceDim)
+                .border(1.dp, HermesColors.Border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                .clickable(onClick = onOpenModelPicker)
+                .padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = "✦",
+                color = if (online) HermesColors.Midground else HermesColors.TextFaint,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = formattedModel,
+                color = HermesColors.TextPrimary,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 175.dp),
+            )
+            if (formattedProvider.isNotBlank()) {
+                Text(
+                    text = "· $formattedProvider",
+                    color = if (isLocal) HermesColors.Online else HermesColors.TextFaint,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 95.dp),
+                )
+            }
+            Icon(
+                Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = HermesColors.TextMuted,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+
+        if (effort != null) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(HermesColors.Midground.copy(alpha = 0.12f))
+                    .border(1.dp, HermesColors.Midground.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenReasoning)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(
+                    Icons.Default.Psychology,
+                    contentDescription = null,
+                    tint = HermesColors.Midground,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = effort,
+                    color = HermesColors.Midground,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

@@ -278,7 +278,28 @@ data class ModelProvider(
 }
 
 @Serializable
-data class ModelOptions(val providers: List<ModelProvider> = emptyList(), val notice: String? = null)
+data class ModelOptions(
+    val providers: List<ModelProvider> = emptyList(),
+    val notice: String? = null,
+    @SerialName("current_model") val currentModel: String? = null,
+    @SerialName("current_provider") val currentProvider: String? = null,
+    val current: ModelInfo? = null,
+) {
+    val resolvedCurrentModel: String?
+        get() = currentModel?.takeIf { it.isNotBlank() }
+            ?: current?.model?.takeIf { it.isNotBlank() }
+
+    val resolvedCurrentProvider: String?
+        get() = currentProvider?.takeIf { it.isNotBlank() }
+            ?: current?.provider?.takeIf { it.isNotBlank() }
+            ?: providers.firstOrNull { it.isCurrent }?.slug?.takeIf { it.isNotBlank() }
+}
+
+data class SessionModelSnapshot(
+    val model: String? = null,
+    val provider: String? = null,
+    val reasoningEffort: String? = null,
+)
 
 /** GET /api/model/info */
 @Serializable

@@ -2977,6 +2977,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (this@ChatViewModel.profile == p && generation == modelsLoadGeneration) {
                     _modelProviders.value = options.providers
                     _modelsError.value = options.notice
+                    val fallbackModel = options.resolvedCurrentModel
+                    val fallbackProvider = options.resolvedCurrentProvider
+                    if (_state.value.currentModel.isNullOrBlank() && !fallbackModel.isNullOrBlank()) {
+                        _state.update {
+                            if (it.currentModel.isNullOrBlank()) {
+                                it.copy(
+                                    currentModel = fallbackModel,
+                                    currentProvider = fallbackProvider ?: it.currentProvider,
+                                )
+                            } else it
+                        }
+                    } else if (_state.value.currentModel.isNullOrBlank()) {
+                        // Sunucu `model.options` içinde aktif modeli dönmediyse `/api/model/info` ile tamamla
+                        runCatching { HermesClient(p).modelInfo() }.getOrNull()?.let { info ->
+                            if (!info.model.isNullOrBlank()) {
+                                _state.update {
+                                    if (it.currentModel.isNullOrBlank()) {
+                                        it.copy(
+                                            currentModel = info.model,
+                                            currentProvider = info.provider ?: fallbackProvider ?: it.currentProvider,
+                                        )
+                                    } else it
+                                }
+                            }
+                        }
+                    }
                     if (options.providers.none { it.models.isNotEmpty() })
                         _modelsError.value = tr("Sunucu kullanılabilir model listesi göndermedi", "The server returned no models")
                 }
@@ -3201,7 +3227,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 newSessionJob?.join()
                 reasoningChoiceJob?.join()
-                check(client === gw && gw.awaitOpen()) { tr("Gateway bağlı değil", "Gateway is disconnected") }
+                if (gw.connection.value !is ConnectionState.Open) {
+                    gw.connect()
+                }
+                check(client === gw && gw.awaitOpen(10_000)) { tr("Gateway bağlı değil", "Gateway is disconnected") }
                 val before = _state.value
                 val sid = if (before.sessionId == null && before.storedSessionId == null) {
                     // Validate the pick on the real session, even before its first prompt.
@@ -3231,9 +3260,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 check(client === gw && _state.value.sessionId == sid) { "Konuşma değişti; seçimi açık sohbette kontrol edin" }
                 preferredModel = "${switchRes.provider}|${switchRes.model}"
+                val prettyModel = com.hermes.mobile.ui.AgyModelDisplay.formatModelName(switchRes.model)
+                    .ifBlank { switchRes.model }
                 val message = if (switchRes.deferred)
-                    tr("${switchRes.model} seçildi; bir sonraki mesajdan itibaren uygulanacak", "${switchRes.model} selected; applies from your next message")
-                else tr("Model seçildi: ${switchRes.model}", "Model selected: ${switchRes.model}")
+                    tr("$prettyModel seçildi; bir sonraki mesajdan itibaren uygulanacak", "$prettyModel selected; applies from your next message")
+                else tr("Model: $prettyModel", "Model: $prettyModel")
                 _state.update { it.copy(
                     currentModel = switchRes.model,
                     currentProvider = switchRes.provider,
@@ -3252,7 +3283,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             catch (e: Exception) {
                 DiagLog.w("model", "model seçilemedi ($provider/$model): ${e.message}")
                 if (client === gw) {
-                    val error = tr("Model seçilemedi: ", "Could not select model: ") + (e.message ?: "?")
+                    val error = com.hermes.mobile.ui.AgyModelDisplay.friendlySwitchError(
+                        rawError = e.message,
+                        provider = provider,
+                        model = model,
+                        en = tr("tr", "en") == "en",
+                    )
                     _modelsError.value = error
                     _state.update { it.copy(notice = error) }
                 }
@@ -3724,8 +3760,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         newSessionJob?.cancel()
         _state.update { ChatState(
             connection = it.connection,
-            currentModel = preferredModel.substringAfter("|", "").takeIf { m -> m.isNotBlank() },
-            currentProvider = preferredModel.substringBefore("|", "").takeIf { p -> p.isNotBlank() },
+            currentModel = preferredModel.substringAfter("|", "").takeIf { m -> m.isNotBlank() } ?: it.currentModel,
+            currentProvider = preferredModel.substringBefore("|", "").takeIf { p -> p.isNotBlank() } ?: it.currentProvider,
         ) }
         streamingKey = null
         thinkingKey = null
@@ -3770,7 +3806,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 if (sessionGeneration != myGen) return@launch
                 profileArg?.let { agent -> profile?.let { agentBindings.remember(it.id, binding.storedId, agent) } }
                 _sessionProfile.value = profileArg
-                _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }
+                val createdInfo = gw.sessionModelInfo(binding.runtimeId) ?: gw.sessionModelInfo(binding.storedId)
+                _state.update { st ->
+                    st.copy(
+                        sessionId = binding.runtimeId,
+                        storedSessionId = binding.storedId,
+                        currentModel = createdInfo?.model?.takeIf { it.isNotBlank() } ?: st.currentModel,
+                        currentProvider = createdInfo?.provider?.takeIf { it.isNotBlank() } ?: st.currentProvider,
+                    )
+                }
+                createdInfo?.reasoningEffort?.takeIf { it.isNotBlank() }?.let { eff ->
+                    _reasoningStatus.value = ReasoningStatus(eff, _reasoningStatus.value.displayOn)
+                }
                 onSessionChanged?.invoke(binding.storedId)
                 deliverSessionCreated(myGen, binding.storedId)
                 DiagLog.i(
@@ -3898,7 +3945,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
                 profileArg?.let { agent -> profile?.let { agentBindings.remember(it.id, binding.storedId, agent) } }
                 _sessionProfile.value = profileArg
-                _state.update { it.copy(sessionId = binding.runtimeId, storedSessionId = binding.storedId) }
+                val createdInfo = gw.sessionModelInfo(binding.runtimeId) ?: gw.sessionModelInfo(binding.storedId)
+                _state.update { st ->
+                    st.copy(
+                        sessionId = binding.runtimeId,
+                        storedSessionId = binding.storedId,
+                        currentModel = createdInfo?.model?.takeIf { it.isNotBlank() } ?: st.currentModel,
+                        currentProvider = createdInfo?.provider?.takeIf { it.isNotBlank() } ?: st.currentProvider,
+                    )
+                }
+                createdInfo?.reasoningEffort?.takeIf { it.isNotBlank() }?.let { eff ->
+                    _reasoningStatus.value = ReasoningStatus(eff, _reasoningStatus.value.displayOn)
+                }
                 onSessionChanged?.invoke(binding.storedId)
                 deliverSessionCreated(myGen, binding.storedId)
                 applyPreferredModel(gw, binding.runtimeId)
@@ -4139,7 +4197,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * Telegram'dan, cron'dan ya da CLI'dan başlamış bir konuşma böylece
      * telefondan sürdürülebilir.
      */
-    fun continueSession(liveId: String, dbId: String, title: String, banner: String? = null, agentProfile: String? = null) {
+    fun continueSession(
+        liveId: String,
+        dbId: String,
+        title: String,
+        banner: String? = null,
+        agentProfile: String? = null,
+        initialModel: String? = null,
+    ) {
         sessionGeneration++
         pendingCreatedCallback = null
         outbox.clear()
@@ -4179,14 +4244,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // bilinmiyor (canlı oturumlarda profili öğrenmek yok), bu yüzden
         // null ("—"). Oturum düşerse sessizce yeni oturum açılır ve profil
         // seçimi yeniden serbestleşir.
-        _sessionProfile.value = agentProfile ?: sessionAgent(p.id, dbId.ifBlank { liveId })
+        val canonicalKey = dbId.ifBlank { liveId }
+        val cachedChoice = sessionChoices.get(canonicalKey)
+        val cachedGwModel = gw.sessionModelInfo(canonicalKey) ?: gw.sessionModelInfo(liveId)
+        val seedModel = cachedGwModel?.model?.takeIf { it.isNotBlank() }
+            ?: cachedChoice?.model?.takeIf { it.isNotBlank() }
+            ?: initialModel?.takeIf { it.isNotBlank() }
+            ?: preferredModel.substringAfter("|", "").takeIf { it.isNotBlank() }
+        val seedProvider = cachedGwModel?.provider?.takeIf { it.isNotBlank() }
+            ?: cachedChoice?.provider?.takeIf { it.isNotBlank() }
+            ?: preferredModel.substringBefore("|", "").takeIf { it.isNotBlank() && seedModel == preferredModel.substringAfter("|", "") }
+        _sessionProfile.value = agentProfile ?: sessionAgent(p.id, canonicalKey)
         _state.update {
             ChatState(
                 connection = it.connection,
-                currentModel = null,
-                currentProvider = null,
+                currentModel = seedModel,
+                currentProvider = seedProvider,
                 sessionId = liveId,
-                storedSessionId = dbId.ifBlank { liveId },
+                storedSessionId = canonicalKey,
                 // Tur-4 (P3 #8): üst şerit KONUYU gösterir — model orada durmaz.
                 topic = title,
                 // KALAN-1: geçmiş gelene kadar iskelet balonlar (aşağıda
@@ -4199,7 +4274,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         // V5-2: oturum bazlı model/düşünme hafızası — kayıt varsa geri gelir.
-        restoreSessionChoice(dbId.ifBlank { liveId })
+        restoreSessionChoice(canonicalKey)
 
         sessionLoadJob = viewModelScope.launch {
             // Oturum gateway'in belleğinde hâlâ duruyor mu? Duruyorsa tam
@@ -4212,8 +4287,31 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             val runtimeId = attached.getOrNull()
             val alive = runtimeId != null
             if (runtimeId != null) {
-                _state.update { it.copy(sessionId = runtimeId, storedSessionId = gw.storedSessionId(runtimeId)) }
-                onSessionChanged?.invoke(gw.storedSessionId(runtimeId))
+                val stored = gw.storedSessionId(runtimeId)
+                val liveInfo = gw.sessionModelInfo(runtimeId) ?: gw.sessionModelInfo(stored)
+                _state.update { st ->
+                    st.copy(
+                        sessionId = runtimeId,
+                        storedSessionId = stored,
+                        currentModel = liveInfo?.model?.takeIf { it.isNotBlank() } ?: st.currentModel,
+                        currentProvider = liveInfo?.provider?.takeIf { it.isNotBlank() } ?: st.currentProvider,
+                    )
+                }
+                liveInfo?.reasoningEffort?.takeIf { it.isNotBlank() }?.let { eff ->
+                    _reasoningStatus.value = ReasoningStatus(eff, _reasoningStatus.value.displayOn)
+                }
+                onSessionChanged?.invoke(stored)
+            }
+            if (_state.value.currentModel.isNullOrBlank()) {
+                runCatching { HermesClient(p).modelInfo() }.getOrNull()?.let { info ->
+                    if (!info.model.isNullOrBlank()) {
+                        _state.update { st ->
+                            if (st.currentModel.isNullOrBlank()) {
+                                st.copy(currentModel = info.model, currentProvider = info.provider ?: st.currentProvider)
+                            } else st
+                        }
+                    }
+                }
             }
 
             // Canlı oturumun geçmişi gateway belleğinde; REST'te görünmüyor.
@@ -4367,6 +4465,21 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         when (type) {
+            "session.info" -> {
+                val snap = com.hermes.mobile.data.parseSessionModelSnapshot(payload)
+                if (snap != null) {
+                    _state.update { st ->
+                        st.copy(
+                            currentModel = snap.model?.takeIf { it.isNotBlank() } ?: st.currentModel,
+                            currentProvider = snap.provider?.takeIf { it.isNotBlank() } ?: st.currentProvider,
+                        )
+                    }
+                    snap.reasoningEffort?.takeIf { it.isNotBlank() }?.let { eff ->
+                        _reasoningStatus.value = ReasoningStatus(eff, _reasoningStatus.value.displayOn)
+                    }
+                }
+            }
+
             "message.start" -> {
                 // Yeni yanıt: saat sıfırdan başlar, göstergenin donmuş hali düşer.
                 streamMeter.reset()

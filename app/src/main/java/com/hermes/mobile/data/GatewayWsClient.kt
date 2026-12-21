@@ -83,12 +83,25 @@ class GatewayWsClient(
     private val pendingLock = Any()
     internal val pendingRequestCount: Int get() = synchronized(pendingLock) { pending.size }
     private val sessionBindings = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val sessionModels = java.util.concurrent.ConcurrentHashMap<String, SessionModelSnapshot>()
     private val executionGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile private var canonicalBackend = false
 
     private fun rememberProtocol(value:JsonElement?) {
         val info=(value as? JsonObject)?.get("info") as? JsonObject
         if((info?.get("desktop_protocol") as? JsonPrimitive)?.content=="hermes-gateway-v1")canonicalBackend=true
+    }
+
+    fun sessionModelInfo(sessionId: String?): SessionModelSnapshot? {
+        val sid = sessionId?.trim().orEmpty()
+        if (sid.isEmpty()) return null
+        return sessionModels[sid] ?: sessionBindings[sid]?.let { sessionModels[it] }
+    }
+
+    private fun rememberSessionModel(runtimeId: String, storedId: String, result: JsonElement?) {
+        val snap = parseSessionModelSnapshot(result) ?: return
+        if (runtimeId.isNotBlank()) sessionModels[runtimeId] = snap
+        if (storedId.isNotBlank()) sessionModels[storedId] = snap
     }
 
     /** Only server-issued generations may fence Stop; never guess or advance a rejected fence. */
@@ -111,6 +124,7 @@ class GatewayWsClient(
         rememberProtocol(result)
         val binding = SessionBinding.parse(result, requestedId)
         sessionBindings[binding.runtimeId] = binding.storedId
+        rememberSessionModel(binding.runtimeId, binding.storedId, result)
         // M1c: bağlandıktan sonra bu soket artık bu oturumun — yeniden bağlanma
         // `fresh=1` istememeli, aynı oturumu `resume=<stored>` ile istemeli.
         freshWanted.set(false)
@@ -140,6 +154,7 @@ class GatewayWsClient(
         rememberProtocol(result)
         val binding = SessionBinding.parse(result, "")
         sessionBindings[binding.runtimeId] = binding.storedId
+        rememberSessionModel(binding.runtimeId, binding.storedId, result)
         freshWanted.set(false)
         resumeWanted = binding.storedId.takeIf { it.isNotBlank() }
         return binding
@@ -836,6 +851,34 @@ class GatewayWsClient(
      * - Eski bağımsız TUI yan-sunucularında (`unknown method: session.mutate`) şeffaf biçimde
      *   eski `slash.exec("/model ...")` yoluna düşer.
      */
+    /**
+     * Yarım kalmış (`status == "unknown"`) bir oturum turu `session.mutate`'i `unknown_execution`
+     * ile kilitlediğinde, `prompt.resolve_unknown` ile kilitli kaydı temizler.
+     */
+    private suspend fun resolveUnknownAdmissionsIfPresent(sessionId: String, snap: JsonObject): Int {
+        val unknown = extractUnknownAdmissions(snap)
+        if (unknown.isEmpty()) return 0
+        var cleared = 0
+        for ((admissionId, generation) in unknown.take(5)) {
+            val ok = runCatching {
+                request(
+                    "prompt.resolve_unknown",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(sessionId))
+                        put("admission_id", JsonPrimitive(admissionId))
+                        put("execution_generation", JsonPrimitive(generation))
+                    },
+                    timeoutMs = 15_000,
+                )
+                true
+            }.onFailure { e ->
+                DiagLog.w("ws", "prompt.resolve_unknown başarısız ($sessionId/$admissionId): ${e.message}")
+            }.getOrDefault(false)
+            if (ok) cleared++
+        }
+        return cleared
+    }
+
     suspend fun switchSessionModel(
         sessionId: String,
         provider: String,
@@ -843,7 +886,8 @@ class GatewayWsClient(
         reasoning: String? = null,
         persistGlobal: Boolean = false,
     ): SessionModelSwitchResult {
-        for (attempt in 0..1) {
+        var resolvedUnknownOnce = false
+        for (attempt in 0..2) {
             try {
                 val snap = request(
                     "session.resume",
@@ -857,14 +901,24 @@ class GatewayWsClient(
                     rememberProtocol(snap)
                     val targetSid = snap["session_id"]?.jsonPrimitive?.contentOrNullSafe()
                         ?.takeIf { it.isNotBlank() } ?: sessionId
+                    rememberSessionModel(targetSid, storedSessionId(targetSid), snap)
+
+                    // Kilitli `unknown` tur varsa önce temizleyip taze revision/generation al
+                    if (!resolvedUnknownOnce && extractUnknownAdmissions(snap).isNotEmpty()) {
+                        resolvedUnknownOnce = true
+                        if (resolveUnknownAdmissionsIfPresent(targetSid, snap) > 0) {
+                            continue
+                        }
+                    }
+
                     val rev = snap["revision"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull()
                     val gen = snap["execution_generation"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull()
                     if (rev != null) {
-                        val reqId = java.util.UUID.randomUUID().toString().replace("-", "")
                         fun buildMutateParams(confirmToken: String?): JsonObject = buildJsonObject {
                             put("session_id", JsonPrimitive(targetSid))
                             put("operation", JsonPrimitive("model"))
-                            put("request_id", JsonPrimitive(reqId))
+                            // Her gönderim / onay adımı taze request_id taşır (idempotency replay çakışmasın)
+                            put("request_id", JsonPrimitive(java.util.UUID.randomUUID().toString().replace("-", "")))
                             put("expected_revision", JsonPrimitive(rev))
                             if (gen != null) put("expected_generation", JsonPrimitive(gen))
                             put(
@@ -895,6 +949,10 @@ class GatewayWsClient(
                             ?.takeIf { it.isNotBlank() } ?: model
                         val resolvedProvider = mutRes?.get("provider")?.jsonPrimitive?.contentOrNullSafe()
                             ?.takeIf { it.isNotBlank() } ?: provider
+                        val resolvedEffort = mutRes?.get("effort")?.jsonPrimitive?.contentOrNullSafe()
+                            ?.takeIf { it.isNotBlank() } ?: reasoning
+                        sessionModels[targetSid] = SessionModelSnapshot(resolvedModel, resolvedProvider, resolvedEffort)
+                        sessionModels[storedSessionId(targetSid)] = SessionModelSnapshot(resolvedModel, resolvedProvider, resolvedEffort)
                         return SessionModelSwitchResult(
                             applied = true,
                             deferred = false,
@@ -909,8 +967,25 @@ class GatewayWsClient(
                 throw cancelled
             } catch (e: Exception) {
                 val msg = e.message.orEmpty()
-                if (attempt == 0 && (msg.contains("revision_conflict", true) || msg.contains("stale_generation", true))) {
+                if (attempt < 2 && (msg.contains("revision_conflict", true) || msg.contains("stale_generation", true))) {
                     continue
+                }
+                if (attempt < 2 && msg.contains("unknown_execution", true) && !resolvedUnknownOnce) {
+                    resolvedUnknownOnce = true
+                    val freshSnap = runCatching {
+                        request(
+                            "session.resume",
+                            buildJsonObject {
+                                put("session_id", JsonPrimitive(sessionId))
+                                put("omit_messages", JsonPrimitive(true))
+                            },
+                            timeoutMs = 15_000,
+                        )?.jsonObject
+                    }.getOrNull()
+                    val tSid = freshSnap?.get("session_id")?.jsonPrimitive?.contentOrNullSafe()?.takeIf { it.isNotBlank() } ?: sessionId
+                    if (freshSnap != null && resolveUnknownAdmissionsIfPresent(tSid, freshSnap) > 0) {
+                        continue
+                    }
                 }
                 if (msg.contains("unknown method", true) || msg.contains("not_found", true)) {
                     break
@@ -952,7 +1027,8 @@ class GatewayWsClient(
      * günceller; desteklemeyen eski sunucuda `/reasoning <level>` slash komutuna düşer.
      */
     suspend fun switchSessionReasoning(sessionId: String, level: String): Boolean {
-        for (attempt in 0..1) {
+        var resolvedUnknownOnce = false
+        for (attempt in 0..2) {
             try {
                 val snap = request(
                     "session.resume",
@@ -964,6 +1040,10 @@ class GatewayWsClient(
                 )?.jsonObject ?: break
                 val targetSid = snap["session_id"]?.jsonPrimitive?.contentOrNullSafe()
                     ?.takeIf { it.isNotBlank() } ?: sessionId
+                if (!resolvedUnknownOnce && extractUnknownAdmissions(snap).isNotEmpty()) {
+                    resolvedUnknownOnce = true
+                    if (resolveUnknownAdmissionsIfPresent(targetSid, snap) > 0) continue
+                }
                 val rev = snap["revision"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull() ?: break
                 val gen = snap["execution_generation"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull()
                 request(
@@ -983,8 +1063,23 @@ class GatewayWsClient(
                 throw cancelled
             } catch (e: Exception) {
                 val msg = e.message.orEmpty()
-                if (attempt == 0 && (msg.contains("revision_conflict", true) || msg.contains("stale_generation", true))) {
+                if (attempt < 2 && (msg.contains("revision_conflict", true) || msg.contains("stale_generation", true))) {
                     continue
+                }
+                if (attempt < 2 && msg.contains("unknown_execution", true) && !resolvedUnknownOnce) {
+                    resolvedUnknownOnce = true
+                    val freshSnap = runCatching {
+                        request(
+                            "session.resume",
+                            buildJsonObject {
+                                put("session_id", JsonPrimitive(sessionId))
+                                put("omit_messages", JsonPrimitive(true))
+                            },
+                            timeoutMs = 15_000,
+                        )?.jsonObject
+                    }.getOrNull()
+                    val tSid = freshSnap?.get("session_id")?.jsonPrimitive?.contentOrNullSafe()?.takeIf { it.isNotBlank() } ?: sessionId
+                    if (freshSnap != null && resolveUnknownAdmissionsIfPresent(tSid, freshSnap) > 0) continue
                 }
                 if (msg.contains("session_busy", true)) {
                     // Meşgul oturumda slash.exec pending_reasoning olarak sıraya alır
@@ -1286,11 +1381,16 @@ class GatewayWsClient(
             // coroutine'e giderdi ve `message.delta` parçaları sırasını kaybederdi
             // (metin karışık çıkar). `tryEmit` OkHttp'nin tek okuma iş parçacığında
             // eşzamanlı çalışır, böylece sıra korunur.
+            val evSid = params["session_id"]?.jsonPrimitive?.contentOrNullSafe()
+            val evPayload = params["payload"]?.jsonObject
+            if (type == "session.info" && !evSid.isNullOrBlank()) {
+                rememberSessionModel(evSid, storedSessionId(evSid), evPayload)
+            }
             _events.tryEmit(
                 GatewayEvent(
                     type = type,
-                    sessionId = params["session_id"]?.jsonPrimitive?.contentOrNullSafe(),
-                    payload = params["payload"]?.jsonObject,
+                    sessionId = evSid,
+                    payload = evPayload,
                 )
             )
         }
@@ -1775,6 +1875,46 @@ internal fun parseProjectTreeSessionMap(root: JsonObject): Map<String, String> {
                 }
             }
         }
+    }
+    return out
+}
+
+/**
+ * `session.create` / `session.resume` / `session.info` yanıtlarından aktif model, sağlayıcı
+ * ve düşünme çabasını çıkarır.
+ */
+internal fun parseSessionModelSnapshot(result: JsonElement?): SessionModelSnapshot? {
+    val obj = result as? JsonObject ?: return null
+    val info = obj["info"] as? JsonObject ?: obj
+    val model = (info["model"] as? JsonPrimitive)?.contentOrNullSafe()?.trim()?.takeIf { it.isNotBlank() }
+        ?: (obj["model"] as? JsonPrimitive)?.contentOrNullSafe()?.trim()?.takeIf { it.isNotBlank() }
+    val provider = (info["provider"] as? JsonPrimitive)?.contentOrNullSafe()?.trim()?.takeIf { it.isNotBlank() }
+        ?: (obj["provider"] as? JsonPrimitive)?.contentOrNullSafe()?.trim()?.takeIf { it.isNotBlank() }
+    val effort = (info["reasoning_effort"] as? JsonPrimitive)?.contentOrNullSafe()?.trim()?.takeIf { it.isNotBlank() }
+        ?: (info["reasoning_effort_wire"] as? JsonPrimitive)?.contentOrNullSafe()?.trim()?.takeIf { it.isNotBlank() }
+        ?: (obj["reasoning_effort"] as? JsonPrimitive)?.contentOrNullSafe()?.trim()?.takeIf { it.isNotBlank() }
+    if (model == null && provider == null && effort == null) return null
+    return SessionModelSnapshot(model = model, provider = provider, reasoningEffort = effort)
+}
+
+/**
+ * `session.resume` `pending[]` listesindeki `status == "unknown"` (sunucu yeniden başlatma
+ * sırasında yarım kalan) kayıtların `(admission_id, generation)` çiftlerini döndürür.
+ */
+internal fun extractUnknownAdmissions(snap: JsonObject): List<Pair<String, Long>> {
+    val pendingArr = snap["pending"] as? kotlinx.serialization.json.JsonArray ?: return emptyList()
+    val fallbackGen = (snap["execution_generation"] as? JsonPrimitive)?.contentOrNullSafe()?.toLongOrNull() ?: 0L
+    val out = ArrayList<Pair<String, Long>>()
+    for (elem in pendingArr) {
+        val row = elem as? JsonObject ?: continue
+        val status = (row["status"] as? JsonPrimitive)?.contentOrNullSafe()?.trim()?.lowercase(java.util.Locale.ROOT)
+        if (status != "unknown") continue
+        val admId = (row["admission_id"] as? JsonPrimitive)?.contentOrNullSafe()?.trim().orEmpty()
+        if (admId.isEmpty()) continue
+        val gen = (row["generation"] as? JsonPrimitive)?.contentOrNullSafe()?.toLongOrNull()
+            ?: (row["execution_generation"] as? JsonPrimitive)?.contentOrNullSafe()?.toLongOrNull()
+            ?: fallbackGen
+        out += admId to gen
     }
     return out
 }
