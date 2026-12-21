@@ -109,11 +109,23 @@ data class HermesSession(
      * (çözümleyici: [com.hermes.mobile.data.JevBadgeLogic.parse]).
      */
     val jev: String? = null,
+    @SerialName("project_id") val projectId: String? = null,
     @SerialName("parent_session_id") val parentSessionId: String? = null,
     @SerialName("parent_id") val parentId: String? = null,
+    @SerialName("_lineage_root_id") val lineageRootId: String? = null,
+    @SerialName("is_internal_child") val isInternalChild: Boolean = false,
 ) {
+    /**
+     * Alt ajan / dal ebeveyni.
+     * Sunucu context sıkıştırma (compaction) devamı olarak `_lineage_root_id` taşıyan
+     * normal kullanıcı oturumları (`is_internal_child == false`) alt ajan değildir;
+     * bunlar ana akışta üst düzey oturum başı olarak kalmalıdır.
+     */
     val effectiveParentId: String?
-        get() = parentSessionId?.takeIf { it.isNotBlank() } ?: parentId?.takeIf { it.isNotBlank() }
+        get() {
+            if (!lineageRootId.isNullOrBlank() && !isInternalChild) return null
+            return parentSessionId?.takeIf { it.isNotBlank() } ?: parentId?.takeIf { it.isNotBlank() }
+        }
 
     val isActive: Boolean get() = endedAt == null
     val activityTime: Double get() = maxOf(

@@ -1235,6 +1235,18 @@ class GatewayWsClient(
         return res?.get("active_id")?.jsonPrimitive?.contentOrNullSafe()
     }
 
+    override suspend fun fetchProjectSessionMap(): Map<String, String> {
+        val res = request(
+            "projects.tree",
+            buildJsonObject {
+                put("preview_limit", JsonPrimitive(200))
+                put("session_limit", JsonPrimitive(2000))
+            },
+            timeoutMs = 15_000,
+        )?.jsonObject ?: return emptyMap()
+        return parseProjectTreeSessionMap(res)
+    }
+
     private fun failAllPending(reason: String) {
         val snapshot = synchronized(pendingLock) {
             val copy = pending.values.toList()
@@ -1713,4 +1725,56 @@ interface RemoteProjectsPort {
     suspend fun updateProject(id: String, name: String? = null, description: String? = null, primaryPath: String? = null): RemoteProjectDto
     suspend fun deleteProject(id: String): RemoteProjectsResponse
     suspend fun setActiveProject(id: String?): String?
+    suspend fun fetchProjectSessionMap(): Map<String, String> = emptyMap()
+}
+
+/**
+ * Mac Gateway `projects.tree` cevabından açıkça proje kimliğine (`project_id`) bağlanmış
+ * oturum → proje eşlemesini çıkarır.
+ *
+ * Paylaşımlı çalışma klasörü olan projelerde (ör. `01-CALISMA`) sadece `cwd` üzerinden
+ * eşlenen ilgisiz oturumları çekmemek için:
+ * - Klasörlü projelerde yalnızca `previewSessions[].project_id == node.id` olan açık atamalar alınır.
+ * - Klasörsüz projelerde (ör. `UYAP+`, `Araştırma`, `Video`) `sessionIds` tamamı zaten açık
+ *   `project_id` ataması olduğundan eksiksiz alınır.
+ */
+internal fun parseProjectTreeSessionMap(root: JsonObject): Map<String, String> {
+    val projectsArr = root["projects"] as? kotlinx.serialization.json.JsonArray ?: return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    for (elem in projectsArr) {
+        val node = elem as? JsonObject ?: continue
+        val pid = (node["id"] as? JsonPrimitive)?.contentOrNullSafe()?.trim().orEmpty()
+        if (pid.isEmpty() || !ProjectRepository.isMacProjectId(pid)) continue
+        val isAuto = (node["isAuto"] as? JsonPrimitive)?.contentOrNullSafe()?.equals("true", ignoreCase = true) == true
+        val isNoProject = (node["isNoProject"] as? JsonPrimitive)?.contentOrNullSafe()?.equals("true", ignoreCase = true) == true
+        if (isAuto || isNoProject) continue
+
+        val pathVal = (node["path"] as? JsonPrimitive)?.contentOrNullSafe()?.trim().orEmpty()
+        val foldersArr = node["folders"] as? kotlinx.serialization.json.JsonArray
+        val isFolderless = pathVal.isEmpty() && (foldersArr == null || foldersArr.isEmpty())
+
+        val previews = node["previewSessions"] as? kotlinx.serialization.json.JsonArray
+        if (previews != null) {
+            for (sElem in previews) {
+                val sObj = sElem as? JsonObject ?: continue
+                val sid = (sObj["id"] as? JsonPrimitive)?.contentOrNullSafe()?.trim().orEmpty()
+                if (sid.isEmpty()) continue
+                val explicitPid = (sObj["project_id"] as? JsonPrimitive)?.contentOrNullSafe()?.trim().orEmpty()
+                if (explicitPid == pid || (isFolderless && explicitPid.isEmpty())) {
+                    out[sid] = pid
+                }
+            }
+        }
+
+        if (isFolderless) {
+            val sessionIds = node["sessionIds"] as? kotlinx.serialization.json.JsonArray
+            if (sessionIds != null) {
+                for (idElem in sessionIds) {
+                    val sid = (idElem as? JsonPrimitive)?.contentOrNullSafe()?.trim().orEmpty()
+                    if (sid.isNotEmpty()) out[sid] = pid
+                }
+            }
+        }
+    }
+    return out
 }

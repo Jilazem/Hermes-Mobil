@@ -70,6 +70,7 @@ data class DrawerRow(
     val isChild: Boolean = false,
     val childRows: List<DrawerRow> = emptyList(),
     val messageCount: Int? = null,
+    val lineageRootId: String? = null,
 )
 
 /** Çekmece satırı türleri (LazyColumn key'leri çakışmasın diye ayrı önek). */
@@ -205,6 +206,7 @@ fun drawerRows(
                     jev = s.jev.orEmpty(),
                     followed = s.id in flags.followed || l?.id in flags.followed,
                     messageCount = s.messageCount.takeIf { s.messageCountKnown },
+                    lineageRootId = s.lineageRootId?.takeIf { it.isNotBlank() },
                 ),
             )
         }
@@ -535,6 +537,6 @@ fun visibleDrawerRows(
     sourceOf: (DrawerRow) -> String?,
 ): List<DrawerRow> {
     if (tab == 2) return rows
-    if (tab == 4) return rows.filter { !isEmptyConversationRow(it) && isTerminalSource(sourceOf(it)) }
-    return rows.filter { !isEmptyConversationRow(it) && !isTerminalSource(sourceOf(it)) && (isLiveRow(it) || !isNoticeSource(sourceOf(it))) }
+    if (tab == 4) return rows.filter { !isEmptyConversationRow(it) && isTerminalSessionRow(it, sourceOf(it)) }
+    return rows.filter { !isEmptyConversationRow(it) && !isTerminalSessionRow(it, sourceOf(it)) && (isLiveRow(it) || !isNoticeSource(sourceOf(it))) }
 }

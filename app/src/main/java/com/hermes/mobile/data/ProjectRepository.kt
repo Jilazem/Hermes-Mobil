@@ -50,6 +50,7 @@ data class ProjectSyncResult(
     val syncedFromMac: Int = 0,
     val pushedToMac: Int = 0,
     val removedDeleted: Int = 0,
+    val syncedSessionLinks: Int = 0,
     val activeRemoteId: String? = null,
     val error: String? = null,
 )
@@ -372,9 +373,15 @@ class ProjectRepository(
             activeRemoteIds.add(dto.id)
             val prev = localById[dto.id]
             val wsPath = dto.effectiveWorkspacePath
+            val inferred = inferDomain(dto.name, wsPath)
+            val resolvedDomain = when {
+                prev == null -> inferred
+                prev.domain == "Kişisel" && inferred != "Kişisel" -> inferred
+                else -> prev.domain
+            }
             val merged = ProjectEntity(
                 id = dto.id,
-                domain = prev?.domain ?: inferDomain(dto.name, wsPath),
+                domain = resolvedDomain,
                 parentProjectId = null,
                 name = dto.name.trim().ifBlank { prev?.name ?: dto.slug },
                 description = dto.description?.trim() ?: prev?.description.orEmpty(),
@@ -399,12 +406,66 @@ class ProjectRepository(
             }
         }
 
+        // 4. Mac'teki açık oturum → proje atamalarını (`projects.tree`) Room'a eşitle
+        var syncedLinks = 0
+        val remoteSessionMap = runCatching { port.fetchProjectSessionMap() }.getOrDefault(emptyMap())
+        if (remoteSessionMap.isNotEmpty()) {
+            val currentMap = dao.listSessionMappingsOnce().associate { it.sessionId to it.projectId }
+            for ((sid, pid) in remoteSessionMap) {
+                if (sid.isBlank() || pid !in activeRemoteIds) continue
+                val existingPid = currentMap[sid]
+                val shouldUpdate = existingPid == null ||
+                    parseDomainTarget(existingPid) != null ||
+                    (isMacProjectId(existingPid) && existingPid != pid)
+                if (shouldUpdate) {
+                    dao.assignSession(
+                        SessionProjectMapEntity(
+                            sessionId = sid,
+                            projectId = pid,
+                            assignedAtMs = ts,
+                        )
+                    )
+                    syncedLinks++
+                }
+            }
+        }
+
         ProjectSyncResult(
             syncedFromMac = synced,
             pushedToMac = pushed,
             removedDeleted = removed,
+            syncedSessionLinks = syncedLinks,
             activeRemoteId = remoteRes.activeId,
         )
+    }
+
+    /**
+     * Adına göre üst projeyi bulur (örn. `"UYAP+"`); yerelde yoksa önce Mac ile eşitler,
+     * hâlâ yoksa Mac + Room üzerinde oluşturup döndürür.
+     */
+    suspend fun ensureProjectByNameSynced(
+        port: RemoteProjectsPort?,
+        name: String,
+        domain: String,
+        description: String = "",
+    ): ProjectEntity = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Proje adı boş olamaz." }
+        suspend fun findExisting(): ProjectEntity? =
+            dao.listAllOnce().firstOrNull { it.parentProjectId == null && it.name.trim().equals(cleanName, ignoreCase = true) }
+
+        findExisting()?.let { return@withContext it }
+        if (port != null) {
+            runCatching { syncWithRemote(port) }
+            findExisting()?.let { return@withContext it }
+        }
+        val created = createProjectSynced(
+            port = port,
+            domain = domain,
+            name = cleanName,
+            description = description,
+        )
+        created.project ?: createProject(domain = domain, name = cleanName, description = description)
     }
 
     suspend fun notifyActiveProject(port: RemoteProjectsPort?, projectId: String?) = withContext(Dispatchers.IO) {
@@ -431,6 +492,9 @@ class ProjectRepository(
 
     companion object {
         private const val DOMAIN_PREFIX = "domain:"
+        const val UYAP_PLUS_PROJECT_NAME = "UYAP+"
+        const val UYAP_PLUS_PROJECT_DESCRIPTION =
+            "UYAP Mobil (UYAP+) üzerinden gönderilen bilirkişi rapor ve dosya inceleme görevleri"
 
         fun isMacProjectId(id: String): Boolean = id.startsWith("p_")
 
@@ -448,7 +512,7 @@ class ProjectRepository(
         fun inferDomain(name: String, workspacePath: String = ""): String {
             val hay = ("$name $workspacePath").lowercase(Locale.forLanguageTag("tr-TR"))
             return when {
-                listOf("bilirkişi", "bilirkisi", "kamulaştırma", "kamulastirma", "adliye", "mahkeme", "icra", "kira", "rapor", "dava", "tapu").any { it in hay } -> "Adliye"
+                listOf("uyap", "bilirkişi", "bilirkisi", "kamulaştırma", "kamulastirma", "adliye", "mahkeme", "icra", "kira", "rapor", "dava", "tapu").any { it in hay } -> "Adliye"
                 listOf("video", "viral", "minimax", "medya", "film", "shorts", "reels", "studio", "kurg", "sinema").any { it in hay } -> "Medya"
                 listOf("borsa", "finans", "bist", "hisse", "kripto", "altın", "altin", "döviz").any { it in hay } -> "Finans"
                 listOf("kod", "hermes", "mobil", "android", "yazılım", "yazilim", "github", "repo", "app", "web").any { it in hay } -> "Yazılım"

@@ -46,8 +46,11 @@ fun classifySessionOrigin(
     }
 
     val s = source?.trim()?.lowercase(java.util.Locale.ROOT)
+    val isLocalGatewayAppSession = row.dbId.startsWith("local-") ||
+        row.liveId.startsWith("local-") ||
+        row.lineageRootId?.startsWith("local-") == true
 
-    if (isTerminalSource(s)) return SessionOrigin.TERMINAL
+    if (isTerminalSessionRow(row, s)) return SessionOrigin.TERMINAL
 
     if (s in setOf("cron", "scheduled", "scheduler", "automation", "timer")) {
         return SessionOrigin.SCHEDULED_AUTOMATION
@@ -57,7 +60,9 @@ fun classifySessionOrigin(
         return SessionOrigin.SYSTEM_INTERNAL
     }
 
-    if (s in setOf("user", "chat", "direct", "manual", "gui", "web", "webapp", "desktop", "local", "android", "mobile", "telegram")) {
+    if (isLocalGatewayAppSession ||
+        s in setOf("user", "chat", "direct", "manual", "gui", "web", "webapp", "desktop", "local", "android", "mobile", "telegram")
+    ) {
         return if (!row.jev.isNullOrBlank() || row.title.contains("Görevi")) {
             SessionOrigin.USER_INITIATED_BOT_TASK
         } else {
@@ -88,6 +93,16 @@ enum class HomeFilter(val labelTr: String, val labelEn: String) {
 }
 
 fun isTerminalSource(source: String?): Boolean = source?.trim()?.lowercase(java.util.Locale.ROOT) in setOf("cli", "tui", "terminal")
+
+/**
+ * Gateway uygulaması/UYAP+ üzerinden açılan `local-*` oturumları sunucuda sıkıştırma sonrası
+ * `source = "cli"` olarak işaretlense bile terminal oturumu değil, kullanıcı konusudur.
+ */
+fun isTerminalSessionRow(row: DrawerRow, source: String?): Boolean =
+    isTerminalSource(source) &&
+        !row.dbId.startsWith("local-") &&
+        !row.liveId.startsWith("local-") &&
+        row.lineageRootId?.startsWith("local-") != true
 
 /** An open or failed conversation is not evidence of ongoing agent work. */
 fun isLiveRow(row: DrawerRow): Boolean =

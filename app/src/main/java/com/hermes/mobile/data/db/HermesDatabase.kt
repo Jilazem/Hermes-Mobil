@@ -227,6 +227,9 @@ interface ProjectDao {
     @Query("SELECT * FROM session_project_map")
     fun observeSessionMappings(): Flow<List<SessionProjectMapEntity>>
 
+    @Query("SELECT * FROM session_project_map")
+    suspend fun listSessionMappingsOnce(): List<SessionProjectMapEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun assignSession(mapping: SessionProjectMapEntity)
 

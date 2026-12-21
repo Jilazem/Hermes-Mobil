@@ -1001,7 +1001,15 @@ private fun HermesApp(
     val projectRepo = remember(projectCtx) { ProjectRepository(projectCtx) }
     val projectScope = rememberCoroutineScope()
     val projects by projectRepo.observeProjects().collectAsStateWithLifecycle(initialValue = emptyList())
-    val sessionProjectMap by projectRepo.observeSessionMap().collectAsStateWithLifecycle(initialValue = emptyMap())
+    val roomSessionProjectMap by projectRepo.observeSessionMap().collectAsStateWithLifecycle(initialValue = emptyMap())
+    val sessionProjectMap = remember(state.sessions, roomSessionProjectMap) {
+        buildMap {
+            state.sessions.forEach { s ->
+                s.projectId?.trim()?.takeIf { it.isNotBlank() }?.let { put(s.id, it) }
+            }
+            putAll(roomSessionProjectMap)
+        }
+    }
     var selectedDomain by rememberSaveable { mutableStateOf(PROJECT_DOMAIN_ALL) }
     var selectedProjectId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeNewChatTargetId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1011,18 +1019,49 @@ private fun HermesApp(
     LaunchedEffect(incomingUyapTask) {
         val task = incomingUyapTask ?: return@LaunchedEffect
         onConsumeUyapTask()
-        val domainTarget = ProjectRepository.domainTargetId(task.projectDomain.ifBlank { "Adliye" })
-        selectedDomain = task.projectDomain.ifBlank { "Adliye" }
-        selectedProjectId = null
-        activeNewChatTargetId = domainTarget
+        val domain = task.projectDomain.ifBlank { "Adliye" }
+        val smartTitle = com.hermes.mobile.ui.SmartSessionTitle.buildUyapCaseTitle(
+            mahkeme = task.mahkeme,
+            esasNo = task.esasNo,
+            taskType = task.taskType,
+            drivePath = task.drivePath.ifBlank { task.caseFolder },
+            prompt = task.prompt,
+            fallbackTitle = task.title,
+        )
+        val uyapProject = runCatching {
+            projectRepo.ensureProjectByNameSynced(
+                port = chatViewModel.projectsPort,
+                name = ProjectRepository.UYAP_PLUS_PROJECT_NAME,
+                domain = domain,
+                description = ProjectRepository.UYAP_PLUS_PROJECT_DESCRIPTION,
+            )
+        }.getOrNull()
+        val targetId = uyapProject?.id ?: ProjectRepository.domainTargetId(domain)
+        selectedDomain = uyapProject?.domain ?: domain
+        selectedProjectId = uyapProject?.id
+        activeNewChatTargetId = targetId
         tab = Tab.Chat
         showHome = false
         chatViewModel.startUyapIncomingTask(
             task = task,
+            titleOverride = smartTitle,
             onSessionCreated = { newSid ->
                 projectScope.launch {
-                    projectRepo.assignSession(newSid, domainTarget)
-                    if (activeNewChatTargetId == domainTarget) activeNewChatTargetId = null
+                    val ensuredProj = uyapProject ?: runCatching {
+                        projectRepo.ensureProjectByNameSynced(
+                            port = chatViewModel.projectsPort,
+                            name = ProjectRepository.UYAP_PLUS_PROJECT_NAME,
+                            domain = domain,
+                            description = ProjectRepository.UYAP_PLUS_PROJECT_DESCRIPTION,
+                        )
+                    }.getOrNull()
+                    val finalPid = ensuredProj?.id ?: targetId
+                    projectRepo.assignSession(newSid, finalPid)
+                    if (ProjectRepository.isMacProjectId(finalPid)) {
+                        chatViewModel.syncProjectMembershipToGateway(newSid, finalPid)
+                    }
+                    viewModel.renameSession(newSid, smartTitle)
+                    if (activeNewChatTargetId == targetId) activeNewChatTargetId = null
                 }
             },
         )
@@ -1710,6 +1749,21 @@ private fun HermesApp(
                     }
                 }
 
+                val defaultShareProjectId = remember(selectedProjectId, projects, pendingIncomingShare, shareTextSnippet) {
+                    val isUyap = com.hermes.mobile.ui.SmartSessionTitle.isUyapPayload(
+                        items = pendingIncomingShare?.items.orEmpty(),
+                        sharedText = pendingIncomingShare?.sharedText ?: shareTextSnippet,
+                    )
+                    if (isUyap) {
+                        projects.firstOrNull {
+                            it.parentProjectId == null &&
+                                it.name.trim().equals(ProjectRepository.UYAP_PLUS_PROJECT_NAME, ignoreCase = true)
+                        }?.id ?: selectedProjectId
+                    } else {
+                        selectedProjectId
+                    }
+                }
+
                 ShareTargetScreen(
                     textSnippet = pendingIncomingShare?.sharedText ?: shareTextSnippet,
                     fileNote = pendingIncomingShare?.fileNote ?: shareFileNote,
@@ -1720,7 +1774,7 @@ private fun HermesApp(
                     currentOpenSession = currentOpenTarget,
                     candidateRows = drawerAllRows,
                     projects = projects,
-                    defaultProjectId = selectedProjectId,
+                    defaultProjectId = defaultShareProjectId,
                     projectNameOfRow = { row ->
                         val cwd = (restById[row.dbId] ?: restById[row.liveId])?.cwd
                         ProjectRepository.badgeLabelForSession(

@@ -3934,9 +3934,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun startUyapIncomingTask(
         task: com.hermes.mobile.data.UyapIncomingTask,
+        titleOverride: String? = null,
         onSessionCreated: ((String) -> Unit)? = null,
     ) {
         viewModelScope.launch {
+            val smartTitle = titleOverride?.trim()?.takeIf { it.isNotBlank() }
+                ?: com.hermes.mobile.ui.SmartSessionTitle.buildUyapCaseTitle(
+                    mahkeme = task.mahkeme,
+                    esasNo = task.esasNo,
+                    taskType = task.taskType,
+                    drivePath = task.drivePath.ifBlank { task.caseFolder },
+                    prompt = task.prompt,
+                    fallbackTitle = task.title,
+                )
             val taskFolderSlug = task.caseFolder.takeIf { it.isNotBlank() }
                 ?: com.hermes.mobile.data.UyapBridgeContract.buildSafeFolderName(
                     mahkeme = task.mahkeme,
@@ -3969,7 +3979,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (!task.autoSend || (body.isBlank() && loadedAttachments.isNotEmpty())) {
                 newSession(onSessionCreated)
                 if (loadedAttachments.isNotEmpty()) {
-                    _state.update { it.copy(attachments = it.attachments + loadedAttachments) }
+                    _state.update { it.copy(attachments = it.attachments + loadedAttachments, topic = smartTitle) }
+                } else {
+                    _state.update { it.copy(topic = smartTitle) }
                 }
                 // `SaveableStateProvider` anahtarı ("draft" -> runtimeId) oturum açılınca değiştiği için
                 // taslak metni oturum kimliği oturduktan sonra yaz (silinmesini önler).
@@ -3980,6 +3992,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
             if (loadedAttachments.isEmpty()) {
                 startNewChatAndSend(body, onSessionCreated = onSessionCreated)
+                _state.update { it.copy(topic = smartTitle) }
                 return@launch
             }
 
@@ -4025,6 +4038,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             _state.update {
                 ChatState(
                     connection = it.connection,
+                    topic = smartTitle,
                     currentModel = preferredModel.substringAfter("|", "").takeIf { m -> m.isNotBlank() },
                     currentProvider = preferredModel.substringBefore("|", "").takeIf { p -> p.isNotBlank() },
                     items = listOf(ChatItem.User(nextKey("u"), bubble)),
@@ -4045,7 +4059,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         ?: activeProfile.takeIf { it.isNotBlank() }
                     val cwdArg = pendingProjectCwd?.trim()?.takeIf { it.isNotBlank() }
                     pendingProjectCwd = null
-                    val binding = gw.createSessionBinding(profile = profileArg, cwd = cwdArg)
+                    val binding = gw.createSessionBinding(profile = profileArg, title = smartTitle, cwd = cwdArg)
                     check(sessionGeneration == myGen) { "Oturum değişti; gönderim iptal edildi" }
                     check(
                         com.hermes.mobile.data.SessionSendGuard.isIsolatedFreshSession(

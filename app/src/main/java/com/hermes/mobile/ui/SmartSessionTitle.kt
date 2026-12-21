@@ -73,9 +73,10 @@ object SmartSessionTitle {
         if (isGeneric(t)) return true
         val lower = t.lowercase(Locale.ROOT)
         if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("www.")) return true
-        if (lower.startsWith("📂 gönderilen dosya") || lower.startsWith("ek dosya:") ||
-            lower.startsWith("@image:") || lower.startsWith("@file:") ||
-            lower.startsWith("/users/") || lower.startsWith("/volumes/") || lower.startsWith("c:\\")
+        if (lower.startsWith("📂 gönderilen dosya") || lower.startsWith("📁 drive yolu") ||
+            lower.startsWith("ek dosya:") || lower.startsWith("@image:") || lower.startsWith("@file:") ||
+            lower.startsWith("/users/") || lower.startsWith("/volumes/") || lower.startsWith("c:\\") ||
+            lower.startsWith("[uyap plus")
         ) return true
         if (lower.startsWith("archive file ") || lower.startsWith("image attachment") || lower.startsWith("file attachment")) return true
         if (RAW_CAMERA_OR_WA_FILE.matches(t)) return true
@@ -94,6 +95,13 @@ object SmartSessionTitle {
         if (t.isNotEmpty() && !isCrypticTitle(t)) {
             // Satır içi @image:/... sızmışsa yalnız onu temizle ("AI izlerini yok et @image:..." -> "AI izlerini yok et")
             return stripInlinePaths(t).ifBlank { t }
+        }
+
+        // 0. UYAP+ / Adliye yapılandırılmış içerik başlığı ("📁 Drive Yolu:", "[UYAP Plus → ...]", "Mahkeme: / Esas No:")
+        val combinedUyap = listOf(t, preview.orEmpty()).filter { it.isNotBlank() }.joinToString("\n")
+        if (looksLikeUyapText(combinedUyap)) {
+            buildUyapCaseTitleOrNull(prompt = combinedUyap, fallbackTitle = t.takeUnless { isCrypticTitle(it) })
+                ?.let { return it }
         }
 
         // 1. Önce önizlemede gerçek insan sorusu / konusu var mı bak
@@ -185,6 +193,18 @@ object SmartSessionTitle {
     ): String {
         val stamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(nowMs))
         val text = sharedText?.trim().orEmpty()
+
+        // 0. UYAP+ / Adliye yapılandırılmış görev metni ise Esas · Mahkeme · Tür başlığı kur
+        //    (yalnız tek Esas no içeren yalın .udf dosyası aşağıdaki "⚖️ 2026/418 E. UYAP Evrakı" kuralına düşer).
+        val contextHintsCombined = items.mapNotNull { it.contextHint?.takeIf { h -> h.isNotBlank() } }.joinToString("\n")
+        val combinedMeta = listOf(text, contextHintsCombined).filter { it.isNotBlank() }.joinToString("\n")
+        if (isUyapPayload(items, text)) {
+            buildUyapCaseTitleOrNull(
+                prompt = combinedMeta,
+                drivePath = combinedMeta,
+                fallbackTitle = null,
+            )?.takeIf { it.contains(" · ") }?.let { return it }
+        }
 
         // 1. Eşlik eden metin varsa (ve sadece ham URL değilse) ondan anlamlı başlık çıkar
         if (text.isNotEmpty()) {
@@ -522,5 +542,188 @@ object SmartSessionTitle {
         dot == "yellow" -> "Bekliyor"
         dot == "red" -> "Hata"
         else -> "Tamamlandı"
+    }
+
+    /**
+     * Paylaşılan dosya veya metnin UYAP / Adliye bilirkişi görevi olup olmadığını denetler.
+     * `ShareTargetScreen` bu işaret varsa hedef proje olarak otomatik `UYAP+` seçer.
+     */
+    fun isUyapPayload(items: List<StagedIncomingItem>, sharedText: String?): Boolean {
+        if (looksLikeUyapText(sharedText.orEmpty())) return true
+        return items.any { item ->
+            item.displayName.endsWith(".udf", ignoreCase = true) ||
+                item.contextHint.orEmpty().contains("UYAP", ignoreCase = true) ||
+                item.contextHint.orEmpty().contains("Esas:", ignoreCase = true)
+        }
+    }
+
+    private fun looksLikeUyapText(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase(Locale.forLanguageTag("tr-TR"))
+        return "[uyap plus" in lower ||
+            "uyap plus →" in lower ||
+            "0-adliye" in lower ||
+            ("mahkeme:" in lower && ("esas no:" in lower || "görev türü:" in lower)) ||
+            ("📁 drive yolu:" in lower && ("adliye" in lower || "ahm" in lower || "shm" in lower || "bam" in lower))
+    }
+
+    /**
+     * Uzun Türk mahkeme adlarını kompakt okunabilir biçime kısaltır:
+     * - `Antalya 7. Asliye Hukuk Mahkemesi` → `Antalya 7. AHM`
+     * - `Antalya Bölge Adliye Mahkemesi 5. Hukuk Dairesi` → `Antalya BAM 5. HD`
+     * - `Antalya 1. Tüketici Mahkemesi` → `Antalya 1. TM`
+     * - `Korkuteli 2. Asliye Hukuk Mahkemesi` → `Korkuteli 2. AHM`
+     */
+    fun abbreviateCourtName(raw: String): String {
+        var s = raw.trim().replace(Regex("""\s+"""), " ")
+        if (s.isEmpty()) return ""
+        s = s.replace(Regex("""Bölge\s+Adliye\s+Mahkemesi\s+(\d+)\.\s*Hukuk\s+Dairesi""", RegexOption.IGNORE_CASE), "BAM $1. HD")
+        s = s.replace(Regex("""Bölge\s+Adliye\s+Mahkemesi\s+(\d+)\.\s*Ceza\s+Dairesi""", RegexOption.IGNORE_CASE), "BAM $1. CD")
+        s = s.replace(Regex("""Bölge\s+Adliye\s+Mahkemesi""", RegexOption.IGNORE_CASE), "BAM")
+        s = s.replace(Regex("""Asliye\s+Hukuk\s+Mahkemesi""", RegexOption.IGNORE_CASE), "AHM")
+        s = s.replace(Regex("""Asliye\s+Ticaret\s+Mahkemesi""", RegexOption.IGNORE_CASE), "ATM")
+        s = s.replace(Regex("""Asliye\s+Ceza\s+Mahkemesi""", RegexOption.IGNORE_CASE), "ACM")
+        s = s.replace(Regex("""Sulh\s+Hukuk\s+Mahkemesi""", RegexOption.IGNORE_CASE), "SHM")
+        s = s.replace(Regex("""Sulh\s+Ceza\s+Hakimliği""", RegexOption.IGNORE_CASE), "SCH")
+        s = s.replace(Regex("""Tüketici\s+Mahkemesi""", RegexOption.IGNORE_CASE), "TM")
+        s = s.replace(Regex("""İcra\s+Hukuk\s+Mahkemesi""", RegexOption.IGNORE_CASE), "İHM")
+        s = s.replace(Regex("""İş\s+Mahkemesi""", RegexOption.IGNORE_CASE), "İş M.")
+        s = s.replace(Regex("""Aile\s+Mahkemesi""", RegexOption.IGNORE_CASE), "Aile M.")
+        s = s.replace(Regex("""Kadastro\s+Mahkemesi""", RegexOption.IGNORE_CASE), "KM")
+        s = s.replace(Regex("""İdare\s+Mahkemesi""", RegexOption.IGNORE_CASE), "İdare M.")
+        s = s.replace(Regex("""Gayrimenkul\s+Satış\s+İcra\s+Dairesi""", RegexOption.IGNORE_CASE), "GSİD")
+        s = s.replace(Regex("""İcra\s+(?:Dairesi|Müdürlüğü)""", RegexOption.IGNORE_CASE), "İD")
+        s = s.replace(Regex("""\s+"""), " ").trim()
+        return s
+    }
+
+    /**
+     * UYAP+ görev türü kodu veya metninden içerik odaklı kısa görev etiketi üretir.
+     */
+    fun normalizeUyapTaskLabel(
+        taskType: String?,
+        prompt: String? = null,
+        title: String? = null,
+    ): String {
+        val tr = Locale.forLanguageTag("tr-TR")
+        val rawType = taskType?.trim().orEmpty()
+        val hay = listOf(rawType, title.orEmpty(), prompt.orEmpty()).joinToString(" ").lowercase(tr)
+        val hasZarar = "zarar tespit" in hay || "zarar_tespit" in hay
+        val base = when {
+            rawType.equals("ek_rapor", ignoreCase = true) || "ek rapor" in hay -> "Ek Rapor"
+            rawType.equals("kok_rapor", ignoreCase = true) || "kök rapor" in hay || "kok rapor" in hay -> "Kök Rapor"
+            rawType.equals("delil_tespiti", ignoreCase = true) || "delil tespit" in hay -> "Delil Tespiti"
+            rawType.equals("kiymet_takdiri", ignoreCase = true) || "kıymet takdir" in hay -> "Kıymet Takdiri"
+            rawType.equals("kira_tespiti", ignoreCase = true) || "kira tespit" in hay -> "Kira Tespiti"
+            rawType.equals("kamulastirma", ignoreCase = true) || "kamulaştırma" in hay -> "Kamulaştırma"
+            rawType.equals("ortaklik", ignoreCase = true) || "ortaklığın gideril" in hay || "izale" in hay -> "Ortaklığın Giderilmesi"
+            rawType.equals("tapu_iptal", ignoreCase = true) || "tapu iptal" in hay -> "Tapu İptali"
+            rawType.equals("itiraz", ignoreCase = true) || "itiraz incele" in hay -> "İtiraz İncelemesi"
+            rawType.equals("incele", ignoreCase = true) || "dosya incele" in hay || "dosya özet" in hay -> "Dosya İnceleme"
+            hasZarar -> "Zarar Tespiti"
+            rawType.isNotBlank() && !rawType.equals("serbest", ignoreCase = true) ->
+                rawType.replace('_', ' ').replaceFirstChar { if (it.isLowerCase()) it.titlecase(tr) else it.toString() }
+            else -> ""
+        }
+        if (base.isEmpty()) return ""
+        return if (hasZarar && !base.contains("Zarar", ignoreCase = true) && (base == "Ek Rapor" || base == "Kök Rapor")) {
+            "$base (Zarar Tespiti)"
+        } else {
+            base
+        }
+    }
+
+    /**
+     * UYAP Mobil (`UYAP+`) görevinden veya dosya/Drive meta bilgisinden içerik odaklı
+     * standart oturum başlığı kurar:
+     * `2026/375 · Antalya 7. AHM · Ek Rapor`
+     */
+    fun buildUyapCaseTitle(
+        mahkeme: String? = null,
+        esasNo: String? = null,
+        taskType: String? = null,
+        drivePath: String? = null,
+        prompt: String? = null,
+        fallbackTitle: String? = null,
+    ): String {
+        buildUyapCaseTitleOrNull(
+            mahkeme = mahkeme,
+            esasNo = esasNo,
+            taskType = taskType,
+            drivePath = drivePath,
+            prompt = prompt,
+            fallbackTitle = fallbackTitle,
+        )?.let { return it }
+        return fallbackTitle?.trim()?.takeIf { it.isNotBlank() && !isCrypticTitle(it) }
+            ?: "UYAP+ Dosya İnceleme"
+    }
+
+    internal fun buildUyapCaseTitleOrNull(
+        mahkeme: String? = null,
+        esasNo: String? = null,
+        taskType: String? = null,
+        drivePath: String? = null,
+        prompt: String? = null,
+        fallbackTitle: String? = null,
+    ): String? {
+        val text = prompt.orEmpty()
+        val pathHay = listOf(drivePath.orEmpty(), text).joinToString("\n")
+
+        // 1. Esas No: açık alan > "Esas No:" satırı > "Esas:" > Drive klasör slug'ı (2026_375_Antalya_7_AHM)
+        var resolvedEsas = esasNo?.trim()?.takeIf { it.isNotBlank() }?.replace('_', '/')?.replace(" ", "")
+        if (resolvedEsas.isNullOrBlank()) {
+            resolvedEsas = Regex("""Esas(?:\s+No)?\s*[:：]\s*(20\d{2}\s*[/_\-]\s*\d{1,6})""", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.get(1)?.replace('_', '/')?.replace('-', '/')?.replace(" ", "")
+        }
+        if (resolvedEsas.isNullOrBlank()) {
+            resolvedEsas = ESAS_REGEX.find(text)?.groupValues?.get(1)?.replace(" ", "")
+        }
+        var courtFromSlug: String? = null
+        val slugMatch = Regex("""(?:^|[\\/])(20\d{2})_(\d{1,6})_([A-Za-zÇĞİÖŞÜçğıöşü0-9_]+)""").find(pathHay)
+        if (slugMatch != null) {
+            if (resolvedEsas.isNullOrBlank()) {
+                resolvedEsas = "${slugMatch.groupValues[1]}/${slugMatch.groupValues[2]}"
+            }
+            val rawSlugCourt = slugMatch.groupValues[3]
+                .replace(Regex("""_(?:Ek_?Rapor|Kok_?Rapor|Delil_?Tespiti|Zarar_?Tespiti).*$""", RegexOption.IGNORE_CASE), "")
+                .replace('_', ' ')
+                .replace(Regex("""\b(\d+)\s+(AHM|SHM|TM|İHM|ATM|ACM|HD|CD|KM)\b""", RegexOption.IGNORE_CASE), "$1. $2")
+                .trim()
+            if (rawSlugCourt.length >= 3) courtFromSlug = rawSlugCourt
+        }
+
+        // 2. Mahkeme: açık alan > "Mahkeme:" satırı > Drive klasör slug'ı
+        var resolvedCourt = mahkeme?.trim()?.takeIf { it.isNotBlank() }
+        if (resolvedCourt.isNullOrBlank()) {
+            resolvedCourt = Regex("""Mahkeme\s*[:：]\s*([^\n|]+)""", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+        }
+        if (resolvedCourt.isNullOrBlank()) {
+            resolvedCourt = courtFromSlug
+        }
+        val shortCourt = resolvedCourt?.let(::abbreviateCourtName)?.takeIf { it.isNotBlank() }
+
+        // 3. Görev Türü: açık alan > "Görev Türü:" satırı > "[UYAP Plus → ...]" > metin içeriği
+        val explicitTypeLine = Regex("""Görev\s+Türü\s*[:：]\s*([^\n|]+)""", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.get(1)?.trim()
+        val headerBracketType = Regex("""\[UYAP\s+Plus\s*→\s*([^\]]+)\]""", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.get(1)?.trim()
+        val taskLabel = normalizeUyapTaskLabel(
+            taskType = taskType?.takeIf { it.isNotBlank() && !it.equals("serbest", ignoreCase = true) }
+                ?: explicitTypeLine
+                ?: headerBracketType,
+            prompt = text,
+            title = fallbackTitle,
+        )
+
+        val parts = buildList {
+            if (!resolvedEsas.isNullOrBlank()) add(resolvedEsas)
+            if (!shortCourt.isNullOrBlank()) add(shortCourt)
+            if (taskLabel.isNotBlank()) add(taskLabel)
+        }
+        if (parts.isEmpty()) return null
+        // En az esas no veya mahkeme varsa içerik odaklı UYAP başlığı geçerlidir
+        if (resolvedEsas.isNullOrBlank() && shortCourt.isNullOrBlank()) return null
+        return cutAtWord(parts.joinToString(" · "), 68)
     }
 }
