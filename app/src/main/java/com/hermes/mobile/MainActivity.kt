@@ -1217,6 +1217,7 @@ private fun HermesApp(
                 liveId = row.liveId.ifBlank { row.dbId },
                 dbId = row.dbId.ifBlank { row.liveId },
                 title = row.title,
+                initialModel = (restById[row.dbId] ?: restById[row.liveId])?.model,
             )
             return@LaunchedEffect
         }
@@ -1232,6 +1233,7 @@ private fun HermesApp(
             dbId = fallback.row.dbId.ifBlank { fallback.row.liveId },
             title = fallback.row.title,
             banner = fallback.notice,
+            initialModel = (restById[fallback.row.dbId] ?: restById[fallback.row.liveId])?.model,
         )
     }
     val shizukuState by chatViewModel.shizuku.state.collectAsStateWithLifecycle()
@@ -1586,6 +1588,7 @@ private fun HermesApp(
                                 liveId = row.liveId.ifBlank { row.dbId },
                                 dbId = row.dbId.ifBlank { row.liveId },
                                 title = row.title,
+                                initialModel = (restById[row.dbId] ?: restById[row.liveId])?.model,
                             )
                         },
                         onTogglePin = { row -> viewModel.togglePin(row.dbId.ifBlank { row.liveId }) },
@@ -1618,6 +1621,7 @@ private fun HermesApp(
                                 liveId = session.id,
                                 dbId = session.dbId,
                                 title = liveTitleOf(session),
+                                initialModel = (restById[session.dbId] ?: restById[session.id])?.model,
                             )
                         },
                         // Tur-19 FR-002: hızlı yanıt — mevcut intervene (steer)
@@ -1902,7 +1906,7 @@ private fun HermesApp(
                         },
                         onOpenCronSession = { sid, title ->
                             activeNewChatTargetId = null
-                            chatViewModel.continueSession(sid, sid, title)
+                            chatViewModel.continueSession(sid, sid, title, initialModel = restById[sid]?.model)
                             tab = Tab.Chat
                             showHome = false
                         },
@@ -2138,6 +2142,7 @@ private fun HermesApp(
                         // açılan çekmeceden (ModalNavigationDrawer, FR-007).
                         val activeGw by chatViewModel.gateway.collectAsStateWithLifecycle()
                         val gwLatencyMs = activeGw?.latencyMs?.collectAsStateWithLifecycle()?.value
+                        val queuedOutbox by chatViewModel.queuedOutbox.collectAsStateWithLifecycle()
                         chatSavedState.SaveableStateProvider("${state.active?.id}:${chat.sessionId ?: "draft"}") {
                         com.hermes.mobile.ui.ConversationMediaScope(state.active) {
                         androidx.compose.runtime.CompositionLocalProvider(com.hermes.mobile.ui.LocalClarifyResponder provides { key: String, answer: String -> chatViewModel.answerClarify(key, answer) }) {
@@ -2263,6 +2268,9 @@ private fun HermesApp(
                         onOpenWebDashboard = {
                             appContext.startActivity(HermesWebAppActivity.intent(appContext,chat.storedSessionId ?: chat.sessionId))
                         },
+                        queuedOutbox = queuedOutbox,
+                        onRetryOutbox = chatViewModel::retryOutboxNow,
+                        onClearOutbox = chatViewModel::clearSessionOutbox,
                         projectBreadcrumb = remember(chat.storedSessionId, chat.sessionId, activeNewChatTargetId, sessionProjectMap, projects, restById) {
                             val sid = chat.storedSessionId?.takeIf { it.isNotBlank() } ?: chat.sessionId
                             val sessCwd = sid?.let { restById[it]?.cwd }
@@ -2357,7 +2365,12 @@ private fun HermesApp(
                         loading = state.loading && state.sessions.isEmpty(),
                         error = state.error ?: live.error,
                         onOpen = { row ->
-                            chatViewModel.continueSession(row.liveId.ifBlank { row.dbId }, row.dbId.ifBlank { row.liveId }, row.title)
+                            chatViewModel.continueSession(
+                                liveId = row.liveId.ifBlank { row.dbId },
+                                dbId = row.dbId.ifBlank { row.liveId },
+                                title = row.title,
+                                initialModel = (restById[row.dbId] ?: restById[row.liveId])?.model,
+                            )
                             tab = Tab.Chat; showHome = false
                         },
                         onUnfollow = { row -> viewModel.toggleFollow(row.dbId.ifBlank { row.liveId }) },
@@ -2400,7 +2413,12 @@ private fun HermesApp(
                     Tab.Modules -> ModulesTab(
                         rows = followingRowList,
                         onOpenRow = { row ->
-                            chatViewModel.continueSession(row.liveId.ifBlank { row.dbId }, row.dbId.ifBlank { row.liveId }, row.title)
+                            chatViewModel.continueSession(
+                                liveId = row.liveId.ifBlank { row.dbId },
+                                dbId = row.dbId.ifBlank { row.liveId },
+                                title = row.title,
+                                initialModel = (restById[row.dbId] ?: restById[row.liveId])?.model,
+                            )
                             tab = Tab.Chat; showHome = false
                         },
                         onToggleFollow = { row -> viewModel.toggleFollow(row.dbId.ifBlank { row.liveId }) },
@@ -2419,7 +2437,13 @@ private fun HermesApp(
                         hermesProfiles = hermesProfiles, onRefreshHermes = viewModel::loadProfiles,
                         onOpenHermes = { agent, session ->
                             if (session == null) { chatViewModel.selectedProfileValue = agent; chatViewModel.newSession() }
-                            else chatViewModel.continueSession(session.id, session.id, session.serverTitle ?: session.displayName ?: agent, agentProfile = agent)
+                            else chatViewModel.continueSession(
+                                liveId = session.id,
+                                dbId = session.id,
+                                title = session.serverTitle ?: session.displayName ?: agent,
+                                agentProfile = agent,
+                                initialModel = session.model ?: restById[session.id]?.model,
+                            )
                             tab = Tab.Chat; showHome = false
                         })
                     Tab.Settings -> SettingsScreen(

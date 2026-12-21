@@ -1447,11 +1447,76 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Bağlantı kopukken yazılan mesajlar. Soket açılınca sırayla gönderilir.
      *
-     * Önceden `client ?: return` ile sessizce düşüyordu: kullanıcı yazıyor,
-     * gönder'e basıyor, hiçbir şey olmuyordu. Asansörde ya da hücre-Wi-Fi
-     * geçişinde bu sürekli oluyor.
+     * v9.3.0: Artık [persistentOutbox] (Tink SecretStore) ile diske de yazılır;
+     * uygulama kapansa veya cihaz yeniden başlasa bile bekleyen mesajlar kaybolmaz.
      */
     private val outbox = mutableListOf<com.hermes.mobile.data.OutboxEntry>()
+    private val persistentOutbox = com.hermes.mobile.data.PersistentOutboxStore(app)
+    private val _queuedOutbox = MutableStateFlow<List<com.hermes.mobile.data.PersistedOutboxItem>>(emptyList())
+    val queuedOutbox: StateFlow<List<com.hermes.mobile.data.PersistedOutboxItem>> = _queuedOutbox.asStateFlow()
+
+    private fun syncVisibleOutbox() {
+        val pid = profile?.id.orEmpty()
+        if (pid.isBlank()) {
+            _queuedOutbox.value = emptyList()
+            return
+        }
+        val st = _state.value
+        _queuedOutbox.value = persistentOutbox.forSession(pid, st.sessionId, st.storedSessionId)
+    }
+
+    private fun hydrateSessionOutbox(generation: Long) {
+        outbox.clear()
+        val pid = profile?.id.orEmpty()
+        if (pid.isBlank()) {
+            _queuedOutbox.value = emptyList()
+            return
+        }
+        val st = _state.value
+        val persisted = persistentOutbox.forSession(pid, st.sessionId, st.storedSessionId)
+        for (item in persisted) {
+            outbox += com.hermes.mobile.data.OutboxEntry(
+                text = item.text,
+                targetSessionId = item.targetSessionId,
+                requireFreshSession = item.requireFreshSession,
+                generation = generation,
+                persistedId = item.id,
+            )
+        }
+        _queuedOutbox.value = persisted
+    }
+
+    /** Kuyruktaki mesajları şimdi yeniden göndermeyi dener (bağlı değilse soketi açar). */
+    fun retryOutboxNow() {
+        val gw = client ?: return
+        if (gw.connection.value is ConnectionState.Open) {
+            viewModelScope.launch { flushOutbox() }
+        } else {
+            gw.connect()
+        }
+    }
+
+    /** Tek bir bekleyen outbox mesajını kuyruktan ve diskten siler. */
+    fun removeOutboxItem(id: String) {
+        outbox.removeAll { it.persistedId == id }
+        persistentOutbox.remove(id)
+        syncVisibleOutbox()
+        if (_queuedOutbox.value.isEmpty()) {
+            _state.update { it.copy(items = it.items.filterNot { item -> item.key == QUEUE_NOTICE_KEY }) }
+        }
+    }
+
+    /** Aktif sohbete ait tüm bekleyen outbox mesajlarını temizler. */
+    fun clearSessionOutbox() {
+        val pid = profile?.id.orEmpty()
+        val st = _state.value
+        outbox.clear()
+        if (pid.isNotBlank()) {
+            persistentOutbox.clearForSession(pid, st.sessionId, st.storedSessionId)
+        }
+        syncVisibleOutbox()
+        _state.update { it.copy(items = it.items.filterNot { item -> item.key == QUEUE_NOTICE_KEY }) }
+    }
 
     /**
      * Oturum değişim nesli (v9 oturum yalıtım koruyucusu): her `newSession`,
@@ -1508,6 +1573,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             voice.error.collect { e -> if (e != null) _state.update { it.copy(notice = e) } }
+        }
+        // v9.3.0: Bildirim çubuğundan veya Onay Kutusu'ndan verilen kararları
+        // sohbet içindeki ChatItem.Approval kartına canlı yansıt.
+        viewModelScope.launch {
+            ApprovalCenter.entries.collect { entries ->
+                if (entries.isEmpty()) return@collect
+                val byId = entries.associateBy { it.id }
+                _state.update { st ->
+                    var changed = false
+                    val nextItems = st.items.map { item ->
+                        if (item is ChatItem.Approval) {
+                            val entry = byId[item.key]
+                            val nextAnswered = when (entry?.decision) {
+                                is com.hermes.mobile.data.ApprovalDecision.Approved -> tr("Onaylandı", "Approved")
+                                is com.hermes.mobile.data.ApprovalDecision.Denied -> tr("Reddedildi", "Denied")
+                                is com.hermes.mobile.data.ApprovalDecision.SettledElsewhere -> tr("Başka kanaldan yanıtlandı", "Answered elsewhere")
+                                is com.hermes.mobile.data.ApprovalDecision.Pending -> null
+                                null -> item.answered
+                            }
+                            if (nextAnswered != item.answered) {
+                                changed = true
+                                item.copy(answered = nextAnswered)
+                            } else item
+                        } else item
+                    }
+                    if (changed) st.copy(items = nextItems) else st
+                }
+            }
         }
     }
 
@@ -1593,10 +1686,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     restoreSessionId = null
                     if (restore != null && _state.value.sessionId == null) {
                         continueSession(restore, restore, "önceki konuşma")
+                    } else {
+                        if (outbox.isEmpty()) hydrateSessionOutbox(sessionGeneration)
+                        if (outbox.isNotEmpty()) flushOutbox()
                     }
                 }
             }
         }
+        hydrateSessionOutbox(sessionGeneration)
         eventJob = viewModelScope.launch {
             gw.events.collect { event ->
                 handleEvent(event.type, if (event.type.startsWith("tool.")) event.toolDetail else event.text, event.toolName, event.sessionId, event.payload)
@@ -1844,12 +1941,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // gönder. Yeniden bağlanma zaten kendiliğinden deneniyor.
         if (!online) {
             val targetSid = _state.value.storedSessionId ?: _state.value.sessionId
+            val persisted = profile?.id?.takeIf { it.isNotBlank() }?.let { pid ->
+                runCatching {
+                    persistentOutbox.enqueue(
+                        profileId = pid,
+                        targetSessionId = targetSid,
+                        requireFreshSession = targetSid == null,
+                        text = label,
+                    )
+                }.getOrNull()
+            }
             outbox += com.hermes.mobile.data.OutboxEntry(
                 text = label,
                 targetSessionId = targetSid,
                 requireFreshSession = targetSid == null,
                 generation = sendGeneration,
+                persistedId = persisted?.id,
             )
+            syncVisibleOutbox()
             _state.update {
                 // Not tek: her mesajda yenisini eklemek yerine sayacı güncelle.
                 it.copy(
@@ -2233,6 +2342,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val gw = client ?: return
         val sid = sessionId ?: _state.value.sessionId ?: return
         if (!ApprovalCenter.decide(key, approve, reason)) return
+        Notifier.cancelApproval(getApplication(), key)
         val command = ApprovalCenter.slashCommand(approve, reason)
 
         _state.update { st ->
@@ -3472,14 +3582,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 check(sessionGeneration == entry.generation) { "Oturum değişti" }
                 submitConversationPrompt(gw, sid, entry.text)
+                entry.persistedId?.let(persistentOutbox::remove)
                 flushedAny = true
             }.onFailure { e ->
                 // Gönderemediysek kalan TÜM mesajları sırasıyla geri koy; veri kaybı yok.
                 DiagLog.w("chat", "queued message failed to send, re-queued ${queued.size - i} item(s): ${e.message}")
                 outbox.addAll(0, queued.subList(i, queued.size))
+                syncVisibleOutbox()
                 return
             }
         }
+        syncVisibleOutbox()
         if (flushedAny) {
             _state.update { st ->
                 st.copy(
@@ -3763,6 +3876,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             currentModel = preferredModel.substringAfter("|", "").takeIf { m -> m.isNotBlank() } ?: it.currentModel,
             currentProvider = preferredModel.substringBefore("|", "").takeIf { p -> p.isNotBlank() } ?: it.currentProvider,
         ) }
+        hydrateSessionOutbox(myGen)
         streamingKey = null
         thinkingKey = null
         streamMeter.reset()
@@ -3880,12 +3994,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         val gw = client
         if (gw == null || profile == null) {
+            val persisted = profile?.id?.takeIf { it.isNotBlank() }?.let { pid ->
+                runCatching {
+                    persistentOutbox.enqueue(
+                        profileId = pid,
+                        targetSessionId = null,
+                        requireFreshSession = true,
+                        text = body,
+                    )
+                }.getOrNull()
+            }
             outbox += com.hermes.mobile.data.OutboxEntry(
                 text = body,
                 targetSessionId = null,
                 requireFreshSession = true,
                 generation = myGen,
+                persistedId = persisted?.id,
             )
+            syncVisibleOutbox()
             _state.update {
                 it.copy(
                     sending = false,
@@ -3907,12 +4033,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     gw.connect(fresh = true)
                     if (!gw.awaitOpen()) {
                         if (sessionGeneration != myGen) return@launch
+                        val persisted = profile?.id?.takeIf { it.isNotBlank() }?.let { pid ->
+                            runCatching {
+                                persistentOutbox.enqueue(
+                                    profileId = pid,
+                                    targetSessionId = null,
+                                    requireFreshSession = true,
+                                    text = body,
+                                )
+                            }.getOrNull()
+                        }
                         outbox += com.hermes.mobile.data.OutboxEntry(
                             text = body,
                             targetSessionId = null,
                             requireFreshSession = true,
                             generation = myGen,
+                            persistedId = persisted?.id,
                         )
+                        syncVisibleOutbox()
                         _state.update {
                             it.copy(
                                 sending = false,
@@ -4275,6 +4413,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         // V5-2: oturum bazlı model/düşünme hafızası — kayıt varsa geri gelir.
         restoreSessionChoice(canonicalKey)
+        // v9.3.0: bu oturumda bekleyen çevrimdışı mesajlar varsa geri yükle.
+        hydrateSessionOutbox(sessionGeneration)
 
         sessionLoadJob = viewModelScope.launch {
             // Oturum gateway'in belleğinde hâlâ duruyor mu? Duruyorsa tam
@@ -4608,6 +4748,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     payload = payload,
                     createdAt = System.currentTimeMillis(),
                 )
+                Notifier.approvalRequest(getApplication(), entry, profile?.id)
                 _state.update {
                     it.copy(
                         // Yeniden teslim: ApprovalCenter aynı promptId için MEVCUT
@@ -4628,7 +4769,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             "approval.settled" -> {
                 val promptId = (payload?.get("prompt_id") as? kotlinx.serialization.json.JsonPrimitive)
                     ?.content?.takeIf { it.isNotBlank() }
+                val matchingIds = if (promptId != null) {
+                    ApprovalCenter.entries.value.filter { it.promptId == promptId }.map { it.id }
+                } else emptyList()
                 if (promptId != null && ApprovalCenter.settleByPrompt(promptId)) {
+                    matchingIds.forEach { Notifier.cancelApproval(getApplication(), it) }
                     _state.update {
                         it.copy(
                             items = it.items.map { item ->

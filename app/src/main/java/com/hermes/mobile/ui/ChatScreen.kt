@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material3.Surface
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Psychology
@@ -253,6 +254,9 @@ fun ChatScreen(
     onAssignProject: (() -> Unit)? = null,
     latencyMs: Long? = null,
     onReconnect: () -> Unit = {},
+    queuedOutbox: List<com.hermes.mobile.data.PersistedOutboxItem> = emptyList(),
+    onRetryOutbox: () -> Unit = {},
+    onClearOutbox: () -> Unit = {},
 ) {
     // Sheet burada açılıyor: taslak `draft` bu kompozablda, "satıra dokun →
     // taslağı doldur" akışı (onUsePrompt) ancak burada çalışabilir.
@@ -498,11 +502,8 @@ fun ChatScreen(
         if (!chromeVisible) {
             ChatCompactTopBar(
                 state = state,
-                reasoningLevel = reasoningLevel,
                 latencyMs = latencyMs,
                 onOpenDrawer = onOpenDrawer,
-                onOpenModelPicker = onOpenModelPicker,
-                onOpenReasoning = { onOpenReasoning(); reasoningSheet = true },
                 onReconnect = onReconnect,
                 onNewSession = onNewSession,
                 onExpandTools = { chromeVisible = true },
@@ -594,25 +595,28 @@ fun ChatScreen(
         val a11yRunning = remember(textContext) {
             com.hermes.mobile.data.HermesAccessibilityService.isRunning()
         }
-        if (!a11yRunning) {
+        var a11yBannerDismissed by rememberSaveable { mutableStateOf(false) }
+        if (!a11yRunning && !a11yBannerDismissed) {
             Surface(
                 color = HermesColors.Surface,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        com.hermes.mobile.data.HermesAccessibilityService.openPermissionSettings(textContext)
-                    }
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(8.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                com.hermes.mobile.data.HermesAccessibilityService.openPermissionSettings(textContext)
+                            }
+                            .padding(vertical = 3.dp),
                     ) {
                         Icon(
                             Icons.Default.Bolt,
@@ -630,14 +634,27 @@ fun ChatScreen(
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = S.t2("Aç ↗", "Open ↗"),
+                            color = HermesColors.Midground,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
-                    Text(
-                        text = S.t2("Aç ↗", "Open ↗"),
-                        color = HermesColors.Midground,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    IconButton(
+                        onClick = { a11yBannerDismissed = true },
+                        modifier = Modifier.size(26.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = S.t2("Gizle", "Dismiss"),
+                            tint = HermesColors.TextFaint,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
         }
@@ -856,6 +873,16 @@ fun ChatScreen(
         // satır; klavye açılınca ProfileChips ile birlikte kalkar.
         if (!imeVisible && statusStrip != null) {
             statusStrip()
+        }
+
+        // v9.3.0: Çevrimdışı kalıcı kuyruk şeridi — uygulama kapansa da korunan bekleyen mesajlar
+        if (queuedOutbox.isNotEmpty()) {
+            OutboxQueueStrip(
+                items = queuedOutbox,
+                online = state.connection is ConnectionState.Open,
+                onRetry = onRetryOutbox,
+                onClear = onClearOutbox,
+            )
         }
 
         // Antigravity (AGY) tarzı hızlı model + düşünme çubuğu — composer'ın hemen üstünde,
@@ -2108,19 +2135,17 @@ private fun AssistantBanner(
 }
 
 /**
- * Her zaman görünür, ultra-kompakt Sohbet Üst Denetim Şeridi (ChatGPT / Claude Mobile standardı):
+ * Her zaman görünür, ultra-kompakt Sohbet Üst Denetim Şeridi (v9.3.0):
  * - Sol: `☰` Oturum çekmecesi
- * - Orta: Tek dokunuşla `ModelPickerSheet` açan aktif model + düşünme seviyesi rozeti
- * - Sağ: Canlı bağlantı durumu / RTT ms rozeti (kopukken tek dokunuşla **"↻ Bağlan"**) + `+` Yeni sohbet + `⋮` Araçlar
+ * - Orta: Canlı bağlantı noktası + temiz sohbet başlığı (model seçici alt composer'daki
+ *   `AgyComposerModelBar`'da tek yerde yaşar — tekrar kalabalığı yok)
+ * - Sağ: Canlı gecikme / RTT ms (kopukken tek dokunuşla **"↻ Bağlan"**) + `+` Yeni sohbet + `⋮` Araçlar
  */
 @Composable
 private fun ChatCompactTopBar(
     state: ChatState,
-    reasoningLevel: String?,
     latencyMs: Long?,
     onOpenDrawer: () -> Unit,
-    onOpenModelPicker: () -> Unit,
-    onOpenReasoning: () -> Unit,
     onReconnect: () -> Unit,
     onNewSession: () -> Unit,
     onExpandTools: () -> Unit,
@@ -2132,11 +2157,9 @@ private fun ChatCompactTopBar(
         isConnecting -> HermesColors.Busy
         else -> HermesColors.Danger
     }
-    val en = S.lang == Lang.EN
-    val modelShort = state.currentModel?.takeIf { it.isNotBlank() }
-        ?.let { AgyModelDisplay.formatModelName(it) }
-        ?: S.t2("Model seç", "Select model")
-    val effortBadge = AgyModelDisplay.compactEffortBadge(reasoningLevel, en)
+    val chatTitle = state.topic.trim()
+        .takeIf { it.isNotBlank() && it != "?" }
+        ?: S.t2("Yeni sohbet", "New chat")
 
     val drawerLabel = S.t2("Sohbetler", "Chats")
     val newChatLabel = S.t2("Yeni sohbet", "New chat")
@@ -2167,17 +2190,15 @@ private fun ChatCompactTopBar(
             )
         }
 
-        // Antigravity (AGY) tarzı 1-Dokunuş Model + Düşünme Seçici Kapsülü
+        // Canlı bağlantı durumu + temiz sohbet başlığı (dokununca sohbet çekmecesini açar)
         Row(
             modifier = Modifier
-                .weight(1f, fill = false)
-                .clip(RoundedCornerShape(18.dp))
-                .background(HermesColors.SurfaceCard)
-                .border(1.dp, HermesColors.BorderStrong.copy(alpha = 0.75f), RoundedCornerShape(18.dp))
-                .clickable(onClick = onOpenModelPicker)
-                .padding(horizontal = 11.dp, vertical = 6.dp),
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onOpenDrawer)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Box(
                 Modifier
@@ -2186,40 +2207,14 @@ private fun ChatCompactTopBar(
                     .background(dotColor),
             )
             Text(
-                text = modelShort,
+                text = chatTitle,
                 color = HermesColors.TextPrimary,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 185.dp),
-            )
-            if (effortBadge != null) {
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(HermesColors.Midground.copy(alpha = 0.16f))
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        text = effortBadge,
-                        color = HermesColors.Midground,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Icon(
-                Icons.Default.ExpandMore,
-                contentDescription = null,
-                tint = HermesColors.TextMuted,
-                modifier = Modifier.size(16.dp),
             )
         }
-
-        Spacer(Modifier.weight(1f))
 
         // Canlı Gecikme (Online) veya Tek Dokunuş Anında Yeniden Bağlan (Kopuk/Yeniden Bağlanıyor)
         if (isOnline) {
@@ -2380,6 +2375,78 @@ private fun AgyComposerModelBar(
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * v9.3.0: Kalıcı çevrimdışı mesaj kuyruğu şeridi — bağlantı dönünce otomatik akar,
+ * istenirse tek dokunuşla şimdi gönderilebilir veya temizlenebilir.
+ */
+@Composable
+private fun OutboxQueueStrip(
+    items: List<com.hermes.mobile.data.PersistedOutboxItem>,
+    online: Boolean,
+    onRetry: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val preview = items.firstOrNull()?.text.orEmpty().replace('\n', ' ').trim()
+    Surface(
+        color = HermesColors.Busy.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .border(1.dp, HermesColors.Busy.copy(alpha = 0.38f), RoundedCornerShape(10.dp)),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = S.t2(
+                        "⏳ Kuyrukta ${items.size} mesaj (kalıcı)",
+                        "⏳ ${items.size} queued message(s) (persisted)",
+                    ),
+                    color = HermesColors.Busy,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                if (preview.isNotBlank()) {
+                    Text(
+                        text = preview,
+                        color = HermesColors.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Text(
+                text = if (online) S.t2("Gönder", "Send") else S.t2("Bağlan", "Retry"),
+                color = HermesColors.Midground,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+            IconButton(
+                onClick = onClear,
+                modifier = Modifier.size(26.dp),
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = S.t2("Kuyruğu temizle", "Clear queue"),
+                    tint = HermesColors.TextFaint,
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }

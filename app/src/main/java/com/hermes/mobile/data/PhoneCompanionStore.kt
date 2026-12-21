@@ -1,8 +1,6 @@
 package com.hermes.mobile.data
 
 import android.content.Context
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -33,19 +31,11 @@ internal class PhoneCompanionStore(context:Context) {
 
     companion object {
         internal fun openSafeEncryptedPrefs(appContext: Context, name: String): android.content.SharedPreferences {
-            fun create(): android.content.SharedPreferences = EncryptedSharedPreferences.create(
-                appContext,
-                name,
-                MasterKey.Builder(appContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-            return runCatching { create() }.getOrElse { err ->
-                DiagLog.w("prefs", "EncryptedSharedPreferences '$name' bozuldu (${err.javaClass.simpleName}); sıfırlanıp yeniden açılıyor")
-                runCatching { appContext.deleteSharedPreferences(name) }
-                runCatching { create() }.getOrElse {
-                    appContext.getSharedPreferences("${name}_fallback", Context.MODE_PRIVATE)
-                }
+            return runCatching {
+                TinkSharedPreferences.open(appContext, name)
+            }.getOrElse { err ->
+                DiagLog.w("prefs", "TinkSharedPreferences '$name' açılamadı (${err.javaClass.simpleName}); yerel yedek kullanılıyor")
+                appContext.getSharedPreferences("${name}_fallback", Context.MODE_PRIVATE)
             }
         }
     }

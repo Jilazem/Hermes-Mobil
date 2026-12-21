@@ -1,8 +1,6 @@
 package com.hermes.mobile.data
 
 import android.content.Context
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
@@ -23,10 +21,7 @@ fun togglePinnedMessage(current: List<PinnedChatMessage>, message: PinnedChatMes
 /** Local encrypted bookmarks, isolated by server/profile and canonical conversation id. */
 class MessageShelfStore(context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val prefs = EncryptedSharedPreferences.create(context.applicationContext, "message-shelf-v7",
-        MasterKey.Builder(context.applicationContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+    private val prefs = TinkSharedPreferences.open(context.applicationContext, "message-shelf-v7")
     private fun load(): List<PinnedChatMessage> = runCatching {
         json.decodeFromString<List<PinnedChatMessage>>(prefs.getString("messages", "[]").orEmpty())
     }.getOrDefault(emptyList())

@@ -2,8 +2,7 @@ package com.hermes.mobile.data.remote
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import com.hermes.mobile.data.TinkSharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,13 +46,8 @@ class RemoteAgentConnectionStore internal constructor(private val prefs: SharedP
     companion object {
         private const val KEY = "connections"
         private val LOCK = Any()
-        @Volatile private var shared: SharedPreferences? = null
-        private fun preferences(context: Context): SharedPreferences = shared ?: synchronized(LOCK) {
-            shared ?: EncryptedSharedPreferences.create(context, "remote-agent-connections-v7",
-                MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM).also { shared = it }
-        }
+        private fun preferences(context: Context): SharedPreferences =
+            TinkSharedPreferences.open(context, "remote-agent-connections-v7")
         private fun listener(owner: WeakReference<RemoteAgentConnectionStore>) = object : SharedPreferences.OnSharedPreferenceChangeListener {
             override fun onSharedPreferenceChanged(preferences: SharedPreferences, key: String?) {
                 val store = owner.get() ?: run { preferences.unregisterOnSharedPreferenceChangeListener(this); return }

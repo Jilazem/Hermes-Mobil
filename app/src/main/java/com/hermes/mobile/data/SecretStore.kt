@@ -62,6 +62,17 @@ class SecretStore internal constructor(
 
     fun getString(namespace: String, key: String): String? = cache[composite(namespace, key)]
 
+    fun entriesInNamespace(namespace: String): Map<String, String> {
+        val prefix = "$namespace:"
+        val result = LinkedHashMap<String, String>()
+        for ((comp, value) in cache) {
+            if (comp.startsWith(prefix)) {
+                result[comp.removePrefix(prefix)] = value
+            }
+        }
+        return result
+    }
+
     fun putString(namespace: String, key: String, value: String) {
         val comp = composite(namespace, key)
         val encoded = encryptValue(comp, value)
@@ -79,6 +90,41 @@ class SecretStore internal constructor(
             cache.remove(comp)
             runBlocking(Dispatchers.IO) {
                 dataStore.edit { it.remove(stringPreferencesKey(SECRET_PREFIX + comp)) }
+            }
+        }
+    }
+
+    /** Tek atomik DataStore işleminde toplu yazma/silme/temizleme yapar. */
+    fun batchWrite(
+        namespace: String,
+        puts: Map<String, String>,
+        removes: Set<String>,
+        clearNamespace: Boolean = false,
+    ) {
+        if (!clearNamespace && puts.isEmpty() && removes.isEmpty()) return
+        val encryptedPuts = LinkedHashMap<String, Pair<String, String>>(puts.size)
+        for ((k, v) in puts) {
+            val comp = composite(namespace, k)
+            encryptedPuts[comp] = v to encryptValue(comp, v)
+        }
+        val prefix = "$namespace:"
+        synchronized(writeLock) {
+            val clearedComps = if (clearNamespace) {
+                cache.keys.filter { it.startsWith(prefix) }
+            } else emptyList()
+            for (comp in clearedComps) cache.remove(comp)
+            val removedComps = removes.map { composite(namespace, it) }
+            for (comp in removedComps) cache.remove(comp)
+            for ((comp, pair) in encryptedPuts) cache[comp] = pair.first
+
+            runBlocking(Dispatchers.IO) {
+                dataStore.edit { prefs ->
+                    for (comp in clearedComps) prefs.remove(stringPreferencesKey(SECRET_PREFIX + comp))
+                    for (comp in removedComps) prefs.remove(stringPreferencesKey(SECRET_PREFIX + comp))
+                    for ((comp, pair) in encryptedPuts) {
+                        prefs[stringPreferencesKey(SECRET_PREFIX + comp)] = pair.second
+                    }
+                }
             }
         }
     }
@@ -134,6 +180,60 @@ class SecretStore internal constructor(
         return moved
     }
 
+    /**
+     * Eski `EncryptedSharedPreferences` dosyasındaki TÜM anahtarları (String, Boolean,
+     * Int, Long, Float, StringSet) tek seferlik ve kayıpsız olarak Tink+DataStore'a taşır.
+     */
+    @Suppress("DEPRECATION")
+    fun migrateAllLegacyEncryptedPrefs(
+        context: Context,
+        legacyPrefsName: String,
+        namespace: String,
+        encoder: (Any?) -> String?,
+    ): Int {
+        val flagKey = "all:$legacyPrefsName"
+        if (migratedFlags[flagKey] == true) return 0
+        val toPut = LinkedHashMap<String, String>()
+        val legacyFile = File(context.applicationInfo.dataDir, "shared_prefs/$legacyPrefsName.xml")
+        if (legacyFile.exists()) {
+            runCatching {
+                val masterKey = androidx.security.crypto.MasterKey.Builder(context.applicationContext)
+                    .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
+                    .build()
+                val oldPrefs = androidx.security.crypto.EncryptedSharedPreferences.create(
+                    context.applicationContext,
+                    legacyPrefsName,
+                    masterKey,
+                    androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+                )
+                for ((k, rawVal) in oldPrefs.all) {
+                    if (getString(namespace, k) == null) {
+                        val encoded = encoder(rawVal)
+                        if (encoded != null) {
+                            toPut[k] = encoded
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                DiagLog.w("secret", "Eski '$legacyPrefsName' tam göçü atlandı: ${err.javaClass.simpleName}")
+            }
+        }
+        if (toPut.isNotEmpty()) {
+            batchWrite(namespace, puts = toPut, removes = emptySet())
+        }
+        synchronized(writeLock) {
+            migratedFlags[flagKey] = true
+            runBlocking(Dispatchers.IO) {
+                dataStore.edit { it[booleanPreferencesKey(MIGRATED_PREFIX + flagKey)] = true }
+            }
+        }
+        if (toPut.isNotEmpty()) {
+            DiagLog.i("secret", "'$legacyPrefsName' -> Tink SecretStore tam göçü tamamlandı (${toPut.size} anahtar)")
+        }
+        return toPut.size
+    }
+
     internal fun encryptValue(compositeKey: String, plaintext: String): String {
         val aad = compositeKey.toByteArray(StandardCharsets.UTF_8)
         val cipherBytes = aead.encrypt(plaintext.toByteArray(StandardCharsets.UTF_8), aad)
@@ -159,8 +259,7 @@ class SecretStore internal constructor(
         @Volatile
         private var tinkRegistered = false
 
-        @Volatile
-        private var instance: SecretStore? = null
+        private val instances = ConcurrentHashMap<String, SecretStore>()
 
         private fun ensureTink() {
             if (!tinkRegistered) {
@@ -173,10 +272,15 @@ class SecretStore internal constructor(
             }
         }
 
-        fun shared(context: Context): SecretStore =
-            instance ?: synchronized(this) {
-                instance ?: buildProduction(context.applicationContext).also { instance = it }
+        fun shared(context: Context): SecretStore {
+            val appCtx = context.applicationContext ?: context
+            val scopeKey = runCatching { appCtx.filesDir.canonicalPath }.getOrDefault("default")
+            return instances.getOrPut(scopeKey) {
+                synchronized(this) {
+                    instances[scopeKey] ?: buildProduction(appCtx)
+                }
             }
+        }
 
         private fun buildProduction(appContext: Context): SecretStore {
             ensureTink()

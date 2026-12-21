@@ -17,8 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.hermes.mobile.data.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
@@ -58,7 +56,7 @@ private fun saveTasks(tasks: List<FleetTaskData>) = JsonArray(tasks.map { task -
 fun BotFleetPanel(bots: List<JsonObject>, api: BotApiClient?, onOpenApprovals: () -> Unit,
     initialBotId: String = "", initialInstruction: String = "", initialGroup:String="") {
     val context = LocalContext.current
-    val prefs = remember(api?.storageKey) { EncryptedSharedPreferences.create(context, "bot-fleet-${api?.storageKey ?: "offline"}", MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(), EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM) }
+    val prefs = remember(api?.storageKey) { TinkSharedPreferences.open(context, "bot-fleet-${api?.storageKey ?: "offline"}") }
     val all = BotFleetLogic.ALL
     var group by remember { mutableStateOf(prefs.getString("group", all) ?: all) }
     var groups by remember { mutableStateOf(loadMap(prefs.getString("groups", null))) }

@@ -2,8 +2,6 @@ package com.hermes.mobile.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.hermes.mobile.assistant.WakeWordLogic
 import com.hermes.mobile.ui.theme.HermesPalette
 import com.hermes.mobile.ui.theme.MOBILE_BETA_THEME_ID
@@ -553,20 +551,11 @@ class SettingsStore internal constructor(private val prefs: SharedPreferences) {
 
     companion object {
         private val STORE_LOCK = Any()
-        @Volatile private var sharedPreferences: SharedPreferences? = null
 
-        // EncryptedSharedPreferences listeners are wrapper-local. Share this wrapper
-        // across UI/service instances, while continuing to encrypt every saved value.
+        // v9.3.0: Google Tink AES256-GCM AEAD + DataStore tabanlı paylaşımlı depo
+        // (eski EncryptedSharedPreferences verisini ilk açılışta kayıpsız taşır).
         private fun encryptedPreferences(context: Context): SharedPreferences =
-            sharedPreferences ?: synchronized(STORE_LOCK) {
-                sharedPreferences ?: run {
-                    val key = MasterKey.Builder(context)
-                        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-                    EncryptedSharedPreferences.create(context, PREFS, key,
-                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-                }.also { sharedPreferences = it }
-            }
+            TinkSharedPreferences.open(context, PREFS)
 
         private fun listenerFor(owner: java.lang.ref.WeakReference<SettingsStore>) =
             object : SharedPreferences.OnSharedPreferenceChangeListener {

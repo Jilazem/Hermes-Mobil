@@ -11,6 +11,7 @@ data class OutboxEntry(
     val targetSessionId: String?,
     val requireFreshSession: Boolean,
     val generation: Long,
+    val persistedId: String? = null,
 )
 
 object SessionSendGuard {

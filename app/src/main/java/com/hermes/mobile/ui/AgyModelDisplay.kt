@@ -37,6 +37,7 @@ object AgyModelDisplay {
             lower == "gemini-4-hydrogen" -> return "Gemini 4 Hydrogen"
             lower == "gemini-4-argon" -> return "Gemini 4 Argon"
             lower == "qwen4-35b-a3b" -> return "Qwen 4 35B"
+            lower == "spark-birlesik" -> return "Spark Birleşik"
             lower == "yerel" -> return "Yerel Varsayılan"
         }
 
@@ -46,8 +47,8 @@ object AgyModelDisplay {
             core = core.replace(DATE_TAG_SUFFIX, "")
         }
 
-        // Claude sürüm numaraları: claude-opus-5-5 -> Claude Opus 5.5, claude-sonnet-4-6 -> Claude Sonnet 4.6
-        val claudeMatch = Regex("""^claude[-_](opus|sonnet|haiku)[-_](\d+)[-_](\d+)(?:[-_](.+))?$""", RegexOption.IGNORE_CASE).matchEntire(core)
+        // Claude sürüm numaraları: claude-opus-5-5 -> Claude Opus 5.5, claude-fable-5-2 -> Claude Fable 5.2
+        val claudeMatch = Regex("""^claude[-_]([a-z]+)[-_](\d+)[-_](\d+)(?:[-_](.+))?$""", RegexOption.IGNORE_CASE).matchEntire(core)
         if (claudeMatch != null) {
             val tier = claudeMatch.groupValues[1].replaceFirstChar { it.uppercase(Locale.ROOT) }
             val maj = claudeMatch.groupValues[2]
@@ -104,6 +105,7 @@ object AgyModelDisplay {
             s == "antigravity" || s == "agy" -> "Antigravity"
             s == "node-local-models" || s == "hermesyerel" -> "Yerel GX10"
             s == "qwen4-spark" -> "Qwen4 Spark"
+            s == "spark-birlesik" -> "Spark Birleşik"
             s == "custom" -> "Yerel / Özel"
             s == "ollama" -> "Ollama"
             s == "lmstudio" || s == "lm-studio" -> "LM Studio"

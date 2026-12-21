@@ -270,6 +270,11 @@
             android:name=".data.MarkReadReceiver"
             android:exported="false" />
 
+        <!-- v9.3.0: Bildirim çubuğundan tek dokunuşla ajan komutu onayla/reddet. -->
+        <receiver
+            android:name=".data.ApprovalActionReceiver"
+            android:exported="false" />
+
         <service
             android:name=".data.AwaitReplyService"
             android:exported="false"

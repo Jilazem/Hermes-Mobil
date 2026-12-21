@@ -2,8 +2,7 @@ package com.hermes.mobile.data.bots
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import com.hermes.mobile.data.TinkSharedPreferences
 import com.hermes.mobile.data.remote.RemoteAgentConnection
 import com.hermes.mobile.data.remote.RemoteAgentTask
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,10 +106,7 @@ class PhongentTaskJournal internal constructor(private val prefs: SharedPreferen
         private fun preferences(context: Context, connection: RemoteAgentConnection): SharedPreferences {
             val scopeKey = MessageDigest.getInstance("SHA-256")
                 .digest("${connection.baseUrl.trimEnd('/')}\n${connection.token}".toByteArray()).take(12).joinToString("") { "%02x".format(it) }
-            return EncryptedSharedPreferences.create(context.applicationContext, "phongent-outbox-$scopeKey",
-                MasterKey.Builder(context.applicationContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+            return TinkSharedPreferences.open(context.applicationContext, "phongent-outbox-$scopeKey")
         }
     }
 }

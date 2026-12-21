@@ -16,8 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,10 +39,7 @@ fun BotFrameworkScreen(onOpenSettings: () -> Unit = {}, onOpenMola: () -> Unit =
 internal fun LegacyBotFrameworkScreen(onOpenSettings: () -> Unit = {}) {
     val context = LocalContext.current
     val prefs = remember {
-        EncryptedSharedPreferences.create(context, "bot-framework", MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+        TinkSharedPreferences.open(context, "bot-framework")
     }
     var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "").orEmpty()) }
     var token by remember { mutableStateOf(prefs.getString("token", "").orEmpty()) }

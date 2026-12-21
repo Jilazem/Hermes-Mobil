@@ -19,14 +19,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -48,6 +52,8 @@ import com.hermes.mobile.AppState
 import com.hermes.mobile.data.ConnectionState
 import com.hermes.mobile.data.GatewayLink
 import com.hermes.mobile.data.ProbeResult
+import com.hermes.mobile.data.QrPairingLogic
+import com.hermes.mobile.data.QrParseResult
 import com.hermes.mobile.data.ServerProfile
 import com.hermes.mobile.ui.theme.HermesColors
 import com.hermes.mobile.ui.theme.MonoTextStyle
@@ -63,6 +69,7 @@ fun ConnectScreen(
     onBack: (() -> Unit)? = null,
 ) {
     var editing by remember { mutableStateOf<ServerProfile?>(null) }
+    var qrPairingOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<ServerProfile?>(null) }
     // İş #1021: "bağlı" göstergesi artık HTTP yoklamasından değil, sohbetin
     // kullandığı TEK WS durumundan (GatewayLink) okunur.
@@ -109,13 +116,26 @@ fun ConnectScreen(
         }
 
         item {
-            Button(
-                onClick = { editing = ServerProfile(name = "", baseUrl = "", token = "") },
+            Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.width(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(S.t2("Sunucu ekle", "Add server"))
+                Button(
+                    onClick = { editing = ServerProfile(name = "", baseUrl = "", token = "") },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(S.t2("Sunucu ekle", "Add server"))
+                }
+                OutlinedButton(
+                    onClick = { qrPairingOpen = true },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(S.t2("QR ile eşleştir", "Pair via QR"))
+                }
             }
         }
 
@@ -146,6 +166,16 @@ fun ConnectScreen(
             onConfirm = {
                 onSave(it)
                 editing = null
+            },
+        )
+    }
+
+    if (qrPairingOpen) {
+        QrPairingDialog(
+            onDismiss = { qrPairingOpen = false },
+            onConfirm = { profile ->
+                onSave(profile)
+                qrPairingOpen = false
             },
         )
     }
@@ -460,5 +490,113 @@ fun DeleteProfileDialog(
             TextButton(onClick = onConfirm) { Text(S.t2("Sil", "Delete"), color = HermesColors.Danger) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(S.t2("Vazgeç", "Cancel")) } },
+    )
+}
+
+/**
+ * v9.3.0: QR kod veya eşleştirme bağlantısı ile tek adımda sunucu profili ekler.
+ * `hermes://pair?...`, JSON veya `adres|token` biçimlerini anında önizler ve doğrular.
+ */
+@Composable
+private fun QrPairingDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (ServerProfile) -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val en = S.lang == Lang.EN
+    var raw by remember { mutableStateOf("") }
+    val parsed = remember(raw) {
+        if (raw.isBlank()) null else QrPairingLogic.parse(raw)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HermesColors.Surface,
+        titleContentColor = HermesColors.TextPrimary,
+        textContentColor = HermesColors.TextSecondary,
+        title = { Text(S.t2("QR / Bağlantı ile Eşleştir", "Pair via QR / Link")) },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    S.t2(
+                        "Sunucu QR kodundan okunan metni, hermes://pair?... bağlantısını veya JSON eşleştirme kartını yapıştırın.",
+                        "Paste the scanned QR payload, hermes://pair?... link, or JSON pairing card.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HermesColors.TextSecondary,
+                )
+                OutlinedButton(
+                    onClick = {
+                        clipboard.getText()?.text?.takeIf { it.isNotBlank() }?.let { raw = it.trim() }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(S.t2("Panodan yapıştır", "Paste from clipboard"))
+                }
+                OutlinedTextField(
+                    value = raw,
+                    onValueChange = { raw = it },
+                    label = { Text(S.t2("QR metni / bağlantı", "QR payload / link")) },
+                    placeholder = { Text("hermes://pair?url=http://192.168.1.101:9120&token=...") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                when (val result = parsed) {
+                    is QrParseResult.Ok -> {
+                        val p = result.payload
+                        HermesCard(Modifier.fillMaxWidth()) {
+                            Text(
+                                S.t2("✓ Eşleştirme geçerli", "✓ Pairing valid"),
+                                color = HermesColors.Online,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text("${S.t2("Ad", "Name")}: ${p.name}", color = HermesColors.TextPrimary, style = MaterialTheme.typography.bodySmall)
+                            Text("${S.t2("Adres", "URL")}: ${p.baseUrl}", style = MonoTextStyle, color = HermesColors.TextSecondary)
+                            if (p.remoteUrl.isNotBlank()) {
+                                Text("${S.t2("Uzak", "Remote")}: ${p.remoteUrl}", style = MonoTextStyle, color = HermesColors.TextFaint)
+                            }
+                            Text(
+                                "${S.t2("Token", "Token")}: ${QrPairingLogic.maskToken(p.token)}",
+                                style = MonoTextStyle,
+                                color = HermesColors.TextMuted,
+                            )
+                        }
+                    }
+                    is QrParseResult.Error -> {
+                        Text(
+                            if (en) result.messageEn else result.messageTr,
+                            color = HermesColors.Danger,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    null -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = parsed is QrParseResult.Ok,
+                onClick = {
+                    val ok = parsed as? QrParseResult.Ok ?: return@TextButton
+                    onConfirm(ok.payload.toServerProfile())
+                },
+            ) {
+                Text(S.t2("Kaydet ve Bağlan", "Save & Connect"), color = HermesColors.Midground)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(S.t2("Vazgeç", "Cancel")) }
+        },
     )
 }

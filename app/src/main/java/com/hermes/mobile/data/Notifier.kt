@@ -25,6 +25,7 @@ object Notifier {
     private const val AGENT_MSG_ID = 4814
 
     private const val CHANNEL_REPLIES = "hermes_replies"
+    private const val CHANNEL_APPROVALS = "hermes_approvals"
 
     /**
      * V5-3: oturum başına konuşma bildirimi kimliği. Sabit kimlik, aynı
@@ -412,6 +413,99 @@ object Notifier {
             .build()
 
         channel(context).notify(tag, id, n)
+    }
+
+    /**
+     * v9.3.0: Arka planda gelen `approval.request` / `sudo.request` için bildirim
+     * çubuğunda tek dokunuşla **"✓ Onayla"** ve **"✕ Reddet"** düğmeli yüksek öncelikli uyarı.
+     */
+    fun approvalRequest(
+        context: Context,
+        entry: ApprovalEntry,
+        profileId: String? = null,
+        force: Boolean = false,
+    ) {
+        if (appVisible && !force) return
+        if (!canPostNotifications(context)) return
+        val sessionId = entry.sessionId?.takeIf { it.isNotBlank() } ?: return
+        val nm = channel(context)
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_APPROVALS,
+                "Ajan onay istekleri",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Ajanın tehlikeli veya yönetici izni gerektiren komut onayları"
+            },
+        )
+        val targetProfile = profileId ?: ServerProfileStore(context).activeId().orEmpty()
+        val tag = ApprovalActionLogic.notificationTag(entry.id)
+        val notifId = ApprovalActionLogic.notificationId(entry.id)
+
+        val open = PendingIntent.getActivity(
+            context,
+            notifId,
+            Intent(context, com.hermes.mobile.MainActivity::class.java)
+                .putExtra(com.hermes.mobile.MainActivity.EXTRA_OPEN_SESSION, sessionId)
+                .putExtra(com.hermes.mobile.MainActivity.EXTRA_OPEN_PROFILE, targetProfile)
+                .putExtra("hermes_action", "notifications")
+                .setData(android.net.Uri.parse("hermes://approval-open/${android.net.Uri.encode(entry.id)}"))
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        fun actionPending(action: String, codeOffset: Int): PendingIntent =
+            PendingIntent.getBroadcast(
+                context,
+                notifId + codeOffset,
+                Intent(context, ApprovalActionReceiver::class.java)
+                    .setAction(action)
+                    .setData(android.net.Uri.parse("hermes://approval-action/${android.net.Uri.encode(entry.id)}/$codeOffset"))
+                    .putExtra(ApprovalActionLogic.EXTRA_ENTRY_ID, entry.id)
+                    .putExtra(ApprovalActionLogic.EXTRA_SESSION_ID, sessionId),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+        val approveAction = NotificationCompat.Action.Builder(
+            android.R.drawable.checkbox_on_background,
+            "✓ Onayla",
+            actionPending(ApprovalActionLogic.ACTION_APPROVE, 1),
+        ).setShowsUserInterface(false).build()
+
+        val denyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_delete,
+            "✕ Reddet",
+            actionPending(ApprovalActionLogic.ACTION_DENY, 2),
+        ).setShowsUserInterface(false).build()
+
+        val title = if (entry.isSudo) {
+            "🔐 Yönetici Onayı · ${entry.sessionTitle}"
+        } else {
+            "⚡ Onay Bekleniyor · ${entry.sessionTitle}"
+        }
+        val cmdLine = listOfNotNull(entry.tool, entry.argsSummary).joinToString(" ").trim()
+        val summary = if (cmdLine.isNotBlank()) "$cmdLine — ${entry.request}" else entry.request
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
+            .setSmallIcon(com.hermes.mobile.R.drawable.ic_stat_hermes)
+            .setContentTitle(title)
+            .setContentText(summary.take(240))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(summary.take(1_200)))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setContentIntent(open)
+            .addAction(approveAction)
+            .addAction(denyAction)
+            .setAutoCancel(true)
+            .build()
+
+        runCatching { nm.notify(tag, notifId, notification) }
+    }
+
+    /** Yanıtlanmış veya başka kanaldan kapanmış onay bildirimini kaldırır. */
+    fun cancelApproval(context: Context, entryId: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        nm.cancel(ApprovalActionLogic.notificationTag(entryId), ApprovalActionLogic.notificationId(entryId))
     }
 }
 
