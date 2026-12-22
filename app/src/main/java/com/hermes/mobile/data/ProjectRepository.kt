@@ -492,6 +492,8 @@ class ProjectRepository(
 
     companion object {
         private const val DOMAIN_PREFIX = "domain:"
+        /** UYAP+'tan gönderilen görevlerin oturumları Mac'teki bu projede açılır. */
+        const val EXPERT_REPORTS_PROJECT_NAME = "BİLİRKİŞİ RAPORLARI"
         const val UYAP_PLUS_PROJECT_NAME = "UYAP+"
         const val UYAP_PLUS_PROJECT_DESCRIPTION =
             "UYAP Mobil (UYAP+) üzerinden gönderilen bilirkişi rapor ve dosya inceleme görevleri"

@@ -658,6 +658,12 @@ object SmartSessionTitle {
             ?: "UYAP+ Dosya İnceleme"
     }
 
+    /** Sunucuda oturum adları tekildir: ad kullanılıyorsa Hermes'in düzeniyle ` #2`, ` #3` ekler. */
+    fun uniqueTitle(title: String, taken: Collection<String?>): String {
+        if (title !in taken) return title
+        return generateSequence(2) { it + 1 }.map { "$title #$it" }.first { it !in taken }
+    }
+
     internal fun buildUyapCaseTitleOrNull(
         mahkeme: String? = null,
         esasNo: String? = null,

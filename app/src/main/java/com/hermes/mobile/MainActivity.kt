@@ -1020,20 +1020,24 @@ private fun HermesApp(
         val task = incomingUyapTask ?: return@LaunchedEffect
         onConsumeUyapTask()
         val domain = task.projectDomain.ifBlank { "Adliye" }
-        val smartTitle = com.hermes.mobile.ui.SmartSessionTitle.buildUyapCaseTitle(
-            mahkeme = task.mahkeme,
-            esasNo = task.esasNo,
-            taskType = task.taskType,
-            drivePath = task.drivePath.ifBlank { task.caseFolder },
-            prompt = task.prompt,
-            fallbackTitle = task.title,
+        val smartTitle = com.hermes.mobile.ui.SmartSessionTitle.uniqueTitle(
+            title = task.sessionTitle.ifBlank {
+                com.hermes.mobile.ui.SmartSessionTitle.buildUyapCaseTitle(
+                    mahkeme = task.mahkeme,
+                    esasNo = task.esasNo,
+                    taskType = task.taskType,
+                    drivePath = task.drivePath.ifBlank { task.caseFolder },
+                    prompt = task.prompt,
+                    fallbackTitle = task.title,
+                )
+            },
+            taken = state.sessions.map { it.serverTitle } + state.flags.renames.values,
         )
         val uyapProject = runCatching {
             projectRepo.ensureProjectByNameSynced(
                 port = chatViewModel.projectsPort,
-                name = ProjectRepository.UYAP_PLUS_PROJECT_NAME,
+                name = ProjectRepository.EXPERT_REPORTS_PROJECT_NAME,
                 domain = domain,
-                description = ProjectRepository.UYAP_PLUS_PROJECT_DESCRIPTION,
             )
         }.getOrNull()
         val targetId = uyapProject?.id ?: ProjectRepository.domainTargetId(domain)
@@ -1050,9 +1054,8 @@ private fun HermesApp(
                     val ensuredProj = uyapProject ?: runCatching {
                         projectRepo.ensureProjectByNameSynced(
                             port = chatViewModel.projectsPort,
-                            name = ProjectRepository.UYAP_PLUS_PROJECT_NAME,
+                            name = ProjectRepository.EXPERT_REPORTS_PROJECT_NAME,
                             domain = domain,
-                            description = ProjectRepository.UYAP_PLUS_PROJECT_DESCRIPTION,
                         )
                     }.getOrNull()
                     val finalPid = ensuredProj?.id ?: targetId
