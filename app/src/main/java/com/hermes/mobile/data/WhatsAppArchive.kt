@@ -136,9 +136,11 @@ class WhatsAppArchiveStore(private val root:File) {
         } catch(error:Throwable) {dir.deleteRecursively();throw error}
     }
     fun export(id:String,output:OutputStream) {
-        val dir=directory(id);require(File(dir,"info.json").isFile)
-        ZipOutputStream(output).use { zip -> dir.walkTopDown().filter{it.isFile}.forEach { file ->
-            zip.putNextEntry(ZipEntry(file.relativeTo(dir).invariantSeparatorsPath));file.inputStream().use{it.copyTo(zip)};zip.closeEntry()
-        } }
+        output.use { safeOut ->
+            val dir=directory(id);require(File(dir,"info.json").isFile)
+            ZipOutputStream(safeOut).use { zip -> dir.walkTopDown().filter{it.isFile}.forEach { file ->
+                zip.putNextEntry(ZipEntry(file.relativeTo(dir).invariantSeparatorsPath));file.inputStream().use{it.copyTo(zip)};zip.closeEntry()
+            } }
+        }
     }
 }

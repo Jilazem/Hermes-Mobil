@@ -394,6 +394,14 @@ class GatewayWsClient(
             .build()
     }
 
+    private fun currentSocketLifetimeMs(nowMs: Long = System.currentTimeMillis()): Long {
+        val openAt = openedAtMs.get()
+        if (openAt > 0L && nowMs >= openAt) return nowMs - openAt
+        val startedAt = connectStartedAtMs.get()
+        if (startedAt > 0L && nowMs >= startedAt) return nowMs - startedAt
+        return 0L
+    }
+
     private fun openSocket() {
         synchronized(openLock) {
             // v6.4: eski soketi geçersiz kıl — GECİKMELİ callback'leri (iptal
@@ -409,10 +417,12 @@ class GatewayWsClient(
             reconnectJob = null
             stabilityJob?.cancel()
             stabilityJob = null
+            stopKeepalive()
             // P5: aynı anda iki açılış (connect + reconnect) eski soketi sızdırmasın;
             // eskisini iptal et, yenisini aç.
-            if (socket != null) wsDiag("WS gen=$oldGen eski soket iptal ediliyor (lifetimeMs=${System.currentTimeMillis() - openedAtMs.get()})")
+            if (socket != null) wsDiag("WS gen=$oldGen eski soket iptal ediliyor (lifetimeMs=${currentSocketLifetimeMs()})")
             socket?.cancel()
+            openedAtMs.set(0L)
             _connection.value = ConnectionState.Connecting
             // Bozuk adres (kullanıcı 'httphttp://…' gibi girerse) eskiden
             // Request.Builder.url ile FATAL EXCEPTION üretiyordu (2026-09-14
@@ -450,9 +460,10 @@ class GatewayWsClient(
         reconnectJob = null
         stabilityJob?.cancel()
         stabilityJob = null
-        wsDiag("WS gen=${socketGeneration - 1} kullanıcı kapattı (lifetimeMs=${System.currentTimeMillis() - openedAtMs.get()})")
+        wsDiag("WS gen=${socketGeneration - 1} kullanıcı kapattı (lifetimeMs=${currentSocketLifetimeMs()})")
         socket?.cancel()
         socket = null
+        openedAtMs.set(0L)
         _connection.value = ConnectionState.Closed
         // P1: scope.cancel() burada kalıcıydı — connect() geri çağrılsa bile
         // reconnect coroutine'leri ölü sokette kalırdı. Scope canlı kalsın;
@@ -781,6 +792,101 @@ class GatewayWsClient(
                 val msg = e.message.orEmpty()
                 if (attempt == 0 && msg.contains("revision_conflict", true)) continue
                 DiagLog.w("project", "oturum proje üyeliği Mac'e yazılamadı ($cleanSid -> $projectId): $msg")
+                return false
+            }
+        }
+        return false
+    }
+
+    /**
+     * `hermes-gateway-v1` üzerinde oturum başlığını `session.mutate(operation="sidebar")`
+     * ile revizyon-korumalı (`expected_revision`) günceller; aktif tur sürerken bile HTTP 409 vermez.
+     */
+    suspend fun renameSessionRpc(
+        sessionId: String,
+        title: String,
+    ): Boolean {
+        val cleanSid = sessionId.trim()
+        val cleanTitle = title.trim()
+        if (cleanSid.isEmpty() || cleanTitle.isEmpty()) return false
+        for (attempt in 0..1) {
+            try {
+                val snap = request(
+                    "session.resume",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(cleanSid))
+                        put("omit_messages", JsonPrimitive(true))
+                    },
+                    timeoutMs = 15_000,
+                )?.jsonObject ?: return false
+                val targetSid = snap["session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                    ?.takeIf { it.isNotBlank() } ?: cleanSid
+                val rev = snap["revision"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull() ?: return false
+                request(
+                    "session.mutate",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(targetSid))
+                        put("operation", JsonPrimitive("sidebar"))
+                        put("request_id", JsonPrimitive(java.util.UUID.randomUUID().toString().replace("-", "")))
+                        put("expected_revision", JsonPrimitive(rev))
+                        put("payload", buildJsonObject { put("title", JsonPrimitive(cleanTitle)) })
+                    },
+                    timeoutMs = 15_000,
+                )
+                return true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (attempt == 0 && msg.contains("revision_conflict", true)) continue
+                DiagLog.w("session", "WS rename başarısız ($cleanSid): ${msg.take(120)}")
+                return false
+            }
+        }
+        return false
+    }
+
+    /**
+     * `hermes-gateway-v1` üzerinde oturumu `session.mutate(operation="delete")` ile
+     * revizyon/nesil-korumalı siler. Kayıt zaten yoksa (`not_found`) idempotent başarı döner.
+     */
+    suspend fun deleteSessionRpc(sessionId: String): Boolean {
+        val cleanSid = sessionId.trim()
+        if (cleanSid.isEmpty()) return false
+        for (attempt in 0..1) {
+            try {
+                val snap = request(
+                    "session.resume",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(cleanSid))
+                        put("omit_messages", JsonPrimitive(true))
+                    },
+                    timeoutMs = 15_000,
+                )?.jsonObject ?: return false
+                val targetSid = snap["session_id"]?.jsonPrimitive?.contentOrNullSafe()
+                    ?.takeIf { it.isNotBlank() } ?: cleanSid
+                val rev = snap["revision"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull() ?: return false
+                val gen = snap["execution_generation"]?.jsonPrimitive?.contentOrNullSafe()?.toLongOrNull()
+                request(
+                    "session.mutate",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(targetSid))
+                        put("operation", JsonPrimitive("delete"))
+                        put("request_id", JsonPrimitive(java.util.UUID.randomUUID().toString().replace("-", "")))
+                        put("expected_revision", JsonPrimitive(rev))
+                        if (gen != null) put("expected_generation", JsonPrimitive(gen))
+                        put("payload", buildJsonObject {})
+                    },
+                    timeoutMs = 15_000,
+                )
+                return true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("not_found", true) || msg.contains("not found", true)) return true
+                if (attempt == 0 && msg.contains("revision_conflict", true)) continue
+                DiagLog.w("session", "WS delete başarısız ($cleanSid): ${msg.take(120)}")
                 return false
             }
         }
@@ -1589,7 +1695,11 @@ class GatewayWsClient(
                 wsDiag("WS gen=$gen eski close yok sayıldı (güncel=$socketGeneration)")
                 return
             }
-            wsDiag("WS gen=$gen close code=$code lifetimeMs=${System.currentTimeMillis() - openedAtMs.get()}")
+            wsDiag("WS gen=$gen close code=$code lifetimeMs=${currentSocketLifetimeMs()}")
+            stopKeepalive()
+            stabilityJob?.cancel()
+            stabilityJob = null
+            openedAtMs.set(0L)
             readySeen.set(false)
             readyTimer?.cancel()
             readyTimer = null
@@ -1620,7 +1730,10 @@ class GatewayWsClient(
                 wsDiag("WS gen=$gen eski failure yok sayıldı (${t.javaClass.simpleName}, güncel=$socketGeneration)")
                 return
             }
-            wsDiag("WS gen=$gen failure lifetimeMs=${System.currentTimeMillis() - openedAtMs.get()} t=${t.javaClass.simpleName}")
+            wsDiag("WS gen=$gen failure lifetimeMs=${currentSocketLifetimeMs()} t=${t.javaClass.simpleName}")
+            stopKeepalive()
+            stabilityJob?.cancel()
+            stabilityJob = null
             // FR-002: HTTP yükseltme hatası (ör. 502) "bağlantı hatası" diye
             // yutulmaz — gateway'e ulaşılıyor ama gateway/proxy hata veriyor;
             // kullanıcı ve DiagLog gerçeği (HTTP kodunu) görür.
@@ -1666,6 +1779,7 @@ class GatewayWsClient(
             } else {
                 val openAt = openedAtMs.get()
                 val lifetime = if (openAt > 0L) System.currentTimeMillis() - openAt else 0L
+                openedAtMs.set(0L)
                 val wasEstablished = wasReadyBeforeFailure || (wasOpenBeforeFailure && openAt > 0L && lifetime >= 3_000L)
                 if (!wasEstablished && currentHttpBase.isNotBlank()) {
                     // Bağlantı kurulamadı (DNS/ConnectTimeout/Refused): bu adresi kısa süre soğut ki

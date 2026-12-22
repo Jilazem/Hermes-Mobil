@@ -542,7 +542,7 @@ fun HermesPanel(
 ) {
     val clock = remember { mutableStateOf("--:--:--") }
     LaunchedEffect(Unit) {
-        val fmt = SimpleDateFormat("HH:mm:ss", Locale("tr", "TR"))
+        val fmt = SimpleDateFormat("HH:mm:ss", Locale.forLanguageTag("tr-TR"))
         while (true) {
             clock.value = fmt.format(Date())
             delay(1000)

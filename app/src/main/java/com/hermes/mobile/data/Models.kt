@@ -114,6 +114,8 @@ data class HermesSession(
     @SerialName("parent_id") val parentId: String? = null,
     @SerialName("_lineage_root_id") val lineageRootId: String? = null,
     @SerialName("is_internal_child") val isInternalChild: Boolean = false,
+    @SerialName("runtime_revision") val runtimeRevision: Long? = null,
+    @SerialName("runtime_generation") val runtimeGeneration: Long? = null,
 ) {
     /**
      * Alt ajan / dal ebeveyni.

@@ -74,6 +74,8 @@ data class AppState(
     val cronNames: Map<String, String> = emptyMap(),
     /** Pull-to-refresh spinner'ı — polling'in `loading`'ından ayrı bayrak. */
     val pullRefreshing: Boolean = false,
+    /** Tek seferlik işlem bildirimi (ad değiştirme / silme yerel yedeği) — liste yükleme hatasını (`error`) kirletmez. */
+    val actionNotice: String? = null,
 ) {
     val active: ServerProfile? get() = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
     val activeProbe: ProbeResult? get() = active?.let { probes[it.id] }
@@ -315,23 +317,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         f.copy(archived = if (archived) f.archived + id else f.archived - id)
     }
 
+    fun consumeActionNotice() {
+        _state.update { if (it.actionNotice == null) it else it.copy(actionNotice = null) }
+    }
+
     fun renameSession(id: String, title: String) {
         val temiz = title.trim().take(60)
         if (temiz.isEmpty()) return
         mutateFlags { f -> f.copy(renames = f.renames + (id to temiz)) }
-        // Sunucudaki kayda da yaz: Hermes Desktop aynı başlığı görür. Yerel ad hemen
-        // görünür; sunucu reddederse kullanıcıya yalnız bu cihazda değiştiği söylenir.
         val profile = _state.value.active ?: return
         if (profile.token.isBlank()) return
+        val knownRev = _state.value.sessions.firstOrNull { it.id == id }?.runtimeRevision
         viewModelScope.launch {
-            val ok = runCatching { HermesClient(profile).renameSession(id, temiz) }
-                .onFailure { com.hermes.mobile.data.DiagLog.w("session", "rename sunucuda başarısız: ${it.message?.take(120)}") }
-                .isSuccess
-            if (ok) loadActiveDetails() else _state.update {
-                it.copy(error = com.hermes.mobile.ui.tr(
-                    "Ad sunucuda değiştirilemedi — yalnızca bu cihazda değişti",
-                    "Rename failed on the server — changed on this device only",
-                ))
+            val wsClient = com.hermes.mobile.data.GatewayLink.client
+                ?.takeIf { it.connection.value is com.hermes.mobile.data.ConnectionState.Open }
+            val wsOk = wsClient?.renameSessionRpc(id, temiz) == true
+            val ok = wsOk || runCatching {
+                HermesClient(profile).renameSession(id, temiz, expectedRevision = knownRev)
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                com.hermes.mobile.data.DiagLog.w("session", "rename sunucuda başarısız: ${err.message?.take(120)}")
+            }.isSuccess
+            if (ok) {
+                loadActiveDetails()
+            } else {
+                _state.update {
+                    it.copy(
+                        actionNotice = com.hermes.mobile.ui.tr(
+                            "Ad sunucuda değiştirilemedi — yalnızca bu cihazda değişti",
+                            "Rename failed on the server — changed on this device only",
+                        ),
+                    )
+                }
             }
         }
     }
@@ -381,8 +398,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             mutateFlags { SessionDeleteLogic.flagsAfterLocalHide(it, id) }
             return
         }
+        val knownRow = _state.value.sessions.firstOrNull { it.id == id }
         viewModelScope.launch {
-            val silindi = runCatching { HermesClient(profile).deleteSession(id) }.isSuccess
+            val wsClient = com.hermes.mobile.data.GatewayLink.client
+                ?.takeIf { it.connection.value is com.hermes.mobile.data.ConnectionState.Open }
+            val wsOk = wsClient?.deleteSessionRpc(id) == true
+            val silindi = wsOk || runCatching {
+                HermesClient(profile).deleteSession(
+                    id = id,
+                    expectedRevision = knownRow?.runtimeRevision,
+                    expectedGeneration = knownRow?.runtimeGeneration,
+                )
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+            }.isSuccess
             if (silindi) {
                 mutateFlags { SessionDeleteLogic.flagsAfterServerDelete(it, id) }
                 loadActiveDetails()
@@ -390,7 +419,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 mutateFlags { SessionDeleteLogic.flagsAfterLocalHide(it, id) }
                 _state.update {
                     it.copy(
-                        error = com.hermes.mobile.ui.tr(
+                        actionNotice = com.hermes.mobile.ui.tr(
                             "Sunucudan silinemedi — oturum yalnızca bu cihazda gizlendi",
                             "Server delete failed — session hidden on this device only",
                         ),
@@ -576,6 +605,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }.onFailure { e ->
+            if (e is kotlinx.coroutines.CancellationException) throw e
             // Sunucuya ulasilamiyor: elde ne varsa goster. Onceden liste
             // tamamen bosaliyordu ve kullanici "hangi konusmalarim vardi"
             // sorusuna bile cevap alamiyordu.

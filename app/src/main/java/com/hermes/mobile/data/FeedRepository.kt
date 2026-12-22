@@ -422,36 +422,45 @@ class FeedRepository(
         )
     }
 
-    private suspend fun persistAndPushState(profile: ServerProfile?) {
+    private suspend fun persistAndPushState(profile: ServerProfile?) = withContext(Dispatchers.IO) {
         val snapshot = exportStateSnapshot()
-        runCatching {
+        try {
             stateFile.parentFile?.mkdirs()
             stateFile.writeText(FeedJson.encodeToString(snapshot))
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Exception) {
         }
-        val baseUrl = resolveBaseUrl(profile) ?: return
+        val baseUrl = resolveBaseUrl(profile) ?: return@withContext
         val token = profile?.token.orEmpty()
-        runCatching {
+        try {
             val req = Request.Builder()
                 .url("$baseUrl/api/feed/state")
                 .applyAuth(token)
                 .put(FeedJson.encodeToString(snapshot).toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
             http.newCall(req).execute().use { /* 404/offline fail-soft */ }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Exception) {
         }
     }
 
-    private suspend fun persistLocalStateBackup() {
+    private suspend fun persistLocalStateBackup() = withContext(Dispatchers.IO) {
         val snapshot = exportStateSnapshot()
-        runCatching {
+        try {
             stateFile.parentFile?.mkdirs()
             stateFile.writeText(FeedJson.encodeToString(snapshot))
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Exception) {
         }
     }
 
-    private suspend fun applyLocalStateBackupIfPresent() {
-        if (!stateFile.exists()) return
+    private suspend fun applyLocalStateBackupIfPresent() = withContext(Dispatchers.IO) {
+        if (!stateFile.exists()) return@withContext
         val dto = runCatching { FeedJson.decodeFromString<FeedStateSyncDto>(stateFile.readText()) }.getOrNull()
-            ?: return
+            ?: return@withContext
         if (dto.savedIds.isNotEmpty() || dto.dismissedIds.isNotEmpty()) {
             importStateSnapshot(dto)
         }

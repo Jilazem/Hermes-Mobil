@@ -148,7 +148,7 @@ object JarvisLoopLogic {
     }
 
     /** TR küçültme — `i` düzgün küçülsün (I → ı) ve Azero gibi tuzaklardan kaçınalım. */
-    private fun newLocaleTr(): Locale = Locale("tr")
+    private fun newLocaleTr(): Locale = Locale.forLanguageTag("tr")
 
     // ── Motor düşüş sırası ───────────────────────────────────────────
 

@@ -74,7 +74,14 @@ class ArtemisClient(
         }
 
     /** Daemon ayakta mı (hızlı canlılık denetimi). */
-    suspend fun ping(): Boolean = runCatching { call("GET", "/api/status") }.isSuccess
+    suspend fun ping(): Boolean = try {
+        call("GET", "/api/status")
+        true
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
 
     suspend fun devices(): List<ArtemisLogic.Device> = ArtemisLogic.parseDevices(call("GET", "/api/devices"))
 
@@ -92,7 +99,8 @@ class ArtemisClient(
     }
 
     suspend fun task(id: String): ArtemisLogic.Task = try {
-        ArtemisLogic.parseTask(call("GET", "/api/sessions/$id").jsonObject, id)
+        val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        ArtemisLogic.parseTask(call("GET", "/api/sessions/$encoded").jsonObject, id)
     } catch (e: ArtemisHttpException) {
         if (e.code != 404) throw e
         // The official client also consults the scheduler during admission.

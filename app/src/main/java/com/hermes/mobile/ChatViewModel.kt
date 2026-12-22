@@ -1450,10 +1450,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * v9.3.0: Artık [persistentOutbox] (Tink SecretStore) ile diske de yazılır;
      * uygulama kapansa veya cihaz yeniden başlasa bile bekleyen mesajlar kaybolmaz.
      */
+    private val outboxLock = Any()
     private val outbox = mutableListOf<com.hermes.mobile.data.OutboxEntry>()
     private val persistentOutbox = com.hermes.mobile.data.PersistentOutboxStore(app)
     private val _queuedOutbox = MutableStateFlow<List<com.hermes.mobile.data.PersistedOutboxItem>>(emptyList())
     val queuedOutbox: StateFlow<List<com.hermes.mobile.data.PersistedOutboxItem>> = _queuedOutbox.asStateFlow()
+
+    private fun outboxSnapshot(): List<com.hermes.mobile.data.OutboxEntry> =
+        synchronized(outboxLock) { outbox.toList() }
+
+    private fun outboxCount(): Int =
+        synchronized(outboxLock) { outbox.size }
+
+    private fun clearOutboxMemory() {
+        synchronized(outboxLock) { outbox.clear() }
+    }
+
+    private fun appendOutboxMemory(entry: com.hermes.mobile.data.OutboxEntry): Int =
+        synchronized(outboxLock) {
+            outbox += entry
+            outbox.size
+        }
 
     private fun syncVisibleOutbox() {
         val pid = profile?.id.orEmpty()
@@ -1466,22 +1483,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun hydrateSessionOutbox(generation: Long) {
-        outbox.clear()
         val pid = profile?.id.orEmpty()
         if (pid.isBlank()) {
+            clearOutboxMemory()
             _queuedOutbox.value = emptyList()
             return
         }
         val st = _state.value
         val persisted = persistentOutbox.forSession(pid, st.sessionId, st.storedSessionId)
-        for (item in persisted) {
-            outbox += com.hermes.mobile.data.OutboxEntry(
-                text = item.text,
-                targetSessionId = item.targetSessionId,
-                requireFreshSession = item.requireFreshSession,
-                generation = generation,
-                persistedId = item.id,
-            )
+        synchronized(outboxLock) {
+            outbox.clear()
+            for (item in persisted) {
+                outbox += com.hermes.mobile.data.OutboxEntry(
+                    text = item.text,
+                    targetSessionId = item.targetSessionId,
+                    requireFreshSession = item.requireFreshSession,
+                    generation = generation,
+                    persistedId = item.id,
+                )
+            }
         }
         _queuedOutbox.value = persisted
     }
@@ -1498,7 +1518,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Tek bir bekleyen outbox mesajını kuyruktan ve diskten siler. */
     fun removeOutboxItem(id: String) {
-        outbox.removeAll { it.persistedId == id }
+        synchronized(outboxLock) { outbox.removeAll { it.persistedId == id } }
         persistentOutbox.remove(id)
         syncVisibleOutbox()
         if (_queuedOutbox.value.isEmpty()) {
@@ -1510,7 +1530,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun clearSessionOutbox() {
         val pid = profile?.id.orEmpty()
         val st = _state.value
-        outbox.clear()
+        clearOutboxMemory()
         if (pid.isNotBlank()) {
             persistentOutbox.clearForSession(pid, st.sessionId, st.storedSessionId)
         }
@@ -1687,8 +1707,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (restore != null && _state.value.sessionId == null) {
                         continueSession(restore, restore, "önceki konuşma")
                     } else {
-                        if (outbox.isEmpty()) hydrateSessionOutbox(sessionGeneration)
-                        if (outbox.isNotEmpty()) flushOutbox()
+                        if (outboxCount() == 0) hydrateSessionOutbox(sessionGeneration)
+                        if (outboxCount() > 0) flushOutbox()
                     }
                 }
             }
@@ -1951,12 +1971,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }.getOrNull()
             }
-            outbox += com.hermes.mobile.data.OutboxEntry(
-                text = label,
-                targetSessionId = targetSid,
-                requireFreshSession = targetSid == null,
-                generation = sendGeneration,
-                persistedId = persisted?.id,
+            val queuedNow = appendOutboxMemory(
+                com.hermes.mobile.data.OutboxEntry(
+                    text = label,
+                    targetSessionId = targetSid,
+                    requireFreshSession = targetSid == null,
+                    generation = sendGeneration,
+                    persistedId = persisted?.id,
+                ),
             )
             syncVisibleOutbox()
             _state.update {
@@ -1967,8 +1989,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         ChatItem.Notice(
                             QUEUE_NOTICE_KEY,
                             tr(
-                                "Bağlantı yok — bağlanınca gönderilecek (${outbox.size} bekliyor)",
-                                "Offline — will send on reconnect (${outbox.size} queued)",
+                                "Bağlantı yok — bağlanınca gönderilecek ($queuedNow bekliyor)",
+                                "Offline — will send on reconnect ($queuedNow queued)",
                             ),
                         ),
                     attachments = emptyList(),
@@ -3514,7 +3536,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun reattach(gw: GatewayWsClient) {
         val sid = _state.value.sessionId
-        DiagLog.i("chat", "post-reconnect recovery · session=${sid ?: "none"} · queued=${outbox.size}")
+        DiagLog.i("chat", "post-reconnect recovery · session=${sid ?: "none"} · queued=${outboxCount()}")
         // `sid?.let { }` yazmıyoruz: `recoverCatching`'in lambda parametresi de
         // `it` ve dıştakini gölgeliyor — oturum kimliği yerine istisna geçerdi.
         if (sid != null) {
@@ -3540,10 +3562,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Bağlantı kopukken birikenleri sırayla gönderir — yalnız hedef oturumu eşleşenleri. */
     private suspend fun flushOutbox() {
-        if (outbox.isEmpty()) return
         val gw = client ?: return
-        val queued = outbox.toList()
-        outbox.clear()
+        val queued = synchronized(outboxLock) {
+            if (outbox.isEmpty()) return
+            outbox.toList().also { outbox.clear() }
+        }
         var flushedAny = false
         for (i in queued.indices) {
             val entry = queued[i]
@@ -3587,7 +3610,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }.onFailure { e ->
                 // Gönderemediysek kalan TÜM mesajları sırasıyla geri koy; veri kaybı yok.
                 DiagLog.w("chat", "queued message failed to send, re-queued ${queued.size - i} item(s): ${e.message}")
-                outbox.addAll(0, queued.subList(i, queued.size))
+                synchronized(outboxLock) { outbox.addAll(0, queued.subList(i, queued.size)) }
                 syncVisibleOutbox()
                 return
             }
@@ -3865,7 +3888,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         sessionGeneration++
         val myGen = sessionGeneration
         pendingCreatedCallback = onSessionCreated?.let { myGen to it }
-        outbox.clear()
+        clearOutboxMemory()
         modelSelectionJob?.cancel()
         reasoningChoiceJob?.cancel()
         reasoningGeneration++
@@ -3968,7 +3991,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         sessionGeneration++
         val myGen = sessionGeneration
         pendingCreatedCallback = onSessionCreated?.let { myGen to it }
-        outbox.clear()
+        clearOutboxMemory()
         modelSelectionJob?.cancel()
         reasoningChoiceJob?.cancel()
         reasoningGeneration++
@@ -4004,12 +4027,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }.getOrNull()
             }
-            outbox += com.hermes.mobile.data.OutboxEntry(
-                text = body,
-                targetSessionId = null,
-                requireFreshSession = true,
-                generation = myGen,
-                persistedId = persisted?.id,
+            appendOutboxMemory(
+                com.hermes.mobile.data.OutboxEntry(
+                    text = body,
+                    targetSessionId = null,
+                    requireFreshSession = true,
+                    generation = myGen,
+                    persistedId = persisted?.id,
+                ),
             )
             syncVisibleOutbox()
             _state.update {
@@ -4043,12 +4068,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 )
                             }.getOrNull()
                         }
-                        outbox += com.hermes.mobile.data.OutboxEntry(
-                            text = body,
-                            targetSessionId = null,
-                            requireFreshSession = true,
-                            generation = myGen,
-                            persistedId = persisted?.id,
+                        appendOutboxMemory(
+                            com.hermes.mobile.data.OutboxEntry(
+                                text = body,
+                                targetSessionId = null,
+                                requireFreshSession = true,
+                                generation = myGen,
+                                persistedId = persisted?.id,
+                            ),
                         )
                         syncVisibleOutbox()
                         _state.update {
@@ -4345,7 +4372,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         sessionGeneration++
         pendingCreatedCallback = null
-        outbox.clear()
+        clearOutboxMemory()
         newSessionJob?.cancel()
         modelSelectionJob?.cancel()
         reasoningChoiceJob?.cancel()

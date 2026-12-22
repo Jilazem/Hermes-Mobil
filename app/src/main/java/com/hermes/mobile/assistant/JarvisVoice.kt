@@ -211,7 +211,7 @@ class AndroidTtsVoice(
             val chosen: Voice? = voiceName.takeIf { it.isNotBlank() }?.let { name ->
                 runCatching { tts.voices?.firstOrNull { it.name == name } }.getOrNull()
             }
-            if (chosen != null) tts.voice = chosen else tts.language = Locale("tr", "TR")
+            if (chosen != null) tts.voice = chosen else tts.language = Locale.forLanguageTag("tr-TR")
         }
 
         /** 16 bit PCM parçasının 0..1 düzeyi (RMS, kabaca logaritmik). */
@@ -268,6 +268,7 @@ abstract class FileQueueVoice(context: Context) : JarvisVoice {
         queue.trySend(clean)
     }
 
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     @Synchronized override fun finish() {
         if (queue.isClosedForSend) return
         ensureWorker()
@@ -275,6 +276,7 @@ abstract class FileQueueVoice(context: Context) : JarvisVoice {
     }
 
     /** Her tur kendi kuyruğu: önceki tur [finish] ile kapandıysa yenisi açılır. */
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     private fun ensureWorker() {
         if (worker?.isActive == true && !queue.isClosedForSend) return
         if (queue.isClosedForSend) queue = Channel(Channel.UNLIMITED)

@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.stateIn
  */
 object GatewayLink {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CrashGuard.handler)
     private val bound = MutableStateFlow<GatewayWsClient?>(null)
 
     @OptIn(ExperimentalCoroutinesApi::class)

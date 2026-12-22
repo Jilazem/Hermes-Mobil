@@ -1256,6 +1256,13 @@ private fun HermesApp(
     // Paylaşım hatası uyarısı (YENI-2): sessiz DiagLog değil, her sekmede
     // görünen Toast. Kullanıcı gördükten sonra tüketilir.
     val toastContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(state.actionNotice) {
+        val msg = state.actionNotice
+        if (!msg.isNullOrBlank()) {
+            android.widget.Toast.makeText(toastContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.consumeActionNotice()
+        }
+    }
     val shareWarning by chatViewModel.shareWarning.collectAsStateWithLifecycle()
     LaunchedEffect(shareWarning) {
         val w = shareWarning ?: return@LaunchedEffect

@@ -277,7 +277,7 @@ fun buildProjectMissionBoard(
     val projectsById = projects.associateBy { it.id }
     val subProjectsByParent = projects
         .filter { !it.parentProjectId.isNullOrBlank() }
-        .groupBy { it.parentProjectId!! }
+        .groupBy { it.parentProjectId.orEmpty() }
 
     // Üst proje ID -> o projeye (veya alt-projelerine) ait oturumlar
     val bucketByRootProject = HashMap<String, MutableList<DrawerRow>>()

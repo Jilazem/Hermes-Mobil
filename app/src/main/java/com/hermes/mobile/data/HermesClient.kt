@@ -22,11 +22,14 @@ import java.util.concurrent.TimeUnit
  * her isteğe `X-Hermes-Session-Token: <token>` başlığı eklenir
  * (bkz. ~/.hermes/CANONICAL-PORTS.lock.md). Token asla loglanmaz.
  */
-class HermesClient(private val profile: ServerProfile) {
+class HermesClient(
+    private val profile: ServerProfile,
+    httpOverride: OkHttpClient? = null,
+) {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private val http = SharedHttp.client.newBuilder()
+    private val http = httpOverride ?: SharedHttp.client.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
@@ -226,30 +229,71 @@ class HermesClient(private val profile: ServerProfile) {
     suspend fun sessionStats(): SessionStats = json.decodeFromString(getRaw("/api/sessions/stats"))
 
     /**
-     * K10c: sunucudaki oturum kaydını siler (DELETE /api/sessions/{id},
-     * token başlığıyla — desktop sözleşmesi). 404 = kayıt zaten yok:
-     * gateway'in idempotent sözleşmesi uyarınca başarı sayılır (canlı-yalnız
-     * satırlar DB'de olmayabilir — silinecek sunucu kaydı yoktur).
+     * K10c + v9.3.1: sunucudaki oturum kaydını siler (`DELETE /api/sessions/{id}`).
+     * `hermes-gateway-v1` revizyon çiti (`request_id`, `expected_revision`, `expected_generation`)
+     * ister; verilmemişse ve sunucu `HTTP 409` dönerse güncel revizyonu çekip korumalı siler.
+     * `404` = kayıt zaten yok (idempotent başarı).
      */
-    suspend fun deleteSession(id: String) {
+    suspend fun deleteSession(
+        id: String,
+        expectedRevision: Long? = null,
+        expectedGeneration: Long? = null,
+    ) {
         val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        fun buildDeletePath(rev: Long?, gen: Long?): String {
+            if (rev == null) return "/api/sessions/$encoded"
+            val reqId = java.util.UUID.randomUUID().toString().replace("-", "")
+            val genPart = if (gen != null) "&expected_generation=$gen" else ""
+            return "/api/sessions/$encoded?request_id=$reqId&expected_revision=$rev$genPart"
+        }
         try {
-            deleteRaw("/api/sessions/$encoded")
+            deleteRaw(buildDeletePath(expectedRevision, expectedGeneration))
         } catch (e: HermesApiException) {
-            if (e.code != 404) throw e
+            if (e.code == 404) return
+            if (e.code == 409 && expectedRevision == null) {
+                val found = runCatching { sessions().firstOrNull { it.id == id } }.getOrNull()
+                val rev = found?.runtimeRevision ?: throw e
+                try {
+                    deleteRaw(buildDeletePath(rev, found.runtimeGeneration))
+                    return
+                } catch (retryErr: HermesApiException) {
+                    if (retryErr.code == 404) return
+                    throw retryErr
+                }
+            }
+            throw e
         }
     }
 
     /**
-     * Oturum başlığını sunucuda değiştirir (PATCH /api/sessions/{id} {"title"}) —
-     * Hermes Desktop'un kenar çubuğu aynı kaydı okur, ad orada da değişir.
+     * Oturum başlığını sunucuda değiştirir (`PATCH /api/sessions/{id}`).
+     * `hermes-gateway-v1` revizyon çiti (`request_id` + `expected_revision`) ister;
+     * eski/test sunucularla uyum korunur ve `409` alınırsa revizyon çekilip tek seferde tamamlanır.
      */
-    suspend fun renameSession(id: String, title: String) {
+    suspend fun renameSession(
+        id: String,
+        title: String,
+        expectedRevision: Long? = null,
+    ) {
         val encoded = java.net.URLEncoder.encode(id, "UTF-8")
-        val body = kotlinx.serialization.json.buildJsonObject {
+        fun buildBody(rev: Long?): String = kotlinx.serialization.json.buildJsonObject {
             put("title", kotlinx.serialization.json.JsonPrimitive(title))
+            if (rev != null) {
+                put("request_id", kotlinx.serialization.json.JsonPrimitive(java.util.UUID.randomUUID().toString().replace("-", "")))
+                put("expected_revision", kotlinx.serialization.json.JsonPrimitive(rev))
+            }
         }.toString()
-        methodRaw("PATCH", "/api/sessions/$encoded", body)
+        try {
+            methodRaw("PATCH", "/api/sessions/$encoded", buildBody(expectedRevision))
+        } catch (e: HermesApiException) {
+            if (e.code == 409 && expectedRevision == null) {
+                val rev = runCatching { sessions().firstOrNull { it.id == id }?.runtimeRevision }.getOrNull()
+                    ?: throw e
+                methodRaw("PATCH", "/api/sessions/$encoded", buildBody(rev))
+            } else {
+                throw e
+            }
+        }
     }
 
     /**
@@ -299,7 +343,10 @@ class HermesClient(private val profile: ServerProfile) {
 
     /** Yönetim profilini değiştirir — listeler ve ayarlar bu profile bakar. */
     suspend fun setActiveProfile(name: String) {
-        postRaw("/api/profiles/active", """{"name":"$name"}""")
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("name", kotlinx.serialization.json.JsonPrimitive(name))
+        }.toString()
+        postRaw("/api/profiles/active", body)
     }
 
     suspend fun modelOptions(): ModelOptions = try {
@@ -421,7 +468,7 @@ class HermesClient(private val profile: ServerProfile) {
             val uniquePrefix = java.util.UUID.randomUUID().toString().replace("-", "").take(10)
             "$cleanDir/${uniquePrefix}_$asciiName"
         }
-        val body = okhttp3.MultipartBody.Builder()
+        fun buildMultipart(): okhttp3.MultipartBody = okhttp3.MultipartBody.Builder()
             .setType(okhttp3.MultipartBody.FORM)
             .addFormDataPart("path", target)
             .addFormDataPart("overwrite", "true")
@@ -431,21 +478,38 @@ class HermesClient(private val profile: ServerProfile) {
                 file.asRequestBody("application/octet-stream".toMediaType()),
             )
             .build()
-        val base = profile.activeUrl ?: profile.normalizedUrl
-        http.newCall(request(base, "/api/files/upload-stream").post(body).build()).execute().use { res ->
-            val text = res.body?.string().orEmpty()
-            if (!res.isSuccessful) throw HermesApiException(res.code, "/api/files/upload-stream", text.take(300))
-            val parsed = runCatching { json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject }.getOrNull()
-            val entryObj = parsed?.get("entry") as? kotlinx.serialization.json.JsonObject
-            val absPath = (entryObj?.get("path") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                ?.takeIf { it.isNotBlank() }
-            val dispPath = (parsed?.get("path") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                ?.takeIf { it.isNotBlank() } ?: target
-            ManagedStreamUploadResult(
-                displayPath = dispPath,
-                absolutePath = absPath ?: dispPath,
-            )
+        var lastError: Exception? = null
+        var busyError: HermesApiException? = null
+        for (base in urlOrder()) {
+            try {
+                http.newCall(request(base, "/api/files/upload-stream").post(buildMultipart()).build()).execute().use { res ->
+                    val text = res.body?.string().orEmpty()
+                    if (res.isSuccessful) AddressHealth.noteSuccess(profile.id, base)
+                    ServerProfile.remember(profile.id, base)
+                    if (!res.isSuccessful) throw HermesApiException(res.code, "/api/files/upload-stream", text.take(300))
+                    val parsed = runCatching { json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject }.getOrNull()
+                    val entryObj = parsed?.get("entry") as? kotlinx.serialization.json.JsonObject
+                    val absPath = (entryObj?.get("path") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?.takeIf { it.isNotBlank() }
+                    val dispPath = (parsed?.get("path") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                        ?.takeIf { it.isNotBlank() } ?: target
+                    return@withContext ManagedStreamUploadResult(
+                        displayPath = dispPath,
+                        absolutePath = absPath ?: dispPath,
+                    )
+                }
+            } catch (e: HermesApiException) {
+                if (!e.isBusy) throw e
+                DiagLog.w("http", "POST /api/files/upload-stream · $base YOGUN (${e.code}) — siradaki adres deneniyor")
+                busyError = e
+            } catch (e: IOException) {
+                lastError = e
+                AddressHealth.noteFailure(profile.id, base, e.message)
+            }
         }
+        busyError?.let { throw it }
+        ServerProfile.forget(profile.id)
+        throw lastError ?: IOException("Dosya yüklemek için ulaşılabilir sunucu adresi yok")
     }
 
     /**
@@ -459,7 +523,7 @@ class HermesClient(private val profile: ServerProfile) {
     private fun uploadManagedFileBlocking(bytes: ByteArray, filename: String, targetDir: String): String {
         val safeName = filename.replace(Regex("""[^A-Za-z0-9._-]+"""), "_")
         val target = "$targetDir/$safeName"
-        val body = okhttp3.MultipartBody.Builder()
+        fun buildMultipart(): okhttp3.MultipartBody = okhttp3.MultipartBody.Builder()
             .setType(okhttp3.MultipartBody.FORM)
             .addFormDataPart("path", target)
             .addFormDataPart("overwrite", "true")
@@ -469,12 +533,28 @@ class HermesClient(private val profile: ServerProfile) {
                 bytes.toRequestBody("application/octet-stream".toMediaType()),
             )
             .build()
-        val base = profile.activeUrl ?: profile.normalizedUrl
-        return http.newCall(request(base, "/api/files/upload-stream").post(body).build()).execute().use { res ->
-            val text = res.body?.string().orEmpty()
-            if (!res.isSuccessful) throw HermesApiException(res.code, "/api/files/upload-stream", text.take(300))
-            target
+        var lastError: Exception? = null
+        var busyError: HermesApiException? = null
+        for (base in urlOrder()) {
+            try {
+                http.newCall(request(base, "/api/files/upload-stream").post(buildMultipart()).build()).execute().use { res ->
+                    val text = res.body?.string().orEmpty()
+                    if (res.isSuccessful) AddressHealth.noteSuccess(profile.id, base)
+                    ServerProfile.remember(profile.id, base)
+                    if (!res.isSuccessful) throw HermesApiException(res.code, "/api/files/upload-stream", text.take(300))
+                    return target
+                }
+            } catch (e: HermesApiException) {
+                if (!e.isBusy) throw e
+                busyError = e
+            } catch (e: IOException) {
+                lastError = e
+                AddressHealth.noteFailure(profile.id, base, e.message)
+            }
         }
+        busyError?.let { throw it }
+        ServerProfile.forget(profile.id)
+        throw lastError ?: IOException("Dosya yüklemek için ulaşılabilir sunucu adresi yok")
     }
 
     // ── Pano bölümleri ────────────────────────────────────────────────
@@ -491,8 +571,10 @@ class HermesClient(private val profile: ServerProfile) {
         return json.decodeFromString(getRaw("/api/files$q"))
     }
 
-    suspend fun logs(file: String = "agent", lines: Int = 200): LogResponse =
-        json.decodeFromString(getRaw("/api/logs?file=$file&lines=$lines"))
+    suspend fun logs(file: String = "agent", lines: Int = 200): LogResponse {
+        val encodedFile = java.net.URLEncoder.encode(file, "UTF-8")
+        return json.decodeFromString(getRaw("/api/logs?file=$encodedFile&lines=$lines"))
+    }
 
     // ── Bakım (maintenance): detached `hermes doctor` / `hermes update` ──
 

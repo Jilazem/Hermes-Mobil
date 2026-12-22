@@ -121,7 +121,7 @@ class VoiceController(private val context: Context) {
         tts = TextToSpeech(context) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
-                tts?.language = Locale("tr", "TR")
+                tts?.language = Locale.forLanguageTag("tr-TR")
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         _mode.value = Mode.Speaking

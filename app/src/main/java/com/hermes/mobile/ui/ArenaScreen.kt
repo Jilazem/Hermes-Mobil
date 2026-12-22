@@ -202,13 +202,13 @@ fun ArenaScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            modeChip(ArenaSceneKind.WORK, S.t2("İş sahnesi", "Work scene"), sceneKind, {
+            ModeChip(ArenaSceneKind.WORK, S.t2("İş sahnesi", "Work scene"), sceneKind, {
                 onSceneModeChange(arenaSceneModeValue(ArenaSceneKind.WORK))
             })
-            modeChip(ArenaSceneKind.OUTRUN, S.t2("Outrun yarış", "Outrun race"), sceneKind, {
+            ModeChip(ArenaSceneKind.OUTRUN, S.t2("Outrun yarış", "Outrun race"), sceneKind, {
                 onSceneModeChange(arenaSceneModeValue(ArenaSceneKind.OUTRUN))
             })
-            modeChip(ArenaSceneKind.CAGE, S.t2("Kafes dövüşü", "Cage fight"), sceneKind, {
+            ModeChip(ArenaSceneKind.CAGE, S.t2("Kafes dövüşü", "Cage fight"), sceneKind, {
                 onSceneModeChange(arenaSceneModeValue(ArenaSceneKind.CAGE))
             })
         }
@@ -308,11 +308,11 @@ fun ArenaScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            modeChip(ArenaMode.SINGLE, S.t2("Tek bot", "Single"), st.mode,
+            ModeChip(ArenaMode.SINGLE, S.t2("Tek bot", "Single"), st.mode,
                 { arenaViewModel.setMode(ArenaMode.SINGLE) })
-            modeChip(ArenaMode.BATTLE, S.t2("Kapışma", "Battle"), st.mode,
+            ModeChip(ArenaMode.BATTLE, S.t2("Kapışma", "Battle"), st.mode,
                 { arenaViewModel.setMode(ArenaMode.BATTLE) })
-            modeChip(ArenaMode.BRAINSTORM, S.t2("Beyin fırtınası", "Brainstorm"), st.mode,
+            ModeChip(ArenaMode.BRAINSTORM, S.t2("Beyin fırtınası", "Brainstorm"), st.mode,
                 { arenaViewModel.setMode(ArenaMode.BRAINSTORM) })
         }
 
@@ -459,7 +459,7 @@ fun ArenaScreen(
 }
 
 @Composable
-private fun <T> RowScope.modeChip(
+private fun <T> RowScope.ModeChip(
     mode: T,
     label: String,
     active: T,

@@ -48,7 +48,7 @@ class WhatsAppArchiveActivity:ComponentActivity() {
                 pending=uris;status="${uris.size} dosya seçildi. Kaydetmeden önce arşiv adını kontrol et."
             }
             val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {uris->runCatching{accept(uris)}.onFailure{status=it.message.orEmpty()} }
-            val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {uri->if(uri!=null)action{withContext(Dispatchers.IO){store.export(exportId,requireNotNull(contentResolver.openOutputStream(uri)))};status="Arşiv ZIP olarak kaydedildi. Bu dosya WhatsApp’a geri yükleme yedeği değildir."} }
+            val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {uri->if(uri!=null)action{withContext(Dispatchers.IO){val out=checkNotNull(contentResolver.openOutputStream(uri)){"Hedef ZIP dosyası yazılamadı."};store.export(exportId,out)};status="Arşiv ZIP olarak kaydedildi. Bu dosya WhatsApp’a geri yükleme yedeği değildir."} }
             LaunchedEffect(Unit) {
                 @Suppress("DEPRECATION")
                 val shared=when(intent.action) {Intent.ACTION_SEND->listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM));Intent.ACTION_SEND_MULTIPLE->intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty();else->emptyList()}

@@ -114,6 +114,7 @@ internal fun AppLockGate(
     val lockTitle = S.t2("Hermes kilitli", "Hermes is locked")
     val lockDescription = S.t2("Devam etmek için cihaz kilidini aç", "Unlock your device to continue")
 
+    @Suppress("DEPRECATION")
     fun launchPrompt() {
         if (!enabled || prompting || !deviceSecure) return
         val intent = keyguard?.createConfirmDeviceCredentialIntent(lockTitle, lockDescription) ?: return

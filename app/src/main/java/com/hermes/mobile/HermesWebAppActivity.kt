@@ -236,6 +236,7 @@ class HermesWebAppActivity:ComponentActivity() {
         val attrs=obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackgroundBorderless));background=attrs.getDrawable(0);attrs.recycle()
         layoutParams=LinearLayout.LayoutParams(dp(48),dp(48));setOnClickListener{action(it)}
     }
+    @Suppress("DEPRECATION")
     private fun updateChrome(){
         (toolbar.parent as? View)?.setBackgroundColor(Color.parseColor(appearance.background))
         toolbar.setBackgroundColor(Color.parseColor(appearance.background))

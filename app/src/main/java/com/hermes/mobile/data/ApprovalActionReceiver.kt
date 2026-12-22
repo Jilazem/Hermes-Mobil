@@ -88,6 +88,6 @@ class ApprovalActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CrashGuard.handler)
     }
 }
