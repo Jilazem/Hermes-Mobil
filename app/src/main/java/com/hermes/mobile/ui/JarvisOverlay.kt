@@ -111,7 +111,7 @@ fun JarvisOverlay(
                     onCardBounds(b.left.roundToInt(), b.top.roundToInt(), b.right.roundToInt(), b.bottom.roundToInt())
                 },
         )
-        VoiceEdge(state.level, state.phase != JarvisPhase.Idle && state.phase != JarvisPhase.Error)
+        VoiceEdge(state.level, active = state.phase != JarvisPhase.Idle && state.phase != JarvisPhase.Error)
     }
 }
 

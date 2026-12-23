@@ -83,7 +83,7 @@ data class HermesSession(
     @SerialName("title") val serverTitle: String? = null,
     /** İlk mesajdan kısa önizleme — konusuz oturum kartının birinci satırı. */
     val preview: String? = null,
-    /** Sunucunun insan-dostu etkinlik damgası ("5 dk önce" gibi; şimdilik yedek). */
+    /** Orijinal Hermes canlı işlem açıklaması (ör. "terminal command running (40s elapsed)"). */
     @SerialName("last_activity_description") val lastActivityDescription: String? = null,
     @SerialName("last_activity_at") val lastActivityAt: Double? = null,
     @SerialName("started_at") val startedAt: Double? = null,
@@ -96,8 +96,14 @@ data class HermesSession(
     // toolCalls deseniyle ayni savunma). Named-arg cagrisi olmayan alanlar.
     @SerialName("message_count") private val messageCountRaw: Int? = null,
     @SerialName("tool_call_count") private val toolCallCountRaw: Int? = null,
+    @SerialName("api_call_count") internal val apiCallCountRaw: Int? = null,
     @SerialName("input_tokens") private val inputTokensRaw: Long? = null,
     @SerialName("output_tokens") private val outputTokensRaw: Long? = null,
+    @SerialName("cache_read_tokens") internal val cacheReadTokensRaw: Long? = null,
+    @SerialName("cache_write_tokens") internal val cacheWriteTokensRaw: Long? = null,
+    @SerialName("reasoning_tokens") internal val reasoningTokensRaw: Long? = null,
+    @SerialName("estimated_cost_usd") val estimatedCostUsd: Double? = null,
+    @SerialName("actual_cost_usd") val actualCostUsd: Double? = null,
     val cwd: String? = null,
     /**
      * Tur-21 JEV rozeti — masaüstü `jev_gate`/`jev_guard` kararının oturum
@@ -139,8 +145,15 @@ data class HermesSession(
     val messageCount: Int get() = messageCountRaw ?: 0
     val messageCountKnown: Boolean get() = messageCountRaw != null
     val toolCallCount: Int get() = toolCallCountRaw ?: 0
+    val apiCallCount: Int get() = apiCallCountRaw ?: 0
     val inputTokens: Long get() = inputTokensRaw ?: 0L
     val outputTokens: Long get() = outputTokensRaw ?: 0L
+    val cacheReadTokens: Long get() = cacheReadTokensRaw ?: 0L
+    val cacheWriteTokens: Long get() = cacheWriteTokensRaw ?: 0L
+    val reasoningTokens: Long get() = reasoningTokensRaw ?: 0L
+    val totalTokens: Long get() = inputTokens + outputTokens
+    val effectiveCostUsd: Double?
+        get() = (actualCostUsd ?: estimatedCostUsd)?.takeIf { it.isFinite() && it > 0.0 }
 }
 
 @Serializable

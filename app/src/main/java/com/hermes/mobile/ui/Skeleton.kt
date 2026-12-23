@@ -47,7 +47,7 @@ fun SkeletonBox(width: Dp?, height: Dp, modifier: Modifier = Modifier) {
 
 /** Oturum listesi iskeleti — kart anatomisini (nokta · başlık · saat · meta) taklit eder. */
 @Composable
-fun SessionListSkeleton(rows: Int = 3, modifier: Modifier = Modifier) {
+fun SessionListSkeleton(modifier: Modifier = Modifier, rows: Int = 3) {
     Column(
         modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -74,7 +74,7 @@ fun SessionListSkeleton(rows: Int = 3, modifier: Modifier = Modifier) {
 
 /** Sohbet iskeleti — dönüşümlü kullanıcı/asistan balonu yer tutucusu. */
 @Composable
-fun ChatSkeleton(rows: Int = 4, modifier: Modifier = Modifier) {
+fun ChatSkeleton(modifier: Modifier = Modifier, rows: Int = 4) {
     Column(
         modifier.fillMaxWidth().padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),

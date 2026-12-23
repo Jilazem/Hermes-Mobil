@@ -10,6 +10,7 @@ import org.junit.rules.TemporaryFolder
 
 class SentImageStoreTest {
     @get:Rule val tmp = TemporaryFolder()
+    private val json = Json { ignoreUnknownKeys = true }
 
     @Test fun photosComeBackForTheSameConversationAndText() {
         val root = tmp.root
@@ -39,7 +40,7 @@ class SentImageStoreTest {
     }
 
     @Test fun restoredUserMessageCarriesItsPhotoAboveTheText() {
-        val messages = Json { ignoreUnknownKeys = true }.decodeFromString<List<SessionMessage>>(
+        val messages = json.decodeFromString<List<SessionMessage>>(
             """[{"role":"user","content":"Test 2. Sadece tamam yaz."},{"role":"assistant","content":"Tamam"}]""")
         var n = 0
         val items = restoreChatHistory(messages, nextKey = { p -> "$p-${n++}" }, sentPhotos = { text ->

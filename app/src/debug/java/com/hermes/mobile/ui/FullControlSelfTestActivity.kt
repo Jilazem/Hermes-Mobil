@@ -16,6 +16,7 @@ import kotlinx.serialization.json.put
 import java.io.File
 
 /** Tests only this disposable form; does not read contacts, messages or other apps. */
+@android.annotation.SuppressLint("SetTextI18n")
 class FullControlSelfTestActivity : ComponentActivity() {
     private lateinit var editor: EditText
     private lateinit var result: TextView

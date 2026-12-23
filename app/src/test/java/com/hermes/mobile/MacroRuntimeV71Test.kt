@@ -26,6 +26,7 @@ class MacroRuntimeV71Test {
             MacroStore(context).save(listOf(rule))
             assertTrue(MacroRunner(context).execute(rule.id, manual = true).startsWith("Tamamlandı"))
     }
+    @Suppress("DEPRECATION")
     @Test fun eventQueueBoundsPendingWorkAndDestroyCancelsItOffMainThread() {
         val caller = Thread.currentThread().id
         val worker = AtomicLong(caller)

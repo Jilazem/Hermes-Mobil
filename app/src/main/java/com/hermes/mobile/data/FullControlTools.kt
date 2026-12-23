@@ -199,7 +199,8 @@ class FullControlTools(private val context: Context) {
         }
     }
 
-    /** Paket adı ya da görünen ad çözümü. */
+    /** Paket adı ya da görünen ad çözümü (AndroidManifest `<queries>` MAIN/LAUNCHER ile sınırlı). */
+    @android.annotation.SuppressLint("QueryPermissionsNeeded")
     private fun resolvePackage(query: String): String? {
         val pm = context.packageManager
         pm.getLaunchIntentForPackage(query)?.let { return query }

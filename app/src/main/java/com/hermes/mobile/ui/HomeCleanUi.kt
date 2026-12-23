@@ -81,6 +81,8 @@ import com.hermes.mobile.data.ConnectionState
 import com.hermes.mobile.data.PROJECT_DOMAINS
 import com.hermes.mobile.data.PROJECT_DOMAIN_ALL
 import com.hermes.mobile.data.ProjectRepository
+import com.hermes.mobile.data.SessionTelemetryFormat
+import com.hermes.mobile.data.SessionTelemetrySnapshot
 import com.hermes.mobile.data.db.ProjectEntity
 import com.hermes.mobile.ui.theme.HermesColors
 import java.util.Locale
@@ -421,13 +423,19 @@ private fun DismissibleFilterChip(label: String, onDismiss: () -> Unit) {
 internal fun LiveActivityCompactStrip(
     activeRows: List<DrawerRow>,
     onOpenLiveTab: () -> Unit,
+    telemetryOf: (DrawerRow) -> SessionTelemetrySnapshot? = { null },
 ) {
     if (activeRows.isEmpty()) return
-    val firstTitle = displayLabel(activeRows.first().title)
+    val en = S.lang == Lang.EN
+    val firstRow = activeRows.first()
+    val firstTitle = displayLabel(firstRow.title)
+    val firstOp = SessionTelemetryFormat.activeOperationText(telemetryOf(firstRow), busy = true, en = en)
     val summary = if (activeRows.size == 1) {
-        S.t2("Çalışıyor: $firstTitle", "Running: $firstTitle")
+        val opSuffix = if (!firstOp.isNullOrBlank()) " · $firstOp" else ""
+        S.t2("Çalışıyor: $firstTitle$opSuffix", "Running: $firstTitle$opSuffix")
     } else {
-        S.t2("${activeRows.size} işlem çalışıyor · $firstTitle", "${activeRows.size} active · $firstTitle")
+        val opSuffix = if (!firstOp.isNullOrBlank()) " · $firstOp" else ""
+        S.t2("${activeRows.size} işlem çalışıyor · $firstTitle$opSuffix", "${activeRows.size} active · $firstTitle$opSuffix")
     }
 
     Surface(
@@ -489,6 +497,7 @@ internal fun CleanSessionRow(
     bulkMode: Boolean,
     selected: Boolean,
     showDivider: Boolean = true,
+    telemetry: SessionTelemetrySnapshot? = null,
     onOpen: () -> Unit,
     onToggleSelect: () -> Unit,
     onLongPressMenu: () -> Unit,
@@ -507,6 +516,12 @@ internal fun CleanSessionRow(
         }.joinToString(" · ")
     }
     val en = S.lang == Lang.EN
+    val activeOpText = remember(telemetry, busy, en) {
+        SessionTelemetryFormat.activeOperationText(telemetry, busy = busy, en = en)
+    }
+    val telemetryMetaText = remember(telemetry, en) {
+        SessionTelemetryFormat.rowCompactMeta(telemetry, en = en)
+    }
     val timeText = remember(row.epochSeconds, en) { compactTimeAgo(row.epochSeconds, en) }
     val avatarGlyph = remember(titleText, projectName) {
         val base = (projectName?.takeIf { it.isNotBlank() } ?: titleText)
@@ -611,11 +626,30 @@ internal fun CleanSessionRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!activeOpText.isNullOrBlank()) {
+                    Text(
+                        text = activeOpText,
+                        color = if (busy) HermesColors.Online else HermesColors.Busy,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (subtitleText.isNotBlank()) {
                     Text(
                         text = subtitleText,
                         color = HermesColors.TextMuted,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!telemetryMetaText.isNullOrBlank()) {
+                    Text(
+                        text = telemetryMetaText,
+                        color = HermesColors.TextFaint,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -702,6 +736,7 @@ internal fun CleanLiveCommandView(
     busyOf: (DrawerRow) -> Boolean,
     speedOf: (DrawerRow) -> String?,
     messageCountOf: (DrawerRow) -> Int,
+    telemetryOf: (DrawerRow) -> SessionTelemetrySnapshot? = { null },
     onToggleSelectSession: (String) -> Unit,
     onOpenRow: (DrawerRow) -> Unit,
     onCommandRow: (DrawerRow) -> Unit,
@@ -734,6 +769,7 @@ internal fun CleanLiveCommandView(
                     projectName = projLabel,
                     busy = busyOf(row),
                     speed = speedOf(row),
+                    telemetry = telemetryOf(row),
                     onOpen = { onOpenRow(row) },
                     onCommand = { onCommandRow(row) },
                     onBranch = { onBranchRow(row) },
@@ -791,6 +827,7 @@ internal fun CleanLiveCommandView(
                     speed = speedOf(row),
                     bulkMode = bulkMode,
                     selected = sid in selectedSessionIds,
+                    telemetry = telemetryOf(row),
                     onOpen = { onOpenRow(row) },
                     onToggleSelect = { onToggleSelectSession(sid) },
                     onLongPressMenu = { onLongPressRow(row) },
@@ -807,6 +844,7 @@ private fun ActiveLiveOperationCard(
     projectName: String?,
     busy: Boolean,
     speed: String?,
+    telemetry: SessionTelemetrySnapshot? = null,
     onOpen: () -> Unit,
     onCommand: () -> Unit,
     onBranch: () -> Unit,
@@ -814,6 +852,13 @@ private fun ActiveLiveOperationCard(
     onLongPress: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val en = S.lang == Lang.EN
+    val activeOp = remember(telemetry, busy, en) {
+        SessionTelemetryFormat.activeOperationText(telemetry, busy = busy, en = en)
+    }
+    val telemetryLine = remember(telemetry, en) {
+        SessionTelemetryFormat.rowCompactMeta(telemetry, en = en)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -868,6 +913,37 @@ private fun ActiveLiveOperationCard(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
             )
+        }
+
+        if (!activeOp.isNullOrBlank() || !telemetryLine.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(HermesColors.SurfaceDim.copy(alpha = 0.75f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (!activeOp.isNullOrBlank()) {
+                    Text(
+                        text = activeOp,
+                        color = if (busy) HermesColors.Online else HermesColors.Busy,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!telemetryLine.isNullOrBlank()) {
+                    Text(
+                        text = telemetryLine,
+                        color = HermesColors.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -926,6 +1002,7 @@ internal fun CleanProjectsDirectoryView(
     busyOf: (DrawerRow) -> Boolean,
     speedOf: (DrawerRow) -> String?,
     messageCountOf: (DrawerRow) -> Int,
+    telemetryOf: (DrawerRow) -> SessionTelemetrySnapshot? = { null },
     onOpenUnassignedList: () -> Unit,
     onOpenProjectFilter: (ProjectEntity) -> Unit,
     onStartProjectChat: (ProjectEntity) -> Unit,
@@ -1034,6 +1111,7 @@ internal fun CleanProjectsDirectoryView(
                     busyOf = busyOf,
                     speedOf = speedOf,
                     messageCountOf = messageCountOf,
+                    telemetryOf = telemetryOf,
                     onOpenAllInProject = { onOpenProjectFilter(card.project) },
                     onStartProjectChat = { onStartProjectChat(card.project) },
                     onStartSubProjectChat = onStartProjectChat,
@@ -1108,6 +1186,7 @@ private fun CleanProjectFolderCard(
     busyOf: (DrawerRow) -> Boolean,
     speedOf: (DrawerRow) -> String?,
     messageCountOf: (DrawerRow) -> Int,
+    telemetryOf: (DrawerRow) -> SessionTelemetrySnapshot? = { null },
     onOpenAllInProject: () -> Unit,
     onStartProjectChat: () -> Unit,
     onStartSubProjectChat: (ProjectEntity) -> Unit,
@@ -1119,6 +1198,8 @@ private fun CleanProjectFolderCard(
     val hasActive = card.activeJobCount > 0
     var expanded by rememberSaveable(card.project.id) { mutableStateOf(hasActive) }
     val isMacSynced = ProjectRepository.isMacProjectId(card.project.id)
+    val en = S.lang == Lang.EN
+    val projectTotalTokens = card.sessions.sumOf { telemetryOf(it)?.totalTokens ?: 0L }
 
     Column(
         modifier = Modifier
@@ -1160,8 +1241,11 @@ private fun CleanProjectFolderCard(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val tokenSuffix = if (projectTotalTokens > 0L) {
+                        " · 🪙 ${SessionTelemetryFormat.compactTokens(projectTotalTokens, en)}"
+                    } else ""
                     Text(
-                        text = "${card.project.domain} · ${card.sessions.size} ${S.t2("oturum", "chats")}",
+                        text = "${card.project.domain} · ${card.sessions.size} ${S.t2("oturum", "chats")}$tokenSuffix",
                         color = HermesColors.TextMuted,
                         style = MaterialTheme.typography.labelSmall,
                     )
@@ -1233,6 +1317,7 @@ private fun CleanProjectFolderCard(
                             bulkMode = false,
                             selected = false,
                             showDivider = idx < card.sessions.take(4).lastIndex,
+                            telemetry = telemetryOf(row),
                             onOpen = { onOpenRow(row) },
                             onToggleSelect = {},
                             onLongPressMenu = { onLongPressRow(row) },
@@ -1284,6 +1369,7 @@ internal fun SessionActionBottomSheet(
     row: DrawerRow,
     projectName: String?,
     busy: Boolean,
+    telemetry: SessionTelemetrySnapshot? = null,
     onDismiss: () -> Unit,
     onQuickCommand: () -> Unit,
     onBranch: () -> Unit,
@@ -1329,6 +1415,50 @@ internal fun SessionActionBottomSheet(
                         color = if (busy) HermesColors.Online else HermesColors.TextMuted,
                         style = MaterialTheme.typography.labelMedium,
                     )
+                }
+                val en = S.lang == Lang.EN
+                val opLine = SessionTelemetryFormat.activeOperationText(telemetry, busy = busy, en = en)
+                if (!opLine.isNullOrBlank()) {
+                    Text(
+                        text = opLine,
+                        color = if (busy) HermesColors.Online else HermesColors.Busy,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (telemetry != null && telemetry.hasAnyTelemetry) {
+                    Spacer(Modifier.height(4.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(HermesColors.SurfaceCard)
+                            .border(1.dp, HermesColors.Border, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        val line1 = buildList {
+                            add(S.t2("↑ Girdi: ", "↑ Input: ") + SessionTelemetryFormat.exactTokens(telemetry.inputTokens, en))
+                            add(S.t2("↓ Çıktı: ", "↓ Output: ") + SessionTelemetryFormat.exactTokens(telemetry.outputTokens, en))
+                        }.joinToString("  ·  ")
+                        Text(line1, color = HermesColors.TextPrimary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                        val extras = buildList {
+                            if (telemetry.cacheReadTokens > 0L) {
+                                val hit = telemetry.cacheHitPercent?.let { " (%$it)" }.orEmpty()
+                                add(S.t2("⚡ Önbellek: ", "⚡ Cache: ") + SessionTelemetryFormat.compactTokens(telemetry.cacheReadTokens, en) + hit)
+                            }
+                            if (telemetry.reasoningTokens > 0L) {
+                                add(S.t2("🧠 Düşünme: ", "🧠 Reasoning: ") + SessionTelemetryFormat.compactTokens(telemetry.reasoningTokens, en))
+                            }
+                            if (telemetry.toolCallCount > 0) {
+                                add(S.t2("🔧 ${telemetry.toolCallCount} işlem", "🔧 ${telemetry.toolCallCount} ops"))
+                            }
+                            SessionTelemetryFormat.formatCostUsd(telemetry.costUsd)?.let { add(it) }
+                        }.joinToString(" · ")
+                        if (extras.isNotBlank()) {
+                            Text(extras, color = HermesColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             }
 

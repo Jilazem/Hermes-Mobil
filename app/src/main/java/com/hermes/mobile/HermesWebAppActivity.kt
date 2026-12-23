@@ -27,6 +27,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** The actual 9150 web application. No JavaScript-to-native device bridge or injected credentials. */
+@android.annotation.SuppressLint("SetTextI18n", "SetJavaScriptEnabled")
 class HermesWebAppActivity:ComponentActivity() {
     companion object {
         private const val SESSION_ID="hermes-web-session-id"

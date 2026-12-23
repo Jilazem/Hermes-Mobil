@@ -84,6 +84,7 @@ class GatewayWsClient(
     internal val pendingRequestCount: Int get() = synchronized(pendingLock) { pending.size }
     private val sessionBindings = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val sessionModels = java.util.concurrent.ConcurrentHashMap<String, SessionModelSnapshot>()
+    private val sessionTelemetries = java.util.concurrent.ConcurrentHashMap<String, SessionTelemetrySnapshot>()
     private val executionGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile private var canonicalBackend = false
 
@@ -98,10 +99,28 @@ class GatewayWsClient(
         return sessionModels[sid] ?: sessionBindings[sid]?.let { sessionModels[it] }
     }
 
+    fun sessionTelemetryInfo(sessionId: String?): SessionTelemetrySnapshot? {
+        val sid = sessionId?.trim().orEmpty()
+        if (sid.isEmpty()) return null
+        return sessionTelemetries[sid] ?: sessionBindings[sid]?.let { sessionTelemetries[it] }
+    }
+
     private fun rememberSessionModel(runtimeId: String, storedId: String, result: JsonElement?) {
-        val snap = parseSessionModelSnapshot(result) ?: return
-        if (runtimeId.isNotBlank()) sessionModels[runtimeId] = snap
-        if (storedId.isNotBlank()) sessionModels[storedId] = snap
+        val snap = parseSessionModelSnapshot(result)
+        if (snap != null) {
+            if (runtimeId.isNotBlank()) sessionModels[runtimeId] = snap
+            if (storedId.isNotBlank()) sessionModels[storedId] = snap
+        }
+        rememberSessionTelemetry(runtimeId, storedId, result)
+    }
+
+    private fun rememberSessionTelemetry(runtimeId: String, storedId: String, result: JsonElement?) {
+        val prev = sessionTelemetryInfo(runtimeId)
+            ?: sessionTelemetryInfo(storedId)
+            ?: SessionTelemetrySnapshot()
+        val parsed = SessionTelemetryParser.fromWsPayload(result, prev) ?: return
+        if (runtimeId.isNotBlank()) sessionTelemetries[runtimeId] = parsed
+        if (storedId.isNotBlank()) sessionTelemetries[storedId] = parsed
     }
 
     /** Only server-issued generations may fence Stop; never guess or advance a rejected fence. */
@@ -1489,8 +1508,11 @@ class GatewayWsClient(
             // eşzamanlı çalışır, böylece sıra korunur.
             val evSid = params["session_id"]?.jsonPrimitive?.contentOrNullSafe()
             val evPayload = params["payload"]?.jsonObject
-            if (type == "session.info" && !evSid.isNullOrBlank()) {
-                rememberSessionModel(evSid, storedSessionId(evSid), evPayload)
+            if (!evSid.isNullOrBlank()) {
+                when (type) {
+                    "session.info" -> rememberSessionModel(evSid, storedSessionId(evSid), evPayload)
+                    "session.usage", "message.complete" -> rememberSessionTelemetry(evSid, storedSessionId(evSid), evPayload)
+                }
             }
             _events.tryEmit(
                 GatewayEvent(
@@ -1874,10 +1896,14 @@ data class GatewayEvent(
         get() = (payload?.get("name") as? JsonPrimitive)?.contentOrNullSafe()
 
     val toolDetail: String?
-        get() = listOf("text", "arguments", "args", "output", "result", "error")
+        get() = listOf("preview", "summary", "context", "text", "arguments", "args_text", "args", "result_text", "output", "result", "error")
             .mapNotNull { key -> payload?.get(key)?.takeUnless { it is kotlinx.serialization.json.JsonNull }
                 ?.let { if (it is JsonPrimitive) it.content else it.toString() } }
             .filter { it.isNotBlank() }.distinct().joinToString("\n\n").ifBlank { null }
+
+    /** Araç çalışırken kart ve canlı işlem çubuğunda gösterilecek tek satırlık temiz özet. */
+    val toolPreview: String?
+        get() = SessionTelemetryParser.summarizeToolOperation(toolName, payload, toolDetail)
 }
 
 sealed interface ConnectionState {

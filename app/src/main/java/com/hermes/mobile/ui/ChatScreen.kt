@@ -672,8 +672,8 @@ fun ChatScreen(
             val historyPlaceholder = skeletonRowCount(state.historyLoading, state.items.size, placeholder = 4)
             if (state.items.isEmpty() && historyPlaceholder > 0) {
                 ChatSkeleton(
-                    historyPlaceholder,
-                    Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
+                    rows = historyPlaceholder,
                 )
             } else if (state.items.isEmpty()) {
                 EmptyChatHint(
@@ -884,6 +884,14 @@ fun ChatScreen(
                 onClear = onClearOutbox,
             )
         }
+
+        // v9.4.0: Orijinal Hermes tarzı oturum token akışı & yapılan işlemler şeridi
+        ChatSessionTelemetryBar(
+            state = state,
+            speed = speed,
+            fullChatFlow = fullChatFlow,
+            onToggleFullChatFlow = onFullChatFlow,
+        )
 
         // Antigravity (AGY) tarzı hızlı model + düşünme çubuğu — composer'ın hemen üstünde,
         // başparmak mesafesinde her zaman görünür.

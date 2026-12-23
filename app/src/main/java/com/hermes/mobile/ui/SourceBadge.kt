@@ -73,8 +73,8 @@ private fun SourceIcon.vector(): ImageVector = when (this) {
 @Composable
 fun SourceBadgeIcon(
     source: String?,
-    en: Boolean = false,
     modifier: Modifier = Modifier,
+    en: Boolean = false,
 ) {
     val kind = sourceIcon(source) ?: return
     Icon(

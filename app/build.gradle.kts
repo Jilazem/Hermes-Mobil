@@ -15,8 +15,8 @@ android {
         applicationId = "com.hermes.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 73
-        versionName = "9.3.1"
+        versionCode = 74
+        versionName = "9.4.0"
         vectorDrawables { useSupportLibrary = true }
         // Proof screens can only be launched externally in an explicit local test build.
         manifestPlaceholders["hermesProofExported"] = providers.gradleProperty("hermesProofScreens").getOrElse("false")
@@ -97,6 +97,11 @@ android {
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
+
+    lint {
+        // Kotlin 2.0.21 + KSP + Room 2.6 + LiteRT 1.4 + Car App 1.7 ikili uyumluluk matrisi bilinçli sabitlenmiştir.
+        disable += "GradleDependency"
+    }
 }
 
 dependencies {
@@ -142,7 +147,7 @@ dependencies {
     // v9 Paket 1B: Google Tink AEAD (AES256-GCM + Android Keystore) — EncryptedSharedPreferences halefi
     implementation("com.google.crypto.tink:tink-android:1.15.0")
     // Yalnız tek seferlik eski cihaz verisi göçü (SecretStore.migrateLegacyEncryptedPrefs) için korunur.
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("androidx.security:security-crypto:1.1.0")
 
     // v9 Temel Altyapı: Room + FTS yerel bellek (Akış + 2+1 Proje Ağacı) & Coil 3 görsel önbelleği
     val room = "2.6.1"

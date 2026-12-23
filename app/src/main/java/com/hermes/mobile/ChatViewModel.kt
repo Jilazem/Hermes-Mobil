@@ -334,6 +334,7 @@ data class ChatState(
     val assistantMode: Boolean = false,
     val steerQueued: Boolean = false,
     val subagents: List<com.hermes.mobile.data.SubagentActivity> = emptyList(),
+    val telemetry: com.hermes.mobile.data.SessionTelemetrySnapshot = com.hermes.mobile.data.SessionTelemetrySnapshot(),
 )
 
 /**
@@ -880,6 +881,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private val _speed = MutableStateFlow<StreamMeter.Snapshot?>(null)
     val speed: StateFlow<StreamMeter.Snapshot?> = _speed.asStateFlow()
     private val streamMeter = StreamMeter()
+
+    /** Aynı gateway üzerindeki tüm canlı oturumların anlık token/işlem telemetrisi (Pano & Çekmece için). */
+    private val _liveTelemetryBySession =
+        MutableStateFlow<Map<String, com.hermes.mobile.data.SessionTelemetrySnapshot>>(emptyMap())
+    val liveTelemetryBySession: StateFlow<Map<String, com.hermes.mobile.data.SessionTelemetrySnapshot>> =
+        _liveTelemetryBySession.asStateFlow()
 
     private var profile: ServerProfile? = null
     private var profileId: String? = null
@@ -1746,6 +1753,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         thinkingKey = null
         streamMeter.reset()
         _speed.value = null
+        _liveTelemetryBySession.value = emptyMap()
         // Sesli mesaj: profil değişince/bağlantı düşünce çalan ses ve süren
         // kayıt kapatılır (yeni profile taşınan yarım kayıt olmasın).
         runCatching { voiceMsg.stopSpeaking() }
@@ -3904,6 +3912,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         thinkingKey = null
         streamMeter.reset()
         _speed.value = null
+        _liveTelemetryBySession.value = emptyMap()
         _sessionProfile.value = null
         onSessionChanged?.invoke("")
         val gw = client ?: return
@@ -4001,6 +4010,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         thinkingKey = null
         streamMeter.reset()
         _speed.value = null
+        _liveTelemetryBySession.value = emptyMap()
         _sessionProfile.value = null
         onSessionChanged?.invoke("")
 
@@ -4369,6 +4379,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         banner: String? = null,
         agentProfile: String? = null,
         initialModel: String? = null,
+        initialTelemetry: com.hermes.mobile.data.SessionTelemetrySnapshot? = null,
     ) {
         sessionGeneration++
         pendingCreatedCallback = null
@@ -4396,6 +4407,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         thinkingKey = null
         streamMeter.reset()
         _speed.value = null
+        _liveTelemetryBySession.value = emptyMap()
         // B4: tek satır görünür bildirim (ör. "«X» süresi doldu, son oturum
         // açıldı") — geçmiş yüklenirken de sonrasında da görünür kalır;
         // sessiz fallback yok. Banner, tarihsel döküm listeyi yeniden
@@ -4419,6 +4431,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val seedProvider = cachedGwModel?.provider?.takeIf { it.isNotBlank() }
             ?: cachedChoice?.provider?.takeIf { it.isNotBlank() }
             ?: preferredModel.substringBefore("|", "").takeIf { it.isNotBlank() && seedModel == preferredModel.substringAfter("|", "") }
+        val seedTelemetry = (
+            gw.sessionTelemetryInfo(canonicalKey)
+                ?: gw.sessionTelemetryInfo(liveId)
+                ?: _liveTelemetryBySession.value[canonicalKey]
+                ?: _liveTelemetryBySession.value[liveId]
+                ?: com.hermes.mobile.data.SessionTelemetrySnapshot()
+            ).mergeRestFloor(initialTelemetry)
         _sessionProfile.value = agentProfile ?: sessionAgent(p.id, canonicalKey)
         _state.update {
             ChatState(
@@ -4432,6 +4451,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // KALAN-1: geçmiş gelene kadar iskelet balonlar (aşağıda
                 // item'lar yazılınca/boş çıkınca kapanır).
                 historyLoading = true,
+                telemetry = seedTelemetry,
                 items = listOf(
                     ChatItem.Notice(nextKey("n"), "\"$title\" konuşmasına bağlanıldı")
                 ) + bannerItems,
@@ -4456,12 +4476,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             if (runtimeId != null) {
                 val stored = gw.storedSessionId(runtimeId)
                 val liveInfo = gw.sessionModelInfo(runtimeId) ?: gw.sessionModelInfo(stored)
+                val liveTelem = gw.sessionTelemetryInfo(runtimeId) ?: gw.sessionTelemetryInfo(stored)
                 _state.update { st ->
                     st.copy(
                         sessionId = runtimeId,
                         storedSessionId = stored,
                         currentModel = liveInfo?.model?.takeIf { it.isNotBlank() } ?: st.currentModel,
                         currentProvider = liveInfo?.provider?.takeIf { it.isNotBlank() } ?: st.currentProvider,
+                        telemetry = st.telemetry.mergeRestFloor(liveTelem),
                     )
                 }
                 liveInfo?.reasoningEffort?.takeIf { it.isNotBlank() }?.let { eff ->
@@ -4545,6 +4567,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             )
 
             // B4: banner (tek satır bildirim) tarihsel dökümle birlikte korunur.
+            val historyToolFloor = maxOf(
+                all.count { it.isTool },
+                all.sumOf { it.toolCalls.size },
+            )
             _state.update { st ->
                 // K16: yoğunluk düşüş bildirimi kuyruktaysa geçmiş yüklendikten
                 // sonra akışa ekle — oturum açılışı items'i sıfırladığı için
@@ -4552,12 +4578,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val queuedNotice = pendingLocalBusyNotice
                 if (queuedNotice != null) pendingLocalBusyNotice = null
                 val base = bannerItems + body + footer
+                val nextTelem = if (historyToolFloor > st.telemetry.toolCallCount) {
+                    st.telemetry.copy(toolCallCount = historyToolFloor)
+                } else st.telemetry
                 st.copy(
                     items = if (queuedNotice == null) base else base + ChatItem.Notice(
                         nextKey("n"),
                         queuedNotice,
                     ),
                     historyLoading = false,
+                    telemetry = nextTelem,
                 )
             }
         }
@@ -4577,6 +4607,94 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun isFromInvisibleSession(sessionId: String?): Boolean =
         sessionId != null && sessionId in invisibleSessions
 
+    /** REST `/api/sessions` yenilendiğinde açık oturumun token/maliyet/araç tabanını canlı akışı ezmeden eşitler. */
+    fun syncOpenSessionRestTelemetry(session: HermesSession?) {
+        if (session == null) return
+        val cur = _state.value
+        val matches = (cur.storedSessionId != null && cur.storedSessionId == session.id) ||
+            (cur.sessionId != null && cur.sessionId == session.id)
+        if (!matches) return
+        val restSnap = com.hermes.mobile.data.SessionTelemetryParser.fromRestSession(session) ?: return
+        _state.update { st ->
+            val merged = st.telemetry.mergeRestFloor(restSnap)
+            if (merged == st.telemetry) st else st.copy(telemetry = merged)
+        }
+    }
+
+    private fun recordLiveSessionTelemetryEvent(
+        type: String,
+        text: String?,
+        toolName: String?,
+        sessionId: String?,
+        payload: kotlinx.serialization.json.JsonObject?,
+    ) {
+        val rawSid = sessionId?.trim().orEmpty()
+        if (rawSid.isEmpty()) return
+        val storedSid = client?.storedSessionId(rawSid)?.takeIf { it.isNotBlank() } ?: rawSid
+        val prev = _liveTelemetryBySession.value[storedSid]
+            ?: _liveTelemetryBySession.value[rawSid]
+            ?: com.hermes.mobile.data.SessionTelemetrySnapshot()
+        val updated = when (type) {
+            "session.usage", "session.info" ->
+                com.hermes.mobile.data.SessionTelemetryParser.fromWsPayload(payload, prev) ?: return
+            "thinking.delta", "reasoning.delta" -> {
+                if (prev.livePhase == com.hermes.mobile.data.LiveTurnPhase.Thinking) return
+                prev.copy(
+                    livePhase = com.hermes.mobile.data.LiveTurnPhase.Thinking,
+                    activeOperation = tr("Düşünüyor…", "Thinking…"),
+                )
+            }
+            "tool.generating", "tool.progress" -> {
+                val op = com.hermes.mobile.data.SessionTelemetryParser.summarizeToolOperation(toolName, payload, text)
+                    ?: toolName ?: prev.activeOperation
+                prev.copy(
+                    livePhase = com.hermes.mobile.data.LiveTurnPhase.ToolRunning,
+                    activeOperation = op,
+                )
+            }
+            "tool.start" -> {
+                val op = com.hermes.mobile.data.SessionTelemetryParser.summarizeToolOperation(toolName, payload, text)
+                    ?: toolName ?: "araç"
+                prev.copy(
+                    toolCallCount = prev.toolCallCount + 1,
+                    livePhase = com.hermes.mobile.data.LiveTurnPhase.ToolRunning,
+                    activeOperation = op,
+                )
+            }
+            "tool.complete", "tool.error" -> prev.copy(
+                livePhase = com.hermes.mobile.data.LiveTurnPhase.Idle,
+                activeOperation = null,
+            )
+            "message.start", "message.delta" -> {
+                if (prev.livePhase == com.hermes.mobile.data.LiveTurnPhase.Streaming && prev.activeOperation == null) return
+                prev.copy(
+                    livePhase = com.hermes.mobile.data.LiveTurnPhase.Streaming,
+                    activeOperation = null,
+                )
+            }
+            "message.complete" -> {
+                val withUsage = com.hermes.mobile.data.SessionTelemetryParser.fromWsPayload(payload, prev) ?: prev
+                withUsage.copy(
+                    livePhase = com.hermes.mobile.data.LiveTurnPhase.Idle,
+                    activeOperation = null,
+                    serverActivityDescription = null,
+                )
+            }
+            "error" -> prev.copy(
+                livePhase = com.hermes.mobile.data.LiveTurnPhase.Idle,
+                activeOperation = null,
+            )
+            else -> return
+        }
+        if (updated == prev) return
+        _liveTelemetryBySession.update { map ->
+            val next = LinkedHashMap(map)
+            next[storedSid] = updated
+            if (rawSid != storedSid) next[rawSid] = updated
+            next
+        }
+    }
+
     private fun handleEvent(
         type: String,
         text: String?,
@@ -4587,6 +4705,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         payload: kotlinx.serialization.json.JsonObject? = null,
     ) {
         if (isFromInvisibleSession(sessionId)) return
+        recordLiveSessionTelemetryEvent(type, text, toolName, sessionId, payload)
         if (auxiliaryTitleFailure(type, text)) {
             DiagLog.w("title", "Başlık yardımcı işlemi tamamlanamadı; sohbet yanıtı korunuyor")
             _state.update { current ->
@@ -4632,18 +4751,27 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         when (type) {
+            "session.usage" -> {
+                _state.update { st ->
+                    val merged = com.hermes.mobile.data.SessionTelemetryParser.fromWsPayload(payload, st.telemetry)
+                        ?: return@update st
+                    st.copy(telemetry = merged)
+                }
+            }
+
             "session.info" -> {
                 val snap = com.hermes.mobile.data.parseSessionModelSnapshot(payload)
-                if (snap != null) {
-                    _state.update { st ->
-                        st.copy(
-                            currentModel = snap.model?.takeIf { it.isNotBlank() } ?: st.currentModel,
-                            currentProvider = snap.provider?.takeIf { it.isNotBlank() } ?: st.currentProvider,
-                        )
-                    }
-                    snap.reasoningEffort?.takeIf { it.isNotBlank() }?.let { eff ->
-                        _reasoningStatus.value = ReasoningStatus(eff, _reasoningStatus.value.displayOn)
-                    }
+                _state.update { st ->
+                    val nextTelem = com.hermes.mobile.data.SessionTelemetryParser.fromWsPayload(payload, st.telemetry)
+                        ?: st.telemetry
+                    st.copy(
+                        currentModel = snap?.model?.takeIf { it.isNotBlank() } ?: st.currentModel,
+                        currentProvider = snap?.provider?.takeIf { it.isNotBlank() } ?: st.currentProvider,
+                        telemetry = nextTelem,
+                    )
+                }
+                snap?.reasoningEffort?.takeIf { it.isNotBlank() }?.let { eff ->
+                    _reasoningStatus.value = ReasoningStatus(eff, _reasoningStatus.value.displayOn)
                 }
             }
 
@@ -4656,6 +4784,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         items = it.items + ChatItem.Assistant(streamingKey!!, "", streaming = true),
                         agentBusy = true,
+                        telemetry = it.telemetry.copy(
+                            livePhase = com.hermes.mobile.data.LiveTurnPhase.Streaming,
+                            activeOperation = null,
+                        ),
                     )
                 }
             }
@@ -4664,6 +4796,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // Yanıtın ilk parçası: canlı düşünce bloğu kapanır (katlanır),
                 // hız aynı StreamMeter'da kesintisiz sürer.
                 sealLiveThinking()
+                if (_state.value.telemetry.livePhase != com.hermes.mobile.data.LiveTurnPhase.Streaming ||
+                    _state.value.telemetry.activeOperation != null
+                ) {
+                    _state.update { st ->
+                        st.copy(
+                            telemetry = st.telemetry.copy(
+                                livePhase = com.hermes.mobile.data.LiveTurnPhase.Streaming,
+                                activeOperation = null,
+                            ),
+                        )
+                    }
+                }
                 appendToStream(text.orEmpty())
             }
 
@@ -4677,9 +4821,22 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 thinkingKey = null
                 var spoken = ""
                 _state.update { st ->
-                    val settled=settleAssistantText(st.items,key,text,nextKey("a"))
-                    spoken=settled.second
-                    st.copy(items=settled.first,agentBusy=false,statusLine=null,steerQueued=false)
+                    val settled = settleAssistantText(st.items, key, text, nextKey("a"))
+                    spoken = settled.second
+                    val mergedUsage = com.hermes.mobile.data.SessionTelemetryParser.fromWsPayload(payload, st.telemetry)
+                        ?: st.telemetry
+                    val finalTelem = mergedUsage.copy(
+                        livePhase = com.hermes.mobile.data.LiveTurnPhase.Idle,
+                        activeOperation = null,
+                        serverActivityDescription = null,
+                    )
+                    st.copy(
+                        items = settled.first,
+                        agentBusy = false,
+                        statusLine = null,
+                        steerQueued = false,
+                        telemetry = finalTelem,
+                    )
                 }
                 // JARVIS-2 (tur24): döngü WaitReply'de ise yanıt ONA gider —
                 // okuma + altyazı + (okuma bitince) otomatik dinleme döngü
@@ -4710,7 +4867,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            "thinking.delta", "reasoning.delta" -> appendToThinking(text.orEmpty())
+            "thinking.delta", "reasoning.delta" -> {
+                if (_state.value.telemetry.livePhase != com.hermes.mobile.data.LiveTurnPhase.Thinking) {
+                    _state.update { st ->
+                        st.copy(
+                            telemetry = st.telemetry.copy(
+                                livePhase = com.hermes.mobile.data.LiveTurnPhase.Thinking,
+                                activeOperation = tr("Düşünüyor…", "Thinking…"),
+                            ),
+                        )
+                    }
+                }
+                appendToThinking(text.orEmpty())
+            }
 
             "status.update" -> _state.update { st ->
                 val message = text?.takeIf { it.isNotBlank() }
@@ -4719,9 +4888,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     else st.items + ChatItem.Notice(nextKey("status"), message))
             }
 
+            "tool.generating" -> _state.update { st ->
+                val op = com.hermes.mobile.data.SessionTelemetryParser.summarizeToolOperation(toolName, payload, text)
+                    ?: toolName
+                st.copy(
+                    agentBusy = true,
+                    telemetry = st.telemetry.copy(
+                        livePhase = com.hermes.mobile.data.LiveTurnPhase.ToolRunning,
+                        activeOperation = op,
+                    ),
+                )
+            }
+
+            "tool.progress" -> _state.update { st ->
+                val op = com.hermes.mobile.data.SessionTelemetryParser.summarizeToolOperation(toolName, payload, text)
+                    ?: st.telemetry.activeOperation
+                st.copy(
+                    telemetry = st.telemetry.copy(
+                        livePhase = com.hermes.mobile.data.LiveTurnPhase.ToolRunning,
+                        activeOperation = op,
+                    ),
+                )
+            }
+
             "tool.start" -> {
                 // Araç çalışmaya başladı: canlı düşünce bloğu dışarıda kapatılır (iç içe _state.update CAS mutasyonu yok).
                 sealLiveThinking()
+                val opSummary = com.hermes.mobile.data.SessionTelemetryParser.summarizeToolOperation(toolName, payload, text)
+                    ?: (toolName ?: "araç")
                 _state.update {
                     it.copy(
                         items = it.items + ChatItem.Tool(
@@ -4731,6 +4925,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             detail = text,
                         ),
                         agentBusy = true,
+                        telemetry = it.telemetry.copy(
+                            toolCallCount = it.telemetry.toolCallCount + 1,
+                            livePhase = com.hermes.mobile.data.LiveTurnPhase.ToolRunning,
+                            activeOperation = opSummary,
+                        ),
                     )
                 }
             }
@@ -4753,6 +4952,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             isError = true,
                         ),
                         agentBusy = false,
+                        telemetry = it.telemetry.copy(
+                            livePhase = com.hermes.mobile.data.LiveTurnPhase.Idle,
+                            activeOperation = null,
+                        ),
                     )
                 }
                 if (jarvisLoop.state.value.phase == JarvisLoopLogic.Phase.WaitReply) {
@@ -4928,11 +5131,34 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 it is ChatItem.Tool && it.state == ToolState.Running &&
                     (name == null || it.name == name)
             }
-            if (idx < 0) return@update st
+            if (idx < 0) {
+                return@update st.copy(
+                    telemetry = st.telemetry.copy(
+                        livePhase = if (st.agentBusy) com.hermes.mobile.data.LiveTurnPhase.Thinking else com.hermes.mobile.data.LiveTurnPhase.Idle,
+                        activeOperation = null,
+                    ),
+                )
+            }
             val updated = st.items.toMutableList()
             val old = updated[idx] as ChatItem.Tool
             updated[idx] = old.copy(state = newState, detail = listOfNotNull(old.detail, detail).distinct().joinToString("\n\n").ifBlank { null })
-            st.copy(items = updated)
+            val stillRunning = updated.lastOrNull { it is ChatItem.Tool && it.state == ToolState.Running } as? ChatItem.Tool
+            val nextTelem = if (stillRunning != null) {
+                st.telemetry.copy(
+                    livePhase = com.hermes.mobile.data.LiveTurnPhase.ToolRunning,
+                    activeOperation = com.hermes.mobile.data.SessionTelemetryParser.summarizeToolOperation(
+                        stillRunning.name,
+                        null,
+                        stillRunning.detail,
+                    ) ?: stillRunning.name,
+                )
+            } else {
+                st.telemetry.copy(
+                    livePhase = if (st.agentBusy) com.hermes.mobile.data.LiveTurnPhase.Thinking else com.hermes.mobile.data.LiveTurnPhase.Idle,
+                    activeOperation = null,
+                )
+            }
+            st.copy(items = updated, telemetry = nextTelem)
         }
     }
 

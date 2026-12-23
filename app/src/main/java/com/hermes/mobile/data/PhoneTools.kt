@@ -268,6 +268,7 @@ class PhoneTools(
         )
     }
 
+    @android.annotation.SuppressLint("QueryPermissionsNeeded")
     private fun openApp(query: String): String {
         if (query.isBlank()) return "Uygulama adı verilmedi."
         val pm = context.packageManager

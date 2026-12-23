@@ -123,6 +123,8 @@ class HermesCarScreen(carContext: CarContext) : Screen(carContext) {
         }
     }
 
+    // minCarApiLevel=1 ve metin başlıklı ActionStrip uyumu için Car API 1 builder metodları korunur
+    @Suppress("DEPRECATION")
     override fun onGetTemplate(): Template {
         val fullScreenDriving = isFullScreenDriving()
         val headerAction = if (runCatching { screenManager.screenStack.size }.getOrDefault(1) > 1) {

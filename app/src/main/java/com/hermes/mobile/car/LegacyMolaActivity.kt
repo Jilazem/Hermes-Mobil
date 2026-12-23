@@ -21,6 +21,7 @@ import com.hermes.mobile.data.SettingsStore
 import kotlinx.coroutines.*
 
 /** Original native UI on Mola's legacy host contract; supports Full-Screen Driving Mode (default ON, toggleable). */
+@android.annotation.SuppressLint("SetTextI18n", "ClickableViewAccessibility")
 class LegacyMolaActivity : CarActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var root: LinearLayout

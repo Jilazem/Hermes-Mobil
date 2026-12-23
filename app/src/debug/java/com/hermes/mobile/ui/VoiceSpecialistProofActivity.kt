@@ -41,7 +41,7 @@ class VoiceSpecialistProofActivity : ComponentActivity() {
                 val parent = if (previous == null) g.createSession(VoiceSpecialistLogic.PROFILE) else g.resumeSession(previous, VoiceSpecialistLogic.PROFILE)
                 step("PASS synthetic parent created or resumed")
                 val parentStored = g.storedSessionId(parent)
-                diagnostic.edit().putString(server.id, parentStored).commit()
+                diagnostic.edit().putString(server.id, parentStored).apply()
                 suspend fun prompt(sid: String, text: String): String = coroutineScope {
                     val result = CompletableDeferred<String>(); val reply = NotificationReply(sid)
                     val collector = launch(start = CoroutineStart.UNDISPATCHED) { g.events.collect {

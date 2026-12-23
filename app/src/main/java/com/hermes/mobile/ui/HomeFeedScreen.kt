@@ -154,6 +154,7 @@ fun HomeFeedScreen(
     onCreateBranch: (parentRow: DrawerRow, branchTitle: String, initialCommand: String, targetProjectId: String?, openInChat: Boolean) -> Unit = { _, _, _, _, _ -> },
     onStopSession: (DrawerRow) -> Unit = {},
     onAssignSessionsToProject: (sessionIds: List<String>, projectId: String?) -> Unit = { _, _ -> },
+    telemetryOf: (DrawerRow) -> com.hermes.mobile.data.SessionTelemetrySnapshot? = { null },
 ) {
     var viewMode by rememberSaveable { mutableStateOf(HomeViewMode.Cards) }
     var filter by rememberSaveable { mutableStateOf(HomeFilter.All) }
@@ -425,7 +426,7 @@ fun HomeFeedScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                         ) {
-                            item(key = "skeleton") { SessionListSkeleton(6, Modifier.padding(vertical = 4.dp)) }
+                            item(key = "skeleton") { SessionListSkeleton(modifier = Modifier.padding(vertical = 4.dp), rows = 6) }
                         }
                     }
 
@@ -442,6 +443,7 @@ fun HomeFeedScreen(
                             busyOf = busyOf,
                             speedOf = speedOf,
                             messageCountOf = messageCountOf,
+                            telemetryOf = telemetryOf,
                             onToggleSelectSession = { sid ->
                                 if (!bulkMode) bulkMode = true
                                 selectedBulkIds = if (sid in selectedBulkIds) selectedBulkIds - sid else selectedBulkIds + sid
@@ -462,6 +464,7 @@ fun HomeFeedScreen(
                             busyOf = busyOf,
                             speedOf = speedOf,
                             messageCountOf = messageCountOf,
+                            telemetryOf = telemetryOf,
                             onOpenUnassignedList = {
                                 onSelectDomain(PROJECT_DOMAIN_ALL)
                                 onSelectProject(null)
@@ -499,6 +502,7 @@ fun HomeFeedScreen(
                                     LiveActivityCompactStrip(
                                         activeRows = liveCommandDeck.activeNow,
                                         onOpenLiveTab = { viewMode = HomeViewMode.Stream },
+                                        telemetryOf = telemetryOf,
                                     )
                                 }
                             }
@@ -519,6 +523,7 @@ fun HomeFeedScreen(
                                     speed = speedOf(row),
                                     bulkMode = bulkMode,
                                     selected = sid in selectedBulkIds,
+                                    telemetry = telemetryOf(row),
                                     onOpen = { onOpen(row) },
                                     onToggleSelect = {
                                         if (!bulkMode) bulkMode = true
@@ -704,6 +709,7 @@ fun HomeFeedScreen(
             row = target,
             projectName = pName,
             busy = busyOf(target) || target.working,
+            telemetry = telemetryOf(target),
             onDismiss = { actionSheetRow = null },
             onQuickCommand = { commandDialogRow = target },
             onBranch = { branchDialogRow = target },

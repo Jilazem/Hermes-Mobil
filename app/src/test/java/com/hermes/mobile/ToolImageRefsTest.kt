@@ -4,7 +4,10 @@ import com.hermes.mobile.ui.toolImageRefs
 import org.junit.Assert.*
 import org.junit.Test
 
+import kotlinx.serialization.json.Json
+
 class ToolImageRefsTest {
+    private val json = Json { ignoreUnknownKeys = true }
     @Test fun visionAnalyzeArgumentsShowTheImage() {
         val args = """{"image_url": "/Users/u/hermes-home/cache/screens/page_1.png", "question": "ne var?"}"""
         assertEquals(listOf("/Users/u/hermes-home/cache/screens/page_1.png"), toolImageRefs(listOf(args)))
@@ -22,10 +25,10 @@ class ToolImageRefsTest {
     }
 
     @Test fun liveHistoryToolRowCarriesItsArgumentsAndTheImage() {
-        val json = """{"count":1,"messages":[{"role":"tool","name":"vision_analyze","context":"Görseldeki yazıyı aynen oku.",
+        val payload = """{"count":1,"messages":[{"role":"tool","name":"vision_analyze","context":"Görseldeki yazıyı aynen oku.",
             "args":{"image_url":"/Users/u/hermes-home/cache/images/upload_05rys8lx.png","question":"Görseldeki yazıyı aynen oku."}}]}"""
-        val m = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-            .decodeFromString<com.hermes.mobile.data.SessionHistoryResponse>(json).messages.single().toSessionMessage()
+        val m = json
+            .decodeFromString<com.hermes.mobile.data.SessionHistoryResponse>(payload).messages.single().toSessionMessage()
         assertTrue(m.content!!.startsWith("Görseldeki yazıyı aynen oku."))
         assertEquals(listOf("/Users/u/hermes-home/cache/images/upload_05rys8lx.png"), toolImageRefs(listOf(m.content!!)))
     }

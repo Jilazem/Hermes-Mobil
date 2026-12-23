@@ -625,6 +625,7 @@ class MainActivity : ComponentActivity() {
      * optimizasyonu muafiyeti istenir. Kullanıcı reddederse bir daha sorulmaz (tekrar
      * soran diyalog sürüş başlangıcını kesintiye uğratıyordu).
      */
+    @android.annotation.SuppressLint("BatteryLife")
     private fun requestBatteryExemptionOnce() {
         val power = getSystemService(android.os.PowerManager::class.java) ?: return
         if (power.isIgnoringBatteryOptimizations(packageName)) return
@@ -1172,6 +1173,31 @@ private fun HermesApp(
             )
         }
     }
+    val liveTelemetryMap by chatViewModel.liveTelemetryBySession.collectAsStateWithLifecycle()
+    LaunchedEffect(restById, chat.storedSessionId, chat.sessionId) {
+        val openRest = chat.storedSessionId?.let { restById[it] }
+            ?: chat.sessionId?.let { restById[it] }
+        chatViewModel.syncOpenSessionRestTelemetry(openRest)
+    }
+    val resolveSessionTelemetry: (String, String) -> com.hermes.mobile.data.SessionTelemetrySnapshot? =
+        remember(restById, liveTelemetryMap, chat.sessionId, chat.storedSessionId, chat.telemetry) {
+            { dbId: String, liveId: String ->
+                val restSnap = com.hermes.mobile.data.SessionTelemetryParser.fromRestSession(
+                    restById[dbId] ?: restById[liveId],
+                )
+                val wsSnap = liveTelemetryMap[dbId] ?: liveTelemetryMap[liveId]
+                val isOpen = chat.sessionId != null && (
+                    chat.sessionId == liveId || chat.sessionId == dbId ||
+                        (chat.storedSessionId != null && chat.storedSessionId == dbId)
+                    )
+                val openSnap = if (isOpen) chat.telemetry else null
+                when {
+                    openSnap != null -> openSnap.mergeRestFloor(wsSnap).mergeRestFloor(restSnap)
+                    wsSnap != null -> wsSnap.mergeRestFloor(restSnap)
+                    else -> restSnap
+                }?.takeIf { it.hasAnyTelemetry }
+            }
+        }
 
     // Tur-2 K3(a): CrashGuard bağlamı — cökme satırında hangi oturumda hangi
     // ekranda olunduğu yazsın ('coktu' yerine 'Sohbet ekranında, sid=…').
@@ -1218,6 +1244,7 @@ private fun HermesApp(
                 dbId = row.dbId.ifBlank { row.liveId },
                 title = row.title,
                 initialModel = (restById[row.dbId] ?: restById[row.liveId])?.model,
+                initialTelemetry = resolveSessionTelemetry(row.dbId, row.liveId),
             )
             return@LaunchedEffect
         }
@@ -1234,6 +1261,7 @@ private fun HermesApp(
             title = fallback.row.title,
             banner = fallback.notice,
             initialModel = (restById[fallback.row.dbId] ?: restById[fallback.row.liveId])?.model,
+            initialTelemetry = resolveSessionTelemetry(fallback.row.dbId, fallback.row.liveId),
         )
     }
     val shizukuState by chatViewModel.shizuku.state.collectAsStateWithLifecycle()
@@ -1596,6 +1624,7 @@ private fun HermesApp(
                                 dbId = row.dbId.ifBlank { row.liveId },
                                 title = row.title,
                                 initialModel = (restById[row.dbId] ?: restById[row.liveId])?.model,
+                                initialTelemetry = resolveSessionTelemetry(row.dbId, row.liveId),
                             )
                         },
                         onTogglePin = { row -> viewModel.togglePin(row.dbId.ifBlank { row.liveId }) },
@@ -1629,6 +1658,7 @@ private fun HermesApp(
                                 dbId = session.dbId,
                                 title = liveTitleOf(session),
                                 initialModel = (restById[session.dbId] ?: restById[session.id])?.model,
+                                initialTelemetry = resolveSessionTelemetry(session.dbId, session.id),
                             )
                         },
                         // Tur-19 FR-002: hızlı yanıt — mevcut intervene (steer)
@@ -1666,6 +1696,8 @@ private fun HermesApp(
                         onMoveToNew = { row ->
                             viewModel.moveSessionToNew(row.dbId.ifBlank { row.liveId })
                         },
+                        telemetryOf = { row -> resolveSessionTelemetry(row.dbId, row.liveId) },
+                        liveTelemetryOf = { session -> resolveSessionTelemetry(session.dbId, session.id) },
                     )
                 }
             },
@@ -1913,7 +1945,13 @@ private fun HermesApp(
                         },
                         onOpenCronSession = { sid, title ->
                             activeNewChatTargetId = null
-                            chatViewModel.continueSession(sid, sid, title, initialModel = restById[sid]?.model)
+                            chatViewModel.continueSession(
+                                sid,
+                                sid,
+                                title,
+                                initialModel = restById[sid]?.model,
+                                initialTelemetry = resolveSessionTelemetry(sid, sid),
+                            )
                             tab = Tab.Chat
                             showHome = false
                         },
@@ -1959,6 +1997,7 @@ private fun HermesApp(
                                     dbId = row.dbId.ifBlank { row.liveId },
                                     title = row.title,
                                     initialModel = restModel,
+                                    initialTelemetry = resolveSessionTelemetry(row.dbId, row.liveId),
                                 )
                                 showHome = false
                             },
@@ -2143,6 +2182,7 @@ private fun HermesApp(
                                     android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             },
+                            telemetryOf = { row -> resolveSessionTelemetry(row.dbId, row.liveId) },
                         )
                     } else {
                         // Tur-16: sol ray KALDIRILDI — oturum değişimi soldan
@@ -2377,6 +2417,7 @@ private fun HermesApp(
                                 dbId = row.dbId.ifBlank { row.liveId },
                                 title = row.title,
                                 initialModel = (restById[row.dbId] ?: restById[row.liveId])?.model,
+                                initialTelemetry = resolveSessionTelemetry(row.dbId, row.liveId),
                             )
                             tab = Tab.Chat; showHome = false
                         },
@@ -2425,6 +2466,7 @@ private fun HermesApp(
                                 dbId = row.dbId.ifBlank { row.liveId },
                                 title = row.title,
                                 initialModel = (restById[row.dbId] ?: restById[row.liveId])?.model,
+                                initialTelemetry = resolveSessionTelemetry(row.dbId, row.liveId),
                             )
                             tab = Tab.Chat; showHome = false
                         },

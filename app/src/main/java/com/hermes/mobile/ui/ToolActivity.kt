@@ -72,10 +72,22 @@ fun ToolActivityRow(
     val failed = entries.count { it.state == ToolEntryState.Failed }
     val isBusy = running.isNotEmpty()
 
-    // Özet: çalışırken o anki araç, bittiğinde en sık kullanılanlardan kısa liste.
+    // Özet: çalışırken veya tek araçta kısa komut/argüman önizlemesiyle göster; çoklu araçta sık kullanılanları özetle.
     val summary = when {
-        isBusy -> running.last().name
-        entries.size == 1 -> entries.first().name
+        isBusy -> {
+            val active = running.last()
+            val snippet = com.hermes.mobile.data.SessionTelemetryParser.compactDetailPreview(active.detail, maxLen = 46)
+            if (!snippet.isNullOrBlank() && !snippet.equals(active.name, ignoreCase = true)) {
+                "${active.name} · $snippet"
+            } else active.name
+        }
+        entries.size == 1 -> {
+            val single = entries.first()
+            val snippet = com.hermes.mobile.data.SessionTelemetryParser.compactDetailPreview(single.detail, maxLen = 46)
+            if (!snippet.isNullOrBlank() && !snippet.equals(single.name, ignoreCase = true)) {
+                "${single.name} · $snippet"
+            } else single.name
+        }
         else -> entries
             .groupingBy { it.name }
             .eachCount()
@@ -207,8 +219,14 @@ private fun ToolEntryDetail(order: Int, entry: ToolEntry, expandedByDefault: Boo
                 style = MaterialTheme.typography.labelSmall,
             )
             Spacer(Modifier.width(7.dp))
+            val entryPreview = remember(entry.detail) {
+                com.hermes.mobile.data.SessionTelemetryParser.compactDetailPreview(entry.detail, maxLen = 42)
+            }
+            val entryHeader = if (!entryPreview.isNullOrBlank() && !entryPreview.equals(entry.name, ignoreCase = true)) {
+                "${entry.name} · $entryPreview"
+            } else entry.name
             Text(
-                entry.name,
+                entryHeader,
                 style = MonoTextStyle,
                 color = HermesColors.TextSecondary,
                 maxLines = 1,

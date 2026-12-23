@@ -24,6 +24,7 @@ import com.hermes.mobile.data.SettingsStore
 import kotlinx.coroutines.*
 
 /** Android 15+ Mola launcher. Supports Full-Screen Driving Mode (default ON, toggleable). */
+@android.annotation.SuppressLint("SetTextI18n", "SetJavaScriptEnabled")
 class ParkedMolaActivity : ComponentActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var toolbar: LinearLayout

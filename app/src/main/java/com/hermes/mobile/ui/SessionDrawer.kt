@@ -91,6 +91,8 @@ import androidx.compose.ui.unit.dp
 import com.hermes.mobile.InterventionKind
 import com.hermes.mobile.data.LiveSession
 import com.hermes.mobile.data.SessionMergeState
+import com.hermes.mobile.data.SessionTelemetryFormat
+import com.hermes.mobile.data.SessionTelemetrySnapshot
 import com.hermes.mobile.data.czipMergeOnerisi
 import com.hermes.mobile.data.kaynakOzeti
 import com.hermes.mobile.data.mergeSecilebilirMi
@@ -182,6 +184,8 @@ fun SessionDrawerContent(
     /** K29-b: oturumu yeniye taşı (tek-kaynak birleştirme + kaynak arşiv). */
     onMoveToNew: (DrawerRow) -> Unit = {},
     onToggleFollow: (DrawerRow) -> Unit = {},
+    telemetryOf: (DrawerRow) -> SessionTelemetrySnapshot? = { null },
+    liveTelemetryOf: (LiveSession) -> SessionTelemetrySnapshot? = { null },
 ) {
     val haptics = LocalHapticFeedback.current
     // Tur-19 FR-001: Tümü sekmesi görünümü — varsayılan akış (kronolojik,
@@ -525,6 +529,7 @@ fun SessionDrawerContent(
                             onResetDelete = { if (deleteArmedKey == row.key) deleteArmedKey = null },
                             secimModu = secimModu,
                             seciliSecim = row.dbId in secili,
+                            telemetry = telemetryOf(row),
                         )
                         if (row.childRows.isNotEmpty()) {
                             SubagentTreeBranch(
@@ -590,6 +595,7 @@ fun SessionDrawerContent(
                                     archivedMode = tab == 2,
                                     secimModu = secimModu,
                                     seciliSecim = entry.row.dbId in secili,
+                                    telemetry = telemetryOf(entry.row),
                                 )
                                 if (entry.row.childRows.isNotEmpty()) {
                                     SubagentTreeBranch(
@@ -612,8 +618,8 @@ fun SessionDrawerContent(
                 if (skeletonRowCount(loading, rows.size, placeholder = 4) > 0 && query.isBlank()) {
                     item(key = "skeleton") {
                         SessionListSkeleton(
-                            skeletonRowCount(loading, rows.size, placeholder = 4),
-                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            rows = skeletonRowCount(loading, rows.size, placeholder = 4),
                         )
                     }
                 }
@@ -672,6 +678,7 @@ fun SessionDrawerContent(
                         title = displayLabel(liveTitleOf(session)),
                         current = currentSessionId != null &&
                             (currentSessionId == session.id || currentSessionId == session.dbId),
+                        telemetry = liveTelemetryOf(session),
                         onConnect = {
                             onConnectLive(session)
                             onDismissDrawer()
@@ -742,6 +749,7 @@ fun SessionDrawerContent(
     menuRow?.let { row ->
         DrawerActionSheet(
             row = row,
+            telemetry = telemetryOf(row),
             onDismiss = { menuRow = null },
             canQuickReply = canQuickReply(row),
             onQuickReply = {
@@ -1088,17 +1096,18 @@ private fun DrawerSessionRow(
     onArmDelete: () -> Unit = {},
     /** K21: bu satırın takılı fazı kendi içinde sıfırlandı. */
     onResetDelete: () -> Unit = {},
+    telemetry: SessionTelemetrySnapshot? = null,
 ) {
     if (archivedMode) {
         ArchiveSwipeRow(
             row, onPick, onLongPress, onArchiveSwipe, archivedMode,
-            secimModu, seciliSecim,
+            secimModu, seciliSecim, telemetry,
         )
     } else {
         TwoStageSwipeRow(
             row, onPick, onLongPress, onArchiveSwipe,
             onDeleteSwipe, deleteArmed, onArmDelete, onResetDelete,
-            secimModu, seciliSecim,
+            secimModu, seciliSecim, telemetry,
         )
     }
 }
@@ -1121,6 +1130,7 @@ private fun ArchiveSwipeRow(
     secimModu: Boolean = false,
     /** K13c: seçili mi. */
     seciliSecim: Boolean = false,
+    telemetry: SessionTelemetrySnapshot? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val dismissState = rememberSwipeToDismissBoxState(
@@ -1196,7 +1206,15 @@ private fun ArchiveSwipeRow(
             }
         },
     ) {
-        DrawerRowSurface(row, interaction, rowScale, onPick, onLongPress, secimModu, seciliSecim) {
+        DrawerRowSurface(
+            row = row,
+            interaction = interaction,
+            rowScale = rowScale,
+            onPick = onPick,
+            onLongPress = onLongPress,
+            secimModu = secimModu,
+            seciliSecim = seciliSecim,
+        ) {
             // Durum noktası (FR-003): boş = çizilmez (yer tutucu boşluk kalır).
             when (row.dot) {
                 "green" -> DrawerDot(HermesColors.Online)
@@ -1263,6 +1281,7 @@ private fun ArchiveSwipeRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                DrawerRowTelemetrySubline(telemetry = telemetry, busy = row.working || row.dot == "green")
             }
         }
     }
@@ -1282,11 +1301,11 @@ private fun DrawerRowSurface(
     rowScale: Float,
     onPick: () -> Unit,
     onLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
     /** K13c: çoklu seçim modu — satır dokunuşu seçim yapar (çağıran uygular). */
     secimModu: Boolean = false,
     /** K13c: seçim modunda bu satır seçili mi (dbId üzerinden). */
     seciliSecim: Boolean = false,
-    modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
@@ -1359,6 +1378,7 @@ private fun TwoStageSwipeRow(
     secimModu: Boolean = false,
     /** K13c: seçili mi. */
     seciliSecim: Boolean = false,
+    telemetry: SessionTelemetrySnapshot? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -1480,14 +1500,14 @@ private fun TwoStageSwipeRow(
             }
         }
         DrawerRowSurface(
-            row,
-            interaction,
-            rowScale,
-            onPick,
-            onLongPress,
-            secimModu,
-            seciliSecim,
+            row = row,
+            interaction = interaction,
+            rowScale = rowScale,
+            onPick = onPick,
+            onLongPress = onLongPress,
             modifier = Modifier.offset { IntOffset(offset.value.roundToInt(), 0) },
+            secimModu = secimModu,
+            seciliSecim = seciliSecim,
         ) {
             // Durum noktası (FR-003): boş = çizilmez (yer tutucu boşluk kalır).
             when (row.dot) {
@@ -1554,8 +1574,41 @@ private fun TwoStageSwipeRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                DrawerRowTelemetrySubline(telemetry = telemetry, busy = row.working || row.dot == "green")
             }
         }
+    }
+}
+
+@Composable
+private fun DrawerRowTelemetrySubline(
+    telemetry: SessionTelemetrySnapshot?,
+    busy: Boolean,
+) {
+    if (telemetry == null) return
+    val en = S.lang == Lang.EN
+    val activeOp = SessionTelemetryFormat.activeOperationText(telemetry, busy = busy, en = en)
+    val compactMeta = SessionTelemetryFormat.rowCompactMeta(telemetry, en = en, includeCost = false, shortOps = true)
+    if (!activeOp.isNullOrBlank()) {
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = activeOp,
+            color = if (busy) HermesColors.Online else HermesColors.Busy,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    if (!compactMeta.isNullOrBlank()) {
+        Spacer(Modifier.height(1.dp))
+        Text(
+            text = compactMeta,
+            color = HermesColors.TextFaint,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1578,6 +1631,7 @@ private fun DrawerLiveRow(
     session: LiveSession,
     title: String,
     current: Boolean,
+    telemetry: SessionTelemetrySnapshot? = null,
     onConnect: () -> Unit,
     onInterrupt: () -> Unit,
     onIntervene: () -> Unit,
@@ -1616,6 +1670,7 @@ private fun DrawerLiveRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            DrawerRowTelemetrySubline(telemetry = telemetry, busy = session.isWorking)
         }
         Spacer(Modifier.width(6.dp))
         Text(formatRelative(session.lastActive), color = HermesColors.TextFaint, style = MaterialTheme.typography.labelSmall)
@@ -1644,6 +1699,7 @@ private fun DrawerLiveRow(
 @OptIn(ExperimentalMaterial3Api::class)
 private fun DrawerActionSheet(
     row: DrawerRow,
+    telemetry: SessionTelemetrySnapshot? = null,
     onDismiss: () -> Unit,
     canQuickReply: Boolean,
     onQuickReply: () -> Unit,
@@ -1677,6 +1733,18 @@ private fun DrawerActionSheet(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (telemetry != null && telemetry.hasAnyTelemetry) {
+                val en = S.lang == Lang.EN
+                val meta = SessionTelemetryFormat.rowCompactMeta(telemetry, en = en)
+                if (!meta.isNullOrBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = meta,
+                        color = HermesColors.TextMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
             Spacer(Modifier.height(10.dp))
             if (canQuickReply) {
                 DrawerSheetRow(

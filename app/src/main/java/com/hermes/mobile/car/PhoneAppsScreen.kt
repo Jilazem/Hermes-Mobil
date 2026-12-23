@@ -28,6 +28,8 @@ class PhoneAppsScreen(carContext: CarContext) : Screen(carContext) {
             .map { it.activityInfo.packageName to it.loadLabel(carContext.packageManager).toString() }
             .sortedBy { it.second.lowercase() }
     }
+    // minCarApiLevel=1 ve metin başlıklı ActionStrip uyumu için Car API 1 builder metodları korunur
+    @Suppress("DEPRECATION")
     override fun onGetTemplate(): Template {
         val last = recent.getString("packages", "").orEmpty().split('|').filter(String::isNotBlank)
         val ordered = apps.sortedWith(compareBy<Pair<String,String>> { last.indexOf(it.first).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }.thenBy { it.second.lowercase() })

@@ -94,6 +94,8 @@ class CarMessagesScreen(
         }
     }
 
+    // minCarApiLevel=1 ve metin başlıklı ActionStrip uyumu için Car API 1 builder metodları korunur
+    @Suppress("DEPRECATION")
     override fun onGetTemplate(): Template {
         actionLine?.let { line ->
             return MessageTemplate.Builder(line)
@@ -208,6 +210,7 @@ class CarMessageDetailScreen(
         })
     }
 
+    @Suppress("DEPRECATION")
     override fun onGetTemplate(): Template {
         val body = voiceStatus ?: formatDrivingMessage(row.fullText)
         return MessageTemplate.Builder(body)

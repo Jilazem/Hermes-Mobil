@@ -189,6 +189,8 @@ class MirrorScreen(carContext: CarContext) : Screen(carContext), DefaultLifecycl
         invalidate()
     }
 
+    // minCarApiLevel=1 uyumu için Car API 1 builder metodları korunur
+    @Suppress("DEPRECATION")
     override fun onGetTemplate(): Template {
         if (!ScreenMirror.hasPermission) {
             return MessageTemplate.Builder(

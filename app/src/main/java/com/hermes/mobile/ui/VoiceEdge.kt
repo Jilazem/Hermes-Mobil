@@ -19,7 +19,7 @@ internal fun voiceEdgeStrength(level: Float): Float = .22f + .78f *
 
 /** Decorative only: no hit target or semantics, so the app remains touchable. */
 @Composable
-fun VoiceEdge(level: Float, active: Boolean = true, modifier: Modifier = Modifier) {
+fun VoiceEdge(level: Float, modifier: Modifier = Modifier, active: Boolean = true) {
     if (!active) return
     val reduced = LocalReducedMotion.current
     val strength by animateFloatAsState(if (reduced) .35f else voiceEdgeStrength(level), tween(120), label = "voice-edge-level")

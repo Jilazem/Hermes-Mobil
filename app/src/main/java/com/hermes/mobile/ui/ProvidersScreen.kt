@@ -44,8 +44,8 @@ import com.hermes.mobile.ui.theme.HermesColors
 @Composable
 internal fun ProvidersScreen(
     providers: List<ModelProvider>,
-    onLoad: () -> Unit = {},
     modifier: Modifier = Modifier,
+    onLoad: () -> Unit = {},
 ) {
     var query by remember { mutableStateOf("") }
     val hub = remember(providers, query) { ProviderHubLogic.build(providers, query) }

@@ -113,7 +113,7 @@ fun JarvisScreen(
             }
         }
     }
-    VoiceEdge(level, phase != JarvisLoopLogic.Phase.Off)
+    VoiceEdge(level, active = phase != JarvisLoopLogic.Phase.Off)
     }
 }
 

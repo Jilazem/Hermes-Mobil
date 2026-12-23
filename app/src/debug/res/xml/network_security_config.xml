@@ -12,8 +12,8 @@
   https://'e yükseltir. ws:// de aynı adresten türetildiği için aynı kurala
   tabidir. Kullanıcı CA'sına güvenilmez — yalnız sistem sertifikaları.
 -->
-<network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

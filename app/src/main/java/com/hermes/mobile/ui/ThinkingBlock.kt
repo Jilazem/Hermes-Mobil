@@ -44,8 +44,8 @@ import com.hermes.mobile.liveThinkingTail
 fun ThinkingBlock(
     text: String,
     live: Boolean,
-    stateKey: Any? = null,
     modifier: Modifier = Modifier,
+    stateKey: Any? = null,
     defaultExpanded: Boolean = false,
     showFullLiveText: Boolean = false,
 ) {
