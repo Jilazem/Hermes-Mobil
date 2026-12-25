@@ -45,3 +45,6 @@ app/libs/mola-aauto.aar
 
 # Private local continuation notes, never release documentation
 KALDIGIM-YER-*.md
+
+# Yerel sunucu adresleri (ev ağı, uzak adres) — asla commit edilmez
+hermes-local.properties

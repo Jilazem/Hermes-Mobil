@@ -18,10 +18,18 @@ android {
         versionCode = 74
         versionName = "9.4.0"
         vectorDrawables { useSupportLibrary = true }
+        // Ev ağı / uzak sunucu adresleri repoya yazılmaz. Yerel derlemede proje kökündeki
+        // hermes-local.properties (git'e girmez) ya da ~/.gradle/gradle.properties'ten gelir.
+        val hermesLocal = java.util.Properties().apply {
+            val f = rootProject.file("hermes-local.properties")
+            if (f.exists()) f.inputStream().use { load(it) }
+        }
+        fun hermesDefault(key: String): String =
+            (hermesLocal.getProperty(key) ?: providers.gradleProperty(key).getOrElse("")).trim().replace("\"", "")
+        buildConfigField("String", "DEFAULT_LAN_URL", "\"${hermesDefault("hermesDefaultLanUrl")}\"")
+        buildConfigField("String", "DEFAULT_REMOTE_URL", "\"${hermesDefault("hermesDefaultRemoteUrl")}\"")
+        buildConfigField("String", "DEFAULT_LOCAL_LLM_URL", "\"${hermesDefault("hermesDefaultLocalLlmUrl")}\"")
         // Proof screens can only be launched externally in an explicit local test build.
-        // Ev ağı / uzak sunucu adresi repoya yazılmaz; yerel ~/.gradle/gradle.properties'ten gelir.
-        buildConfigField("String", "DEFAULT_LAN_URL", "\"${providers.gradleProperty("hermesDefaultLanUrl").getOrElse("")}\"")
-        buildConfigField("String", "DEFAULT_REMOTE_URL", "\"${providers.gradleProperty("hermesDefaultRemoteUrl").getOrElse("")}\"")
         manifestPlaceholders["hermesProofExported"] = providers.gradleProperty("hermesProofScreens").getOrElse("false")
 
         // ABI seçimi aşağıdaki `splits.abi` bloğunda (arm64 telefon, x86_64 emülatör);
