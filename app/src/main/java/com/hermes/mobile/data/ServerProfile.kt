@@ -18,7 +18,7 @@ private fun String.toWs(): String = this
 data class ServerProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
-    /** Örn. "http://192.168.140.20:9150" — sondaki eğik çizgi olmadan. */
+    /** Örn. "http://192.168.1.20:9150" — sondaki eğik çizgi olmadan. */
     val baseUrl: String,
     /** HERMES_DASHBOARD_SESSION_TOKEN (token modu). */
     val token: String,
@@ -72,7 +72,7 @@ data class ServerProfile(
             val base = activeUrl ?: normalizedUrl
             val uri = runCatching { java.net.URI(base) }.getOrNull()
             val scheme = if (isHttps) "https" else (uri?.scheme?.takeIf { it.isNotBlank() } ?: "http")
-            val host = uri?.host?.takeIf(String::isNotBlank) ?: "192.168.1.101"
+            val host = uri?.host?.takeIf(String::isNotBlank) ?: "192.168.1.100"
             return "$scheme://$host:9120/#/"
         }
 
@@ -88,7 +88,7 @@ data class ServerProfile(
             val base = activeUrl ?: normalizedUrl
             val uri = runCatching { java.net.URI(base) }.getOrNull()
             val scheme = if (isHttps) "https" else (uri?.scheme?.takeIf { it.isNotBlank() } ?: "http")
-            val host = uri?.host?.takeIf(String::isNotBlank) ?: "192.168.1.101"
+            val host = uri?.host?.takeIf(String::isNotBlank) ?: "192.168.1.100"
             val port=if(isPrivateHost(host)) (uri?.port?.takeIf{it>0 && it!=9120} ?: 9150) else (uri?.port ?: -1)
             val path=uri?.path.orEmpty().trimEnd('/')
             return java.net.URI(scheme,null,host,port,path,null,null).toString().trimEnd('/')+"/#/"

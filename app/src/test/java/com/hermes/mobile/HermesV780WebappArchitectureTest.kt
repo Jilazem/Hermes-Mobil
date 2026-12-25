@@ -55,15 +55,15 @@ class HermesV780WebappArchitectureTest {
     fun testServerProfilePortArchitecture() {
         val profile = ServerProfile(
             name = "Mac Mini Yerel",
-            baseUrl = "http://192.168.1.101:9120",
+            baseUrl = "http://192.168.1.100:9120",
             token = "test-token-123",
         )
 
         // Dashboard portu 9120 olmalı (Caddy gateway ters vekili)
-        assertEquals("http://192.168.1.101:9120/#/", profile.webDashboardUrl)
+        assertEquals("http://192.168.1.100:9120/#/", profile.webDashboardUrl)
 
         // Webapp portu 9150 olmalı (Hermes Gateway doğrudan dinleyicisi)
-        assertEquals("http://192.168.1.101:9150/#/", profile.webappUrl)
+        assertEquals("http://192.168.1.100:9150/#/", profile.webappUrl)
     }
 
     @Test

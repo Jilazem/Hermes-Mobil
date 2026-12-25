@@ -65,7 +65,7 @@ internal fun effectiveDurationSeconds(agent: SubagentActivity, nowEpochSec: Doub
 }
 
 /**
- * Yeni Hermes WebUI (http://192.168.1.101:9120/#/) Görev Hattı ile uyumlu
+ * Yeni Hermes WebUI (http://192.168.1.100:9120/#/) Görev Hattı ile uyumlu
  * tek satırlık şık görev özeti:
  * `[Durum] · #ID (Uzman) · [Model] · İş Adı — Plan Özeti · [Süre · Araç · Token]`
  */

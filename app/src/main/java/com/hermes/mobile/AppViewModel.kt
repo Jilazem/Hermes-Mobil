@@ -272,14 +272,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun seedDefaultProfileIfEmpty() {
         if (store.list().isNotEmpty()) return
-        // Bu Mac: LAN Caddy :9150, dışarıda Keenetic 443 (ham :9150 WAN'da kapalı).
-        // LAN yoksa aday listesi uzak adrese düşer.
+        // Ev ağı ve uzak adres koda yazılmaz: yerel derlemede ~/.gradle/gradle.properties
+        // içindeki hermesDefaultLanUrl / hermesDefaultRemoteUrl ile gelir. İkisi de boşsa
+        // hazır profil açılmaz; kullanıcı QR okutarak veya elle ekler.
+        val lan = BuildConfig.DEFAULT_LAN_URL.trim()
+        val remote = BuildConfig.DEFAULT_REMOTE_URL.trim()
+        if (lan.isEmpty() && remote.isEmpty()) return
         val server = ServerProfile(
             name = "Hermes Mac",
-            baseUrl = "http://192.168.1.101:9150",
-            remoteUrl = "https://hermes.winterfell07.keenetic.pro",
+            baseUrl = lan.ifEmpty { remote },
+            remoteUrl = remote,
             token = "",
-            note = "Ev ağı 9150; dışarıda Keenetic. Token Ayarlar → Bağlantı'dan girilir.",
+            note = "Token Ayarlar → Bağlantı'dan girilir.",
         )
         store.upsert(server)
         store.setActiveId(server.id)

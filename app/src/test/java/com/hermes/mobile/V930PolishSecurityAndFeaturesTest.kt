@@ -175,12 +175,12 @@ class V930PolishSecurityAndFeaturesTest {
     @Test
     fun qrPairingUriJsonPipeBase64VeHataDurumlariDogrulanir() {
         val uriRes = QrPairingLogic.parse(
-            "hermes://pair?url=http%3A%2F%2F192.168.1.101%3A9120&token=tok_secret_99&name=Mac+Mini&remote=https%3A%2F%2Fhermes.example.com",
+            "hermes://pair?url=http%3A%2F%2F192.168.1.100%3A9120&token=tok_secret_99&name=Mac+Mini&remote=https%3A%2F%2Fhermes.example.com",
         )
         assertTrue(uriRes is QrParseResult.Ok)
         val p1 = (uriRes as QrParseResult.Ok).payload
         assertEquals("Mac Mini", p1.name)
-        assertEquals("http://192.168.1.101:9120", p1.baseUrl)
+        assertEquals("http://192.168.1.100:9120", p1.baseUrl)
         assertEquals("tok_secret_99", p1.token)
         assertEquals("https://hermes.example.com", p1.remoteUrl)
 
@@ -193,9 +193,9 @@ class V930PolishSecurityAndFeaturesTest {
         assertEquals("http://10.0.0.5:9120", p2.baseUrl)
         assertEquals("abc1••••6789", QrPairingLogic.maskToken(p2.token))
 
-        val pipeRes = QrPairingLogic.parse("http://192.168.1.101:9120|my_tok_42")
+        val pipeRes = QrPairingLogic.parse("http://192.168.1.100:9120|my_tok_42")
         assertTrue(pipeRes is QrParseResult.Ok)
-        assertEquals("Hermes (192.168.1.101)", (pipeRes as QrParseResult.Ok).payload.name)
+        assertEquals("Hermes (192.168.1.100)", (pipeRes as QrParseResult.Ok).payload.name)
 
         val rawB64 = Base64.getEncoder().encodeToString(
             """{"url":"https://mac.local:9120","token":"b64tok"}""".toByteArray(StandardCharsets.UTF_8),
@@ -207,8 +207,8 @@ class V930PolishSecurityAndFeaturesTest {
         // Geçersiz girdiler reddedilir
         assertTrue(QrPairingLogic.parse("") is QrParseResult.Error)
         assertTrue(QrPairingLogic.parse("javascript://alert(1)|tok") is QrParseResult.Error)
-        assertTrue(QrPairingLogic.parse("hermes://pair?url=http://192.168.1.101:9120") is QrParseResult.Error)
-        assertTrue(QrPairingLogic.parse("http://192.168.1.101:9120|bad\ntoken") is QrParseResult.Error)
+        assertTrue(QrPairingLogic.parse("hermes://pair?url=http://192.168.1.100:9120") is QrParseResult.Error)
+        assertTrue(QrPairingLogic.parse("http://192.168.1.100:9120|bad\ntoken") is QrParseResult.Error)
     }
 
     @Test

@@ -19,6 +19,9 @@ android {
         versionName = "9.4.0"
         vectorDrawables { useSupportLibrary = true }
         // Proof screens can only be launched externally in an explicit local test build.
+        // Ev ağı / uzak sunucu adresi repoya yazılmaz; yerel ~/.gradle/gradle.properties'ten gelir.
+        buildConfigField("String", "DEFAULT_LAN_URL", "\"${providers.gradleProperty("hermesDefaultLanUrl").getOrElse("")}\"")
+        buildConfigField("String", "DEFAULT_REMOTE_URL", "\"${providers.gradleProperty("hermesDefaultRemoteUrl").getOrElse("")}\"")
         manifestPlaceholders["hermesProofExported"] = providers.gradleProperty("hermesProofScreens").getOrElse("false")
 
         // ABI seçimi aşağıdaki `splits.abi` bloğunda (arm64 telefon, x86_64 emülatör);

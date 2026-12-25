@@ -40,7 +40,7 @@ import kotlin.math.abs
  *
  * Telefon doğrudan Google'a değil, **sunucudaki röleye** bağlanır. İki yol var
  * ve ikisi de `ServerProfile.effectiveRelayUrl` tarafından türetiliyor:
- * ev ağında `ws://192.168.140.20:9170/live` (doğrudan), dışarıdan
+ * ev ağında `ws://192.168.1.20:9170/live` (doğrudan), dışarıdan
  * `wss://<alan-adi>/live-relay/live` (Hermes'in ters vekilinde bir
  * yol; ayrı port yönlendirmesi gerekmiyor). Kimlik `Authorization: Bearer`
  * başlığında taşınır (iş #1021 B2) — token URL'ye yazılmaz. Google API anahtarı

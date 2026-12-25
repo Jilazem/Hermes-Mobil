@@ -309,12 +309,12 @@ class HermesV781StabilityTest {
         // 1. Standart LAN HTTP Profili (Dashboard: 9120, Webapp: 9150)
         val lanProfile = ServerProfile(
             name = "Ev LAN",
-            baseUrl = "http://192.168.1.101:9150",
+            baseUrl = "http://192.168.1.100:9150",
             token = "secret123",
         )
-        assertEquals("http://192.168.1.101:9120/#/", lanProfile.webDashboardUrl)
-        assertEquals("http://192.168.1.101:9150/#/", lanProfile.webappUrl)
-        assertEquals("ws://192.168.1.101:9150", lanProfile.wsBase)
+        assertEquals("http://192.168.1.100:9120/#/", lanProfile.webDashboardUrl)
+        assertEquals("http://192.168.1.100:9150/#/", lanProfile.webappUrl)
+        assertEquals("ws://192.168.1.100:9150", lanProfile.wsBase)
 
         // 2. Güvenli Harici TLS Profili (HTTPS şeması asla HTTP'ye düşürülmez!)
         val tlsProfile = ServerProfile(

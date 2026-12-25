@@ -102,7 +102,7 @@ data class AppSettings(
      * Yerel LLM adresi (tur-21) — yerel düğüm varsayılanı; ağ değişirse buradan
      * düzeltilir. Boşsa yerel seçenek "adres girilmedi" hatası verir.
      */
-    val localLlmUrl: String = "http://192.168.140.20:8888",
+    val localLlmUrl: String = "http://192.168.1.20:8888",
     /** Yerel model adı (registry boşlukları için elle düzeltme kapısı). */
     val localLlmModel: String = "",
     /**

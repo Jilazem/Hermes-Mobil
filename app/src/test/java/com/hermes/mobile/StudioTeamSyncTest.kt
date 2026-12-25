@@ -26,9 +26,9 @@ class StudioTeamSyncTest {
         assertTrue(paths.all{it.startsWith("/api/studio/teams")})
     }
     @Test fun correctedAddressInvalidatesConnectionButNameDoesNot(){
-        val old=ServerProfile(id="test",name="Old",baseUrl="https://192.168.1.101:9150",remoteUrl="https://example.org",token="unit")
+        val old=ServerProfile(id="test",name="Old",baseUrl="https://192.168.1.100:9150",remoteUrl="https://example.org",token="unit")
         assertFalse(serverConnectionChanged(old,old.copy(name="New")))
-        assertTrue(serverConnectionChanged(old,old.copy(baseUrl="http://192.168.1.101:9120")))
+        assertTrue(serverConnectionChanged(old,old.copy(baseUrl="http://192.168.1.100:9120")))
         assertTrue(serverConnectionChanged(old,old.copy(token="changed")))
     }
     @Test(expected=IllegalStateException::class) fun duplicateMembershipIsRejected(){
