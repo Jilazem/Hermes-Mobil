@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -20,7 +22,7 @@ android {
         vectorDrawables { useSupportLibrary = true }
         // Ev ağı / uzak sunucu adresleri repoya yazılmaz. Yerel derlemede proje kökündeki
         // hermes-local.properties (git'e girmez) ya da ~/.gradle/gradle.properties'ten gelir.
-        val hermesLocal = java.util.Properties().apply {
+        val hermesLocal = Properties().apply {
             val f = rootProject.file("hermes-local.properties")
             if (f.exists()) f.inputStream().use { load(it) }
         }
