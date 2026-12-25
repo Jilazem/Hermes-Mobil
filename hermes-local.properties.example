@@ -1,0 +1,5 @@
+# Bu dosyayı hermes-local.properties adıyla kopyala ve kendi adreslerini yaz.
+# hermes-local.properties git'e girmez (.gitignore).
+hermesDefaultLanUrl=http://<ev-agi-adresi>:9150
+hermesDefaultRemoteUrl=https://<uzak-adres>
+hermesDefaultLocalLlmUrl=http://<yerel-model-dugumu>:8888

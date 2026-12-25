@@ -12,9 +12,9 @@ import java.util.Base64
  * QR kod / eşleştirme bağlantısı çözümleyici (v9.3.0 — saf Kotlin, birim testli).
  *
  * Desteklenen biçimler:
- * 1. `hermes://pair?url=http://192.168.1.101:9120&token=...&name=Mac+Mini&remote=https://...`
- * 2. JSON: `{"name":"Mac Mini","url":"http://192.168.1.101:9120","token":"...","remoteUrl":"https://..."}`
- * 3. Kısa hat: `http://192.168.1.101:9120|<token>|<ad>|<uzak-adres>`
+ * 1. `hermes://pair?url=http://192.168.1.100:9120&token=...&name=Mac+Mini&remote=https://...`
+ * 2. JSON: `{"name":"Mac Mini","url":"http://192.168.1.100:9120","token":"...","remoteUrl":"https://..."}`
+ * 3. Kısa hat: `http://192.168.1.100:9120|<token>|<ad>|<uzak-adres>`
  * 4. Base64 sarmalı: `hermes-qr:<base64(json veya uri)>`
  */
 data class QrPairingPayload(

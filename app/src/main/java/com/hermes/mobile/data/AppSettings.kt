@@ -102,7 +102,7 @@ data class AppSettings(
      * Yerel LLM adresi (tur-21) — yerel düğüm varsayılanı; ağ değişirse buradan
      * düzeltilir. Boşsa yerel seçenek "adres girilmedi" hatası verir.
      */
-    val localLlmUrl: String = "http://192.168.140.20:8888",
+    val localLlmUrl: String = com.hermes.mobile.BuildConfig.DEFAULT_LOCAL_LLM_URL,
     /** Yerel model adı (registry boşlukları için elle düzeltme kapısı). */
     val localLlmModel: String = "",
     /**

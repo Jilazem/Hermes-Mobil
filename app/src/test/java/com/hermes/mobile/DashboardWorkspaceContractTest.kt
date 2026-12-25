@@ -76,7 +76,7 @@ class DashboardWorkspaceContractTest {
     }
 
     @Test fun changingLanAddressDoesNotResetTheConversationFence() {
-        val profile = ServerProfile(id="same-account",name="t",baseUrl="http://192.168.1.101:9150",token="unit-secret")
+        val profile = ServerProfile(id="same-account",name="t",baseUrl="http://192.168.1.100:9150",token="unit-secret")
         assertEquals(dashboardWorkspaceScope(profile), dashboardWorkspaceScope(profile.copy(baseUrl="https://example.org")))
         assertNotEquals(dashboardWorkspaceScope(profile), dashboardWorkspaceScope(profile.copy(token="another-secret")))
     }

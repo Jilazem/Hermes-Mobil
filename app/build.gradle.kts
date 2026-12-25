@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -18,6 +20,17 @@ android {
         versionCode = 74
         versionName = "9.4.0"
         vectorDrawables { useSupportLibrary = true }
+        // Ev ağı / uzak sunucu adresleri repoya yazılmaz. Yerel derlemede proje kökündeki
+        // hermes-local.properties (git'e girmez) ya da ~/.gradle/gradle.properties'ten gelir.
+        val hermesLocal = Properties().apply {
+            val f = rootProject.file("hermes-local.properties")
+            if (f.exists()) f.inputStream().use { load(it) }
+        }
+        fun hermesDefault(key: String): String =
+            (hermesLocal.getProperty(key) ?: providers.gradleProperty(key).getOrElse("")).trim().replace("\"", "")
+        buildConfigField("String", "DEFAULT_LAN_URL", "\"${hermesDefault("hermesDefaultLanUrl")}\"")
+        buildConfigField("String", "DEFAULT_REMOTE_URL", "\"${hermesDefault("hermesDefaultRemoteUrl")}\"")
+        buildConfigField("String", "DEFAULT_LOCAL_LLM_URL", "\"${hermesDefault("hermesDefaultLocalLlmUrl")}\"")
         // Proof screens can only be launched externally in an explicit local test build.
         manifestPlaceholders["hermesProofExported"] = providers.gradleProperty("hermesProofScreens").getOrElse("false")
 
