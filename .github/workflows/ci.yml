@@ -21,7 +21,7 @@ jobs:
       - uses: android-actions/setup-android@v3
       - name: Run Python backend tests
         run: |
-          python -m pip install --upgrade pip pytest anyio
-          python -m pytest backend/bot_framework/tests -q
+          python -m pip install --upgrade pip pytest anyio "websockets>=14,<17"
+          python -m pytest backend relay -q
       - name: Run Android unit tests
-        run: ./gradlew :app:testDebugUnitTest --console=plain
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --console=plain

@@ -27,7 +27,8 @@ class MolaParkV73Test {
         val intent=Intent(Intent.ACTION_MAIN).addCategory("android.intent.category.CAR_LAUNCHER").setPackage(app.packageName)
         val activities=app.packageManager.queryIntentActivities(intent,android.content.pm.PackageManager.GET_META_DATA)
         val names=activities.map { it.activityInfo.name }
-        assertTrue(names.any { it.endsWith(".MainActivity") })
+        assertTrue(names.any { it.endsWith(".CarEntryActivity") })
+        assertFalse("telefon ekranı araç listesinde olmamalı", names.any { it.endsWith(".MainActivity") })
         assertTrue(names.any { it.endsWith(".YouTubeAlias") })
         activities.forEach { assertFalse(it.activityInfo.metaData?.getBoolean("distractionOptimized",false) ?: false) }
     }

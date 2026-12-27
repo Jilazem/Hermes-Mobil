@@ -93,11 +93,10 @@ object ApprovalCenter {
         )
         synchronized(this) {
             val current = _entries.value
-            if (promptId != null && current.any {
-                    it.promptId == promptId && it.decision == ApprovalDecision.Pending
-                }
-            ) {
-                return current.first { it.promptId == promptId && it.decision == ApprovalDecision.Pending }
+            if (promptId != null) {
+                // Aynı kimlik bekliyorsa ya da az önce yanıtlandıysa ikinci kart açılmaz
+                // (sunucu listesi cevabı birkaç saniye geç yansıtabilir).
+                current.firstOrNull { it.promptId == promptId }?.let { return it }
             }
             _entries.value = current + entry
         }
@@ -187,6 +186,41 @@ object ApprovalCenter {
             it.copy(decision = ApprovalDecision.SettledElsewhere)
         } != null
 
+    /** Sohbet kimliği → başlık; başka sohbetten gelen onay kartı adını buradan alır. */
+    @Volatile
+    var sessionTitles: Map<String, String> = emptyMap()
+
+    fun titleFor(sessionId: String?): String =
+        sessionId?.let { sessionTitles[it] }?.takeIf { it.isNotBlank() } ?: "Sohbet"
+
+    /**
+     * Sunucudaki güncel bekleyen listesiyle eşitler: [sessionId] oturumunda artık
+     * beklemeyen kartlar kapanır. Yeni gelen kart [graceMs] boyunca korunur, çünkü
+     * liste olaydan önce okunmuş olabilir. Kapanan kart kimliklerini döndürür.
+     */
+    fun reconcile(
+        sessionId: String,
+        livePromptIds: Set<String>,
+        nowMs: Long,
+        graceMs: Long = 10_000L,
+    ): List<String> = synchronized(this) {
+        val closed = _entries.value.filter {
+            it.sessionId == sessionId && it.decision == ApprovalDecision.Pending &&
+                it.promptId != null && it.promptId !in livePromptIds && nowMs - it.createdAt >= graceMs
+        }.map { it.id }.toSet()
+        if (closed.isNotEmpty()) {
+            _entries.value = _entries.value.map {
+                if (it.id in closed) it.copy(decision = ApprovalDecision.SettledElsewhere) else it
+            }
+        }
+        closed.toList()
+    }
+
+    /** Cevap sunucuya ulaştı ama istek zaten kapanmıştı: kart "başka kanaldan" olur. */
+    fun markSettledElsewhere(id: String) {
+        update(id) { it.copy(decision = ApprovalDecision.SettledElsewhere) }
+    }
+
     private fun update(id: String, change: (ApprovalEntry) -> ApprovalEntry?): ApprovalEntry? =
         updateMatching({ it.id == id }, change)
 
@@ -232,6 +266,8 @@ object ApprovalCenter {
     fun slashCommand(approve: Boolean, reason: String = ""): String = when {
         approve -> "/approve"
         reason.isBlank() -> "/deny"
+        // "/deny all …" bekleyen HER ŞEYİ reddeder; sebep bu kelimeyle başlayamaz.
+        reason.trim().substringBefore(' ').equals("all", ignoreCase = true) -> "/deny Sebep: ${reason.trim()}"
         else -> "/deny ${reason.trim()}"
     }
 }

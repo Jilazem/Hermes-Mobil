@@ -126,6 +126,7 @@ fun HomeFeedScreen(
     onRefresh: () -> Unit,
     onOpenServers: () -> Unit,
     onTogglePin: (DrawerRow) -> Unit,
+    onToggleFollow: (DrawerRow) -> Unit = {},
     onArchive: (DrawerRow) -> Unit,
     onCzip: (DrawerRow) -> Unit,
     onRename: (DrawerRow, String) -> Unit = { _, _ -> },
@@ -155,9 +156,19 @@ fun HomeFeedScreen(
     onStopSession: (DrawerRow) -> Unit = {},
     onAssignSessionsToProject: (sessionIds: List<String>, projectId: String?) -> Unit = { _, _ -> },
     telemetryOf: (DrawerRow) -> com.hermes.mobile.data.SessionTelemetrySnapshot? = { null },
+    /** 4. aşama: alt çubuktaki Projeler sekmesi duvarı bu görünüme getirir. */
+    requestedViewMode: HomeViewMode? = null,
+    onViewModeChange: (HomeViewMode) -> Unit = {},
+    /** Açılış ekranının tepesindeki canlı botlar; arama ve süzgeç açıkken gizlenir. */
+    botStrip: (@Composable () -> Unit)? = null,
 ) {
-    var viewMode by rememberSaveable { mutableStateOf(HomeViewMode.Cards) }
+    var viewMode by rememberSaveable { mutableStateOf(requestedViewMode ?: HomeViewMode.Cards) }
+    androidx.compose.runtime.LaunchedEffect(requestedViewMode) {
+        if (requestedViewMode != null && viewMode != requestedViewMode) viewMode = requestedViewMode
+    }
+    androidx.compose.runtime.LaunchedEffect(viewMode) { onViewModeChange(viewMode) }
     var filter by rememberSaveable { mutableStateOf(HomeFilter.All) }
+    var chatFilter by rememberSaveable { mutableStateOf(ChatListFilter.All) }
     var unassignedOnly by rememberSaveable { mutableStateOf(false) }
     var bulkMode by rememberSaveable { mutableStateOf(false) }
     var selectedBulkIds by remember { mutableStateOf(setOf<String>()) }
@@ -213,7 +224,25 @@ fun HomeFeedScreen(
             query = query,
             cwdOf = cwdOf,
             busyOf = busyOf,
+            telemetryOf = telemetryOf,
         )
+    }
+    val trackedSessions = remember(rows, projects, sessionProjectMap, selectedDomain, selectedProjectId, query, branchRecords) {
+        buildTrackedSessions(
+            rows = rows,
+            projects = projects,
+            sessionProjectMap = sessionProjectMap,
+            selectedDomain = selectedDomain,
+            selectedProjectId = selectedProjectId,
+            query = query,
+            cwdOf = cwdOf,
+            busyOf = busyOf,
+        )
+    }
+    val trackedTotalCount = projectBoard.trackedProjects.size + trackedSessions.size
+    val untrackSession: (DrawerRow) -> Unit = { target ->
+        if (target.pinned) onTogglePin(target)
+        if (target.followed) onToggleFollow(target)
     }
 
     val baseFeed = remember(rows, filter, query, showSystemAndSubagents) { homeFeed(rows, filter, query, sourceOf, showSystemAndSubagents) }
@@ -245,9 +274,11 @@ fun HomeFeedScreen(
     val filteredEvents = remember(liveEvents, filter, query) { chatOnlyLiveEvents(filterLiveEvents(liveEvents, filter, query)).asReversed() }
     val cardsListState = rememberLazyListState()
     val streamListState = rememberLazyListState()
+    val trackedListState = rememberLazyListState()
     val projectsListState = rememberLazyListState()
     val activeListState = when (viewMode) {
         HomeViewMode.Stream -> streamListState
+        HomeViewMode.Tracked -> trackedListState
         HomeViewMode.Projects -> projectsListState
         HomeViewMode.Cards -> cardsListState
     }
@@ -385,11 +416,12 @@ fun HomeFeedScreen(
             )
         }
 
-        // ── Tek satırlık sade görünüm seçici: Oturumlar | Canlı | Projeler ──
+        // ── Tek satırlık sade 4'lü görünüm seçici: Oturumlar | Canlı | Takipte | Projeler ──
         HomeSegmentedTabBar(
             viewMode = viewMode,
             activeNowCount = overviewStats.activeNowCount,
-            projectCount = overviewStats.totalProjectsCount,
+            trackedProjectCount = trackedTotalCount,
+            otherProjectCount = projectBoard.otherProjects.size,
             onSelect = { targetMode ->
                 viewMode = targetMode
                 if (targetMode != HomeViewMode.Cards) unassignedOnly = false
@@ -456,15 +488,62 @@ fun HomeFeedScreen(
                         )
                     }
 
+                    viewMode == HomeViewMode.Tracked -> {
+                        CleanProjectsDirectoryView(
+                            board = projectBoard,
+                            listState = trackedListState,
+                            projectsSyncing = projectsSyncing,
+                            trackedOnly = true,
+                            trackedSessions = trackedSessions,
+                            projects = projects,
+                            sessionProjectMap = sessionProjectMap,
+                            projectNameById = projectNameById,
+                            cwdOf = cwdOf,
+                            busyOf = busyOf,
+                            speedOf = speedOf,
+                            messageCountOf = messageCountOf,
+                            telemetryOf = telemetryOf,
+                            onTogglePinProject = onTogglePinProject,
+                            onUntrackSession = untrackSession,
+                            onSwitchToAllProjects = { viewMode = HomeViewMode.Projects },
+                            onOpenUnassignedList = {
+                                onSelectDomain(PROJECT_DOMAIN_ALL)
+                                onSelectProject(null)
+                                filter = HomeFilter.All
+                                unassignedOnly = true
+                                viewMode = HomeViewMode.Cards
+                            },
+                            onOpenProjectFilter = { proj ->
+                                onSelectDomain(proj.domain)
+                                onSelectProject(proj.id)
+                                unassignedOnly = false
+                                viewMode = HomeViewMode.Cards
+                            },
+                            onStartProjectChat = onStartProjectChat,
+                            onEditProject = onRequestEditProject,
+                            onCreateProject = {
+                                val targetDomain = if (selectedDomain == PROJECT_DOMAIN_ALL) "Yazılım" else selectedDomain
+                                onRequestCreateProject(targetDomain, null)
+                            },
+                            onCreateSubProject = { parent -> onRequestCreateProject(parent.domain, parent) },
+                            onSyncProjects = onSyncProjects,
+                            onOpenRow = onOpen,
+                            onLongPressRow = { r -> actionSheetRow = r },
+                        )
+                    }
+
                     viewMode == HomeViewMode.Projects -> {
                         CleanProjectsDirectoryView(
                             board = projectBoard,
                             listState = projectsListState,
                             projectsSyncing = projectsSyncing,
+                            trackedOnly = false,
                             busyOf = busyOf,
                             speedOf = speedOf,
                             messageCountOf = messageCountOf,
                             telemetryOf = telemetryOf,
+                            onTogglePinProject = onTogglePinProject,
+                            onSwitchToAllProjects = { viewMode = HomeViewMode.Projects },
                             onOpenUnassignedList = {
                                 onSelectDomain(PROJECT_DOMAIN_ALL)
                                 onSelectProject(null)
@@ -492,21 +571,29 @@ fun HomeFeedScreen(
                     }
 
                     else -> {
+                        // Varsayılan Oturumlar akışında sabitlenen/takip edilen oturumlar Takipte sekmesine taşınır;
+                        // arama, proje filtresi veya özel durum filtresinde tümü yine görünür kalır.
+                        // Yeni arayüz Faz 1: tek sohbet listesi. Sabit/takip edilenler artık ayrı
+                        // şeritte değil, listede kalır (sabitler üstte); durum çipleri tek kuraldan süzer.
+                        val stateOf = ChatRowStates.resolver
+                        val chatCounts = remember(feed, stateOf) { chatListCounts(feed, stateOf) }
+                        val mainFeed = remember(feed, chatFilter, stateOf) { chatListRows(feed, chatFilter, stateOf) }
                         LazyColumn(
                             state = cardsListState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
                         ) {
-                            if (liveCommandDeck.activeNow.isNotEmpty() && !unassignedOnly && query.isBlank()) {
-                                item(key = "home-live-compact-strip") {
-                                    LiveActivityCompactStrip(
-                                        activeRows = liveCommandDeck.activeNow,
-                                        onOpenLiveTab = { viewMode = HomeViewMode.Stream },
-                                        telemetryOf = telemetryOf,
-                                    )
-                                }
+                            if (botStrip != null && query.isBlank() && !hasActiveFilter) {
+                                item(key = "home-bot-strip") { botStrip() }
                             }
-                            items(feed, key = { "home-${it.key}" }) { row ->
+                            item(key = "home-chat-filter-chips") {
+                                ChatFilterChipRow(
+                                    selected = chatFilter,
+                                    counts = chatCounts,
+                                    onSelect = { chatFilter = it },
+                                )
+                            }
+                            items(mainFeed, key = { "home-${it.key}" }) { row ->
                                 val assignedProjectName = ProjectRepository.badgeLabelForSession(
                                     sessionKeys = listOf(row.dbId, row.liveId, row.key),
                                     sessionCwd = cwdOf(row),
@@ -532,7 +619,7 @@ fun HomeFeedScreen(
                                     onLongPressMenu = { actionSheetRow = row },
                                 )
                             }
-                            if (!loading && feed.isEmpty()) {
+                            if (!loading && mainFeed.isEmpty()) {
                                 item(key = "empty") {
                                     when {
                                         connection is ConnectionState.Error && rows.isEmpty() -> EmptyState(
@@ -562,10 +649,11 @@ fun HomeFeedScreen(
                                                 "No sessions here yet. Start one below.",
                                             ),
                                             modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                            actionLabel = if (filter != HomeFilter.All || unassignedOnly || selectedProjectId != null || selectedDomain != PROJECT_DOMAIN_ALL) {
+                                            actionLabel = if (chatFilter != ChatListFilter.All || filter != HomeFilter.All || unassignedOnly || selectedProjectId != null || selectedDomain != PROJECT_DOMAIN_ALL) {
                                                 S.t2("Filtreleri Temizle", "Clear Filters")
                                             } else null,
-                                            onAction = if (filter != HomeFilter.All || unassignedOnly || selectedProjectId != null || selectedDomain != PROJECT_DOMAIN_ALL) ({
+                                            onAction = if (chatFilter != ChatListFilter.All || filter != HomeFilter.All || unassignedOnly || selectedProjectId != null || selectedDomain != PROJECT_DOMAIN_ALL) ({
+                                                chatFilter = ChatListFilter.All
                                                 unassignedOnly = false
                                                 filter = HomeFilter.All
                                                 onSelectDomain(PROJECT_DOMAIN_ALL)
@@ -653,6 +741,7 @@ fun HomeFeedScreen(
                 onSelectAllVisible = {
                     val visibleIds = when (viewMode) {
                         HomeViewMode.Stream -> (liveCommandDeck.activeNow + liveCommandDeck.recentFocus).map(::canonicalRowSessionId)
+                        HomeViewMode.Tracked -> (projectBoard.trackedProjects.flatMap { it.sessions } + trackedSessions).map(::canonicalRowSessionId).distinct()
                         HomeViewMode.Projects -> projectBoard.unassignedSessions.map(::canonicalRowSessionId)
                         HomeViewMode.Cards -> feed.map(::canonicalRowSessionId)
                     }
@@ -715,7 +804,10 @@ fun HomeFeedScreen(
             onBranch = { branchDialogRow = target },
             onAssignProject = { assignDialogTarget = listOf(sid) to displayLabel(target.title) },
             onAutoName = { onAutoName(target) },
-            onTogglePin = { onTogglePin(target) },
+            onTogglePin = {
+                if (target.pinned || target.followed) untrackSession(target)
+                else onTogglePin(target)
+            },
             onRename = { renameDialogRow = target },
             onCzip = { onCzip(target) },
             onArchive = { onArchive(target) },
@@ -736,8 +828,13 @@ fun HomeFeedScreen(
             bulkMode = bulkMode,
             projectsSyncing = projectsSyncing,
             onSelectFilter = { chosen ->
-                filter = chosen
-                viewMode = HomeViewMode.Cards
+                if (chosen == HomeFilter.Pinned) {
+                    filter = HomeFilter.All
+                    viewMode = HomeViewMode.Tracked
+                } else {
+                    filter = chosen
+                    viewMode = HomeViewMode.Cards
+                }
             },
             onSelectUnassigned = { only ->
                 unassignedOnly = only
@@ -1335,7 +1432,7 @@ fun CzipBanner(
 }
 
 
-enum class HomeViewMode { Stream, Projects, Cards }
+enum class HomeViewMode { Stream, Tracked, Projects, Cards }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

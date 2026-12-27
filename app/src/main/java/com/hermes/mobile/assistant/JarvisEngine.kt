@@ -330,7 +330,15 @@ class JarvisEngine(
         }
 
         // Telefon komutu: sunucuya gitmeden, anında.
-        PhoneIntent.parse(heard)?.let { act ->
+        val phone = com.hermes.mobile.data.PhoneCommandGate.resolve("jarvis", heard)
+        val askFirst = (phone as? com.hermes.mobile.data.PhoneCommandGate.Result.Ask)?.let { it.question + " Göndermek için \"evet gönder\" de." }
+            ?: (phone as? com.hermes.mobile.data.PhoneCommandGate.Result.Dropped)?.message
+        if (askFirst != null) {
+            _state.update { it.copy(answer = askFirst) }
+            speakOnce(askFirst) { afterSpeaking() }
+            return
+        }
+        (phone as? com.hermes.mobile.data.PhoneCommandGate.Result.Run)?.action?.let { act ->
             turn = scope.launch {
                 val out = withContext(Dispatchers.IO) {
                     try { kotlinx.coroutines.runInterruptible { tools.execute(act.tool, act.toJson()) } }

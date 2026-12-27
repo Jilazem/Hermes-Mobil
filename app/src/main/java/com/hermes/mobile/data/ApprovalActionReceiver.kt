@@ -16,6 +16,8 @@ object ApprovalActionLogic {
     const val ACTION_DENY = "com.hermes.mobile.ACTION_APPROVAL_DENY"
     const val EXTRA_ENTRY_ID = "hermes_approval_entry_id"
     const val EXTRA_SESSION_ID = "hermes_approval_session_id"
+    /** Sunucudaki istek kimliği: uygulama yeniden başlasa da doğru komut yanıtlanır. */
+    const val EXTRA_PROMPT_ID = "hermes_approval_prompt_id"
 
     data class ParsedAction(
         val entryId: String,
@@ -42,7 +44,7 @@ object ApprovalActionLogic {
 
 /**
  * Uygulama arka plandayken bildirim üzerindeki "✓ Onayla" / "✕ Reddet" tuşlarını
- * uygulamayı açmadan doğrudan aktif [GatewayLink] bağlantısına (`/approve` / `/deny`) iletir.
+ * uygulamayı açmadan doğrudan aktif [GatewayLink] bağlantısına, isteğin kimliğiyle iletir.
  * Bağlantı kopuksa veya iletim başarısızsa kararı [ApprovalCenter.reopen] ile geri açar
  * — hiçbir onay kararı sessizce kaybolmaz.
  */
@@ -67,13 +69,15 @@ class ApprovalActionReceiver : BroadcastReceiver() {
             return
         }
 
+        val promptId = ApprovalCenter.entries.value.firstOrNull { it.id == parsed.entryId }?.promptId
+            ?: intent.getStringExtra(ApprovalActionLogic.EXTRA_PROMPT_ID)?.takeIf { it.isNotBlank() }
         val pending = goAsync()
         val appContext = context.applicationContext ?: context
         receiverScope.launch {
             try {
-                val cmd = ApprovalCenter.slashCommand(parsed.approve)
-                runCatching { gw.slashExec(parsed.sessionId, cmd) }
-                    .onSuccess {
+                runCatching { gw.respondApproval(parsed.sessionId, promptId, parsed.approve) }
+                    .onSuccess { outcome ->
+                        if (outcome == ApprovalOutcome.AlreadyClosed) ApprovalCenter.markSettledElsewhere(parsed.entryId)
                         Notifier.cancelApproval(appContext, parsed.entryId)
                         DiagLog.i("approval", "bildirimden yanıtlandı · id=${parsed.entryId} · approve=${parsed.approve}")
                     }

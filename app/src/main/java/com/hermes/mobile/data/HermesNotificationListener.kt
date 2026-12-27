@@ -29,6 +29,12 @@ class HermesNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         bagli = true
         instance = this
+        com.hermes.mobile.data.bots.rules.RuleRuntime.onConnected(applicationContext, runCatching { activeNotifications?.toList() }.getOrNull().orEmpty())
+    }
+
+    /** Yalnız kullanıcının açtığı kurallar bakar; kural yoksa bildirim hiç okunmaz. */
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (sbn != null) com.hermes.mobile.data.bots.rules.RuleRuntime.onNotification(applicationContext, sbn)
     }
 
     override fun onListenerDisconnected() {
@@ -87,6 +93,8 @@ class HermesNotificationListener : NotificationListenerService() {
                         ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim()
                     if (baslik.isNullOrBlank() && metin.isNullOrBlank()) return@mapNotNull null
                     val uygulama = appLabel(context, sbn.packageName)
+                    // Kod, parola ve banka bildirimi özete girmez.
+                    if (com.hermes.mobile.data.bots.rules.RuleRuntime.secret.check(baslik.orEmpty(), "${baslik.orEmpty()} ${metin.orEmpty()}", sbn.packageName, uygulama) != null) return@mapNotNull null
                     val govde = listOfNotNull(
                         baslik?.takeIf { it.isNotBlank() },
                         metin?.takeIf { it.isNotBlank() },

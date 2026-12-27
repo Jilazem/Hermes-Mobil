@@ -39,7 +39,9 @@ class FeedRepository(
         dao = HermesDatabase.get(context).feedDao(),
         stateFile = File(context.applicationContext.filesDir, "feed-state.json"),
         xConfigStore = XFeedConfigStore(context),
-    )
+    ) {
+        FeedDecisionStore.init(context)
+    }
 
     data class RefreshResult(
         val fetchedItems: Int = 0,
@@ -130,6 +132,7 @@ class FeedRepository(
                     endpoint = aiEndpoint,
                     authToken = profile?.token,
                     overrideText = fxEntity?.summary,
+                    examples = FeedDecisionStore.examplesPrompt(),
                 )
             } else null
             if (triage != null) analyzedCount++
@@ -189,7 +192,7 @@ class FeedRepository(
             sourceUrl = item.sourceUrl,
             publishedAtMs = item.publishedAtMs,
         )
-        val triage = xAnalyzer.analyzePost(post, endpoint, profile?.token)
+        val triage = xAnalyzer.analyzePost(post, endpoint, profile?.token, examples = FeedDecisionStore.examplesPrompt())
             ?: return@withContext Result.failure(IllegalStateException("Model inceleme yanıtı çözümlenemedi."))
         val updated = FeedItemEntity(
             id = item.id,
@@ -211,6 +214,24 @@ class FeedRepository(
         )
         dao.upsertFreshItems(listOf(updated))
         Result.success(updated.toCardItem())
+    }
+
+    /**
+     * Gece işi: modele ulaşılamadığı için incelenmeden kalan X kartlarını sırayla inceler.
+     * Model hiç yoksa (Mac ve Spark kapalı) 0 döner; kartlar bir sonraki gece yeniden denenir.
+     */
+    suspend fun analyzePendingX(profile: ServerProfile?, limit: Int = 30): Int = withContext(Dispatchers.IO) {
+        val pending = dao.listBySource("x")
+            .map { it.toCardItem() }
+            .filter { !it.dismissed && it.aiTriage == null }
+            .take(limit)
+        if (pending.isEmpty()) return@withContext 0
+        if (xAnalyzer.discoverEndpoint(profile) == null) return@withContext 0
+        var done = 0
+        for (item in pending) {
+            if (analyzeExistingCard(item, profile).isSuccess) done++
+        }
+        done
     }
 
     /** Kullanıcının talebiyle kalıcı "incelendi" defterini sıfırlar (geçmişi baştan taramak için). */

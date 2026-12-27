@@ -128,13 +128,13 @@ class HermesV64AuditAndAutoTest {
         val profile = ServerProfile(
             id = "p1",
             name = "Ev",
-            baseUrl = "http://192.168.1.101:9150",
+            baseUrl = "http://192.168.1.100:9150",
             remoteUrl = "https://hermes.example.com",
             token = "tok",
         )
         val candidates = PhoneBridgeService.bridgeCandidates(profile)
-        assertTrue(candidates.any { it == "ws://192.168.1.101:9120/phone-bridge/phone" })
-        assertTrue(candidates.any { it == "ws://192.168.1.101:9180/phone" })
+        assertTrue(candidates.any { it == "ws://192.168.1.100:9120/phone-bridge/phone" })
+        assertTrue(candidates.any { it == "ws://192.168.1.100:9180/phone" })
         assertTrue(candidates.any { it == "wss://hermes.example.com/phone-bridge/phone" })
 
         assertTrue(PhoneBridgeService.isTerminalBridgeHttpCode(401))

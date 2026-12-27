@@ -58,17 +58,19 @@ object MessageInbox {
             .extractMessagingStyleFromNotification(n)
         val title = (style?.conversationTitle ?: ex.getCharSequence(Notification.EXTRA_TITLE))
             ?.toString()?.trim().orEmpty()
+        // Kod, parola ve banka satırları hiçbir okuyucuya (asistan, bot, araç) ulaşmaz.
+        fun open(text: String) = com.hermes.mobile.data.bots.rules.RuleRuntime.secret.check(title, text, sbn.packageName) == null
         val lines = style?.messages.orEmpty()
             .mapNotNull { m ->
                 val text = m.text?.toString()?.trim().orEmpty()
-                if (text.isEmpty()) null
+                if (text.isEmpty() || !open(text)) null
                 else m.person?.name?.toString()?.let { "$it: $text" } ?: text
             }
             .ifEmpty {
-                listOfNotNull(
+                if (!style?.messages.isNullOrEmpty()) emptyList() else listOfNotNull(
                     (ex.getCharSequence(Notification.EXTRA_BIG_TEXT)
                         ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim()
-                        ?.takeIf { it.isNotEmpty() },
+                        ?.takeIf { it.isNotEmpty() && open(it) },
                 )
             }
         if (title.isEmpty() && lines.isEmpty()) return null
@@ -142,6 +144,20 @@ object MessageInbox {
                     "Sent to ${m.item.app} · ${m.item.chat}: \"$text\""))
             }
         }
+    }
+
+    /**
+     * Kural yanıtı: yalnız olayın geldiği bildirime, sohbet adı hâlâ aynıysa. Tahminle başka
+     * sohbete geçilmez; bildirim kapandıysa false döner.
+     */
+    fun replyToKey(context: Context, key: String, chat: String, text: String): Boolean {
+        if (key.isBlank() || chat.isBlank() || text.isBlank() || AgentKillSwitch.isTripped) return false
+        val sbn = HermesNotificationListener.activeOrNull()?.firstOrNull { it.key == key } ?: return false
+        val style = androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(sbn.notification)
+        val title = (style?.conversationTitle ?: sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE))?.toString()?.trim().orEmpty()
+        if (title != chat) return false
+        val action = sbn.notification.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true } ?: return false
+        return runCatching { send(context, action, text) }.isSuccess
     }
 
     private fun send(context: Context, action: Notification.Action, text: String) {

@@ -168,8 +168,8 @@ class V931EndToEndAuditFixesTest {
             .addInterceptor { chain ->
                 val req = chain.request()
                 attemptedHosts += req.url.host
-                if (req.url.host == "192.168.1.101") {
-                    throw IOException("Failed to connect to /192.168.1.101:9120")
+                if (req.url.host == "192.168.1.100") {
+                    throw IOException("Failed to connect to /192.168.1.100:9120")
                 }
                 Response.Builder()
                     .request(req)
@@ -184,8 +184,8 @@ class V931EndToEndAuditFixesTest {
         val profile = ServerProfile(
             id = "p-failover-upload",
             name = "Hermes",
-            baseUrl = "http://192.168.1.101:9120",
-            remoteUrl = "https://hermes.winterfell07.keenetic.pro",
+            baseUrl = "http://192.168.1.100:9120",
+            remoteUrl = "https://hermes.example.com",
             token = "tok",
         )
         ServerProfile.forget(profile.id)
@@ -194,7 +194,7 @@ class V931EndToEndAuditFixesTest {
 
         val uploaded = client.uploadManagedFileDetailed(sample, "rapor.pdf")
         assertEquals("/Users/gokhanuzman/.hermes/mobile_uploads/rapor.pdf", uploaded.absolutePath)
-        assertTrue("hermes.winterfell07.keenetic.pro" in attemptedHosts)
+        assertTrue("hermes.example.com" in attemptedHosts)
     }
 
     @Test

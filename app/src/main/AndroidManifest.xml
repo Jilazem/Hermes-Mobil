@@ -94,12 +94,12 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.HermesMobile">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-                <category android:name="android.intent.category.CAR_LAUNCHER" />
             </intent-filter>
             <!-- DİJİTAL ASİSTAN FİLTRESİ BURADA DEĞİL: asistan listesinde
                  "Hermes Asistan" adıyla görünmesi için aşağıdaki
@@ -117,6 +117,15 @@
                  akışı zaten MainActivity'e taşıyor, buradaki filtre gereksiz. -->
         </activity>
         <activity android:name=".HermesWebAppActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <!-- Araç simgesi: telefondaki tek kopyayı araç ekranına taşımamak için ayrı giriş. -->
+        <activity android:name=".car.CarEntryActivity" android:exported="true"
+            android:label="@string/app_name" android:noHistory="true" android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.carentry">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.CAR_LAUNCHER" />
+            </intent-filter>
+        </activity>
         <activity android:name=".car.ParkedMolaActivity" android:exported="false"
             android:label="Hermes Mola Park" android:resizeableActivity="true"
             android:launchMode="singleTask" android:taskAffinity="${applicationId}.parked" />
@@ -315,6 +324,26 @@
             </intent-filter>
         </service>
 
+        <!-- Hızlı Ayarlar döşemesi: ekrandaki metni al. Yalnız basınca, bir kez okur. -->
+        <service
+            android:name=".data.ScreenTextTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_hermes"
+            android:label="@string/tile_screen_text"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Bot kuralları: saat, bildirim düğmeleri ve yerel modelin yanıtını bekleyen iş. -->
+        <receiver android:name=".data.bots.rules.RuleAlarmReceiver" android:exported="false" />
+        <receiver android:name=".data.bots.rules.RuleActionReceiver" android:exported="false" />
+        <service
+            android:name=".data.bots.rules.RuleJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Car App Library: real vehicles require supported trusted test distribution.
              Android Auto's unknown-sources exception does not cover templated apps. -->
         <meta-data
@@ -431,6 +460,28 @@
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
+        <!-- Akış gece işi: şarjda + ev Wi-Fi'ında X kayıtlarını çeker ve inceler. -->
+        <service
+            android:name=".data.NightFeedJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- 5. aşama: sabah özeti (varsayılan kapalı, Ben ekranından açılır). -->
+        <service
+            android:name=".data.MorningBriefJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- 5. aşama: ana ekran widget'ı (senden bekleyen / okunmamış sayısı). -->
+        <receiver
+            android:name=".widget.AttentionWidget"
+            android:exported="false"
+            android:label="Hermes Bugün">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_attention_info" />
+        </receiver>
         <service android:name=".data.MacroMonitorService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User enabled local device-event automation with visible stop notification" />
         </service>

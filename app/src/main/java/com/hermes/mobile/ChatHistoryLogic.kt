@@ -15,7 +15,8 @@ internal fun restoreChatHistory(
             when {
                 m.isUser && !m.content.isNullOrBlank() && visibleUserMessage(m.content) ->
                     add(ChatItem.User(nextKey("u"), withSentPhotos(sentPhotos(m.content),
-                        com.hermes.mobile.data.VoiceSpecialistLogic.displayPrompt(m.content)), m.timestamp))
+                        com.hermes.mobile.data.bots.PhoneBotLogic2.displayPrompt(
+                            com.hermes.mobile.data.VoiceSpecialistLogic.displayPrompt(m.content))), m.timestamp))
                 m.isAssistant -> {
                     m.reasoning?.takeIf { it.isNotBlank() }?.let { add(ChatItem.Thinking(nextKey("r"), it)) }
                     m.content?.takeIf { it.isNotBlank() }?.let { add(ChatItem.Assistant(nextKey("a"), it, ts = m.timestamp)) }

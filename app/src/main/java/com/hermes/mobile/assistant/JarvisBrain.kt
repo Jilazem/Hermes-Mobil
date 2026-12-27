@@ -55,7 +55,14 @@ class JarvisBrain(private val context: Context, private val scope: CoroutineScop
     suspend fun ask(question: String, sink: Sink, forceHermes: Boolean = false): String {
         // CarVoiceSession also calls this brain directly. Known phone commands must run
         // on the device, even with forceHermes or an unavailable server.
-        com.hermes.mobile.data.PhoneIntent.parse(question)?.let { intent ->
+        val phone = com.hermes.mobile.data.PhoneCommandGate.resolve("brain", question)
+        val askFirst = (phone as? com.hermes.mobile.data.PhoneCommandGate.Result.Ask)?.let { it.question + " Göndermek için \"evet gönder\" de." }
+            ?: (phone as? com.hermes.mobile.data.PhoneCommandGate.Result.Dropped)?.message
+        if (askFirst != null) {
+            sink.onDelta(askFirst)
+            return askFirst
+        }
+        (phone as? com.hermes.mobile.data.PhoneCommandGate.Result.Run)?.action?.let { intent ->
             sink.onTool(intent.tool)
             val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 kotlinx.coroutines.runInterruptible {
@@ -122,8 +129,10 @@ class JarvisBrain(private val context: Context, private val scope: CoroutineScop
             val pref = s.modelsByServer[profile.id] ?: s.lastModel.takeIf { s.modelsByServer.isEmpty() }.orEmpty()
             val parts = pref.split("|", limit = 2)
             if (parts.size == 2) {
-                val result = client.slashExec(sid, "/model ${parts[1]} --provider ${parts[0]}")
-                check(com.hermes.mobile.data.modelSwitchAccepted(result)) { "Kayıtlı model seçilemedi" }
+                // Seçilemezse soru yine sorulur: Hermes'in varsayılan modeli yanıtlar.
+                try { client.switchSessionModel(sid, provider = parts[0], model = parts[1]) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { com.hermes.mobile.data.DiagLog.w("jarvis", "kayıtlı model seçilemedi: ${e.message?.take(120)}") }
             }
         }
         sessionId = sid

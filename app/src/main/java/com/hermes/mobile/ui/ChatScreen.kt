@@ -402,7 +402,7 @@ fun ChatScreen(
             .distinctUntilChanged()
             .collect {
                 if (!openingHandled || !shouldPinToBottom(userPinnedBottom, listState.isScrollInProgress, currentRows.isEmpty())) return@collect
-                listState.scrollToItem(currentRows.lastIndex)
+                listState.scrollToItem(currentRows.lastIndex, LAST_ROW_END)
             }
     }
 
@@ -413,10 +413,9 @@ fun ChatScreen(
     val streamSig = remember(state.items) { streamSignature(state.items) }
     LaunchedEffect(messageScope, streamSig, fullChatFlow, openingHandled) {
         if (!openingHandled || state.historyLoading || rows.isEmpty() || !followBottom) return@LaunchedEffect
-        // Son BALON satırına yasla (sondaki sabit Spacer'a değil): balon üst
-        // kenere oturur, ilk satırı header altında kalmaz; akışta alt satır
-        // her zaman görünür.
-        listState.scrollToItem(rows.lastIndex)
+        // Son balonun SONUNA yasla. Başına yaslamak ekrandan uzun yanıtta akan
+        // satırları ekranın altında bırakıyordu.
+        listState.scrollToItem(rows.lastIndex, LAST_ROW_END)
     }
 
     // Opening is one transaction: restore first, then enable follow/read tracking.
@@ -783,7 +782,7 @@ fun ChatScreen(
                         .padding(end = 14.dp, bottom = 10.dp),
                     onClick = {
                         scrollScope.launch {
-                            listState.animateScrollToItem(rows.lastIndex)
+                            listState.animateScrollToItem(rows.lastIndex, LAST_ROW_END)
                         }
                     },
                 )
@@ -1132,6 +1131,13 @@ private fun ChatHeader(
                 Icons.Default.Menu,
                 contentDescription = S.t2("Oturumlar", "Sessions"),
                 tint = HermesColors.TextMuted,
+            )
+        }
+        com.hermes.mobile.ui.bots.LocalChatBotLook.current?.let { (palette, wing) ->
+            com.hermes.mobile.ui.bots.BotOrb(
+                palette, wing, Modifier.size(44.dp),
+                if (state.agentBusy) com.hermes.mobile.ui.bots.OrbState.Thinking else com.hermes.mobile.ui.bots.OrbState.Idle,
+                calm = true,
             )
         }
         Column(
@@ -2400,7 +2406,7 @@ private fun OutboxQueueStrip(
     onRetry: () -> Unit,
     onClear: () -> Unit,
 ) {
-    val preview = items.firstOrNull()?.text.orEmpty().replace('\n', ' ').trim()
+    val preview = items.firstOrNull()?.displayText.orEmpty().replace('\n', ' ').trim()
     Surface(
         color = HermesColors.Busy.copy(alpha = 0.12f),
         shape = RoundedCornerShape(10.dp),
@@ -2460,3 +2466,6 @@ private fun OutboxQueueStrip(
         }
     }
 }
+
+/** Son satırın en altı: liste kendi sonunu aşmaz, büyük değer "sona kadar" demektir. */
+private const val LAST_ROW_END = 1_000_000

@@ -241,7 +241,7 @@ fun ApprovalsScreen(
 
 /** Bekleyen onay kartı — ne istiyor, hangi araç, hangi argüman + karar düğmeleri. */
 @Composable
-private fun PendingCard(
+internal fun PendingCard(
     entry: ApprovalEntry,
     onAnswer: (sessionId: String?, key: String, approve: Boolean, reason: String) -> Unit,
 ) {

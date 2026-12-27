@@ -44,7 +44,7 @@ class ChannelTokenHeaderTest {
 
     @Test
     fun `gateway ws - token sorguda ve baslikta`() {
-        val profile = ServerProfile(name = "t", baseUrl = "http://192.168.140.20:9150", token = gizli)
+        val profile = ServerProfile(name = "t", baseUrl = "http://192.168.1.20:9150", token = gizli)
         val req = GatewayWsClient(profile).openRequest()
         // Sunucu WS upgrade'inde tokeni YALNIZCA ?token= sorgusundan okur
         // (web_server_chat.py `_ws_auth_ok`); sorgu yoksa el sıkışma 403.
@@ -107,7 +107,7 @@ class ChannelTokenHeaderTest {
     @Test
     fun `live relay - token baslikta url temiz`() {
         val c = LiveVoiceClient(
-            relayBase = "ws://192.168.140.20:9170",
+            relayBase = "ws://192.168.1.20:9170",
             hermesToken = gizli,
             liveModel = "gemini-2.5-flash",
         )
@@ -168,7 +168,7 @@ class ChannelTokenHeaderTest {
     @Test
     fun `dosya indirme - token baslikta url temiz yol kodlanmis`() {
         val req = ServerFileDownload.request(
-            "http://192.168.140.20:9150/", gizli, "/media/user/EX/R/rapor ozet.pdf",
+            "http://192.168.1.20:9150/", gizli, "/media/user/EX/R/rapor ozet.pdf",
         )
         assertEquals("Bearer $gizli", req.header("Authorization"))
         val url = req.url.toString()
@@ -177,7 +177,7 @@ class ChannelTokenHeaderTest {
         // Yol tam kodlanmalı — boşluk ve eğik çizgi dahil.
         assertTrue("yol tam kodlanmamış: $url", url.contains("path=%2Fmedia%2Fuser%2FEX%2FR%2Frapor+ozet.pdf"))
         // FileLinks.downloadUrl de artsık token taşımıyor.
-        val uiUrl = downloadUrl("http://192.168.140.20:9150", "/media/user/EX/R/x.md")
+        val uiUrl = downloadUrl("http://192.168.1.20:9150", "/media/user/EX/R/x.md")
         assertFalse("UI URL'sinde token var: $uiUrl", uiUrl.contains("token"))
     }
 

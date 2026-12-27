@@ -61,14 +61,14 @@ class EveningSessionRegressionTest {
     }
 
     @Test fun customHttpsEntryKeepsConfiguredLanRecoveryAvailable() {
-        val profile=ServerProfile(name="Test",baseUrl="http://192.168.1.101:9120",token="",webappUrlConfig="https://example.com")
+        val profile=ServerProfile(name="Test",baseUrl="http://192.168.1.100:9120",token="",webappUrlConfig="https://example.com")
         assertTrue(webCandidates(profile).any{webOrigin(it)=="https://example.com:443"})
-        assertTrue(webCandidates(profile).any{webOrigin(it)=="http://192.168.1.101:9150"})
+        assertTrue(webCandidates(profile).any{webOrigin(it)=="http://192.168.1.100:9150"})
     }
 
     @Test fun backCannotReturnToAFailedConnectionOrAuthenticationHistory() {
-        val entries=listOf("http://192.168.1.101:9150/#/","https://example.com/#/")
-        assertFalse(webCanReturnTo("https://example.com/#/","http://192.168.1.101:9150/#/",entries))
+        val entries=listOf("http://192.168.1.100:9150/#/","https://example.com/#/")
+        assertFalse(webCanReturnTo("https://example.com/#/","http://192.168.1.100:9150/#/",entries))
         assertFalse(webCanReturnTo("https://example.com/login","https://example.com/#/",entries))
         assertFalse(webCanReturnTo(null,"https://example.com/#/",entries))
         assertTrue(webCanReturnTo("https://example.com/#/","https://example.com/#/local-0123456789abcdef",entries))

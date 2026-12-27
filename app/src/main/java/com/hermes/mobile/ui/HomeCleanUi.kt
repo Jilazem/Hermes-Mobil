@@ -170,13 +170,13 @@ internal fun HomeCleanHeaderBar(
                 onClick = onOpenFilters,
                 shape = CircleShape,
                 color = if (hasActiveFilter) HermesColors.Midground.copy(alpha = 0.18f) else HermesColors.SurfaceCard,
-                modifier = Modifier
-                    .size(40.dp)
-                    .border(
-                        1.dp,
-                        if (hasActiveFilter) HermesColors.Midground.copy(alpha = 0.65f) else HermesColors.Border,
-                        CircleShape,
-                    ),
+                // Çerçeve Surface'ın kendi kenarlığı: modifier ile 40dp verilince dokunma
+                // alanı (48dp) çerçevenin dışına taşıp çift halka gibi görünüyordu.
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (hasActiveFilter) HermesColors.Midground.copy(alpha = 0.65f) else HermesColors.Border,
+                ),
+                modifier = Modifier.size(44.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -204,13 +204,11 @@ internal fun HomeCleanHeaderBar(
             onClick = onToggleSearch,
             shape = CircleShape,
             color = if (searching) HermesColors.Midground.copy(alpha = 0.18f) else HermesColors.SurfaceCard,
-            modifier = Modifier
-                .size(40.dp)
-                .border(
-                    1.dp,
-                    if (searching) HermesColors.Midground.copy(alpha = 0.65f) else HermesColors.Border,
-                    CircleShape,
-                ),
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                if (searching) HermesColors.Midground.copy(alpha = 0.65f) else HermesColors.Border,
+            ),
+            modifier = Modifier.size(44.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -225,14 +223,15 @@ internal fun HomeCleanHeaderBar(
 }
 
 /**
- * Tek satırlık ferah 3 bölmeli görünüm seçici: `Oturumlar` | `Canlı` | `Projeler`.
- * Önceki 2 katlı proje şeridi + 7 düğmeli mod çubuğunun yerini alır.
+ * Tek satırlık ferah 4 bölmeli görünüm seçici:
+ * `Oturumlar` | `Canlı` | `Takipte` (sabitlenen/takip edilen projeler) | `Projeler` (diğerleri).
  */
 @Composable
 internal fun HomeSegmentedTabBar(
     viewMode: HomeViewMode,
     activeNowCount: Int,
-    projectCount: Int,
+    trackedProjectCount: Int,
+    otherProjectCount: Int,
     onSelect: (HomeViewMode) -> Unit,
 ) {
     Row(
@@ -261,7 +260,15 @@ internal fun HomeSegmentedTabBar(
             onClick = { onSelect(HomeViewMode.Stream) },
         )
         SegmentedPillItem(
-            label = if (projectCount > 0) S.t2("Projeler ($projectCount)", "Projects ($projectCount)")
+            label = if (trackedProjectCount > 0) S.t2("Takipte ($trackedProjectCount)", "Tracked ($trackedProjectCount)")
+            else S.t2("Takipte", "Tracked"),
+            selected = viewMode == HomeViewMode.Tracked,
+            liveDot = false,
+            modifier = Modifier.weight(1f),
+            onClick = { onSelect(HomeViewMode.Tracked) },
+        )
+        SegmentedPillItem(
+            label = if (otherProjectCount > 0) S.t2("Projeler ($otherProjectCount)", "Projects ($otherProjectCount)")
             else S.t2("Projeler", "Projects"),
             selected = viewMode == HomeViewMode.Projects,
             liveDot = false,
@@ -363,10 +370,9 @@ internal fun ActiveFilterBadgeStrip(
                 onClick = onToggleBulkMode,
                 shape = RoundedCornerShape(14.dp),
                 color = if (bulkMode) HermesColors.Midground else HermesColors.SurfaceDim,
-                modifier = Modifier.border(
+                border = androidx.compose.foundation.BorderStroke(
                     1.dp,
                     if (bulkMode) HermesColors.Midground else HermesColors.Border,
-                    RoundedCornerShape(14.dp),
                 ),
             ) {
                 Text(
@@ -391,7 +397,7 @@ private fun DismissibleFilterChip(label: String, onDismiss: () -> Unit) {
         onClick = onDismiss,
         shape = RoundedCornerShape(14.dp),
         color = HermesColors.Midground.copy(alpha = 0.16f),
-        modifier = Modifier.border(1.dp, HermesColors.Midground.copy(alpha = 0.45f), RoundedCornerShape(14.dp)),
+        border = androidx.compose.foundation.BorderStroke(1.dp, HermesColors.Midground.copy(alpha = 0.45f)),
     ) {
         Row(
             Modifier.padding(start = 10.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
@@ -427,15 +433,21 @@ internal fun LiveActivityCompactStrip(
 ) {
     if (activeRows.isEmpty()) return
     val en = S.lang == Lang.EN
-    val firstRow = activeRows.first()
+    // Senden yanıt bekleyen oturum çalışmıyor; ayrı sayılır.
+    val waiting = activeRows.count { it.liveSession?.isWaiting == true }
+    val running = activeRows.filterNot { it.liveSession?.isWaiting == true }
+    val firstRow = running.firstOrNull() ?: activeRows.first()
     val firstTitle = displayLabel(firstRow.title)
     val firstOp = SessionTelemetryFormat.activeOperationText(telemetryOf(firstRow), busy = true, en = en)
-    val summary = if (activeRows.size == 1) {
+    val waitingNote = if (waiting == 0) "" else S.t2(" · $waiting sohbet seni bekliyor", " · $waiting waiting for you")
+    val summary = if (running.isEmpty()) {
+        S.t2("$waiting sohbet seni bekliyor · $firstTitle", "$waiting waiting for you · $firstTitle")
+    } else if (running.size == 1) {
         val opSuffix = if (!firstOp.isNullOrBlank()) " · $firstOp" else ""
-        S.t2("Çalışıyor: $firstTitle$opSuffix", "Running: $firstTitle$opSuffix")
+        S.t2("Çalışıyor: $firstTitle$opSuffix$waitingNote", "Running: $firstTitle$opSuffix$waitingNote")
     } else {
         val opSuffix = if (!firstOp.isNullOrBlank()) " · $firstOp" else ""
-        S.t2("${activeRows.size} işlem çalışıyor · $firstTitle$opSuffix", "${activeRows.size} active · $firstTitle$opSuffix")
+        S.t2("${running.size} işlem çalışıyor · $firstTitle$opSuffix$waitingNote", "${running.size} active · $firstTitle$opSuffix$waitingNote")
     }
 
     Surface(
@@ -470,6 +482,68 @@ internal fun LiveActivityCompactStrip(
             Text(
                 text = S.t2("Canlı ›", "Live ›"),
                 color = HermesColors.Online,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+/**
+ * `Oturumlar` sekmesinde sabitlenmiş / takibe alınmış proje veya oturum varsa
+ * tek satırlık şık yönlendirici şerit; dokununca doğrudan `Takipte` sekmesine gider.
+ */
+@Composable
+internal fun TrackedCompactStrip(
+    trackedProjectsCount: Int,
+    trackedSessionsCount: Int,
+    onOpenTrackedTab: () -> Unit,
+) {
+    val total = trackedProjectsCount + trackedSessionsCount
+    if (total <= 0) return
+    val summary = when {
+        trackedProjectsCount > 0 && trackedSessionsCount > 0 ->
+            S.t2(
+                "$trackedProjectsCount proje · $trackedSessionsCount oturum takipte",
+                "$trackedProjectsCount projects · $trackedSessionsCount sessions tracked",
+            )
+        trackedProjectsCount > 0 ->
+            S.t2("$trackedProjectsCount sabitlenen proje takipte", "$trackedProjectsCount pinned projects tracked")
+        else ->
+            S.t2("$trackedSessionsCount sabitlenen oturum takipte", "$trackedSessionsCount pinned sessions tracked")
+    }
+    Surface(
+        onClick = onOpenTrackedTab,
+        shape = RoundedCornerShape(12.dp),
+        color = HermesColors.Midground.copy(alpha = 0.09f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .border(1.dp, HermesColors.Midground.copy(alpha = 0.3f), RoundedCornerShape(12.dp)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.PushPin,
+                contentDescription = null,
+                tint = HermesColors.Midground,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = summary,
+                color = HermesColors.TextPrimary,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = S.t2("Takipte ›", "Tracked ›"),
+                color = HermesColors.Midground,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -522,6 +596,15 @@ internal fun CleanSessionRow(
     val telemetryMetaText = remember(telemetry, en) {
         SessionTelemetryFormat.rowCompactMeta(telemetry, en = en)
     }
+    val modelLabel = remember(row.model, row.liveSession?.model) {
+        AgyModelDisplay.formatModelName(row.model.ifBlank { row.liveSession?.model })
+    }
+    val combinedMetaText = remember(modelLabel, telemetryMetaText) {
+        listOfNotNull(
+            modelLabel.takeIf { it.isNotBlank() }?.let { "🤖 $it" },
+            telemetryMetaText?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+    }
     val timeText = remember(row.epochSeconds, en) { compactTimeAgo(row.epochSeconds, en) }
     val avatarGlyph = remember(titleText, projectName) {
         val base = (projectName?.takeIf { it.isNotBlank() } ?: titleText)
@@ -531,7 +614,8 @@ internal fun CleanSessionRow(
             ?: "H"
         base
     }
-    val isWaiting = !busy && row.dot == "yellow"
+    val chatState = ChatRowStates.resolver(row)
+    val isWaiting = !busy && (row.dot == "yellow" || chatState.needsYou)
 
     Column(
         modifier = Modifier
@@ -622,7 +706,7 @@ internal fun CleanSessionRow(
                     text = titleText,
                     color = HermesColors.TextPrimary,
                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = if (chatState.unread) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -645,9 +729,9 @@ internal fun CleanSessionRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (!telemetryMetaText.isNullOrBlank()) {
+                if (combinedMetaText.isNotBlank()) {
                     Text(
-                        text = telemetryMetaText,
+                        text = combinedMetaText,
                         color = HermesColors.TextFaint,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         maxLines = 1,
@@ -686,7 +770,7 @@ internal fun CleanSessionRow(
                         )
                     } else if (isWaiting) {
                         Text(
-                            text = S.t2("bekliyor", "waiting"),
+                            text = if (chatState.needsYou) S.t2("senden bekliyor", "needs you") else S.t2("bekliyor", "waiting"),
                             color = HermesColors.Busy,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
@@ -694,12 +778,15 @@ internal fun CleanSessionRow(
                     } else if (timeText.isNotEmpty()) {
                         Text(
                             text = timeText,
-                            color = HermesColors.TextFaint,
+                            color = if (chatState.unread) HermesColors.Midground else HermesColors.TextFaint,
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (chatState.unread) FontWeight.SemiBold else FontWeight.Normal,
                         )
                     }
                 }
-                if (messageCount > 0) {
+                if (chatState.unread) {
+                    UnreadCountBadge(chatState.unreadCount)
+                } else if (messageCount > 0) {
                     Text(
                         text = S.t2("$messageCount ileti", "$messageCount msgs"),
                         color = HermesColors.TextFaint,
@@ -990,19 +1077,30 @@ private fun CompactActionPill(label: String, fg: Color, bg: Color, onClick: () -
 }
 
 /**
- * Sadeleştirilmiş `Projeler` dizini:
- * - Dev sarı "Projesiz İşler" duvarı yerine tek satırlık temiz özet şeridi
- * - Açılır/kapanır klasör mantığında proje satırları (varsayılan kompakt; yalnız aktif işi olan açık)
+ * Projeler / Takipte görünümü:
+ * - `trackedOnly = true` (`Takipte` sekmesi): Yalnız sabitlenen / takibe alınan projeler,
+ *   en son değişiklik yapılanlar en üstte, alt detaylarında çalışan modeller ve son işlemlerle.
+ * - `trackedOnly = false` (`Projeler` sekmesi): Sabitlenmemiş diğer projeler (ayrı tutulur) +
+ *   `Diğer / Tümü` geçişi + `Son Değişen / Ad A-Z` sıralaması + Projesiz oturum şeridi.
  */
 @Composable
 internal fun CleanProjectsDirectoryView(
     board: ProjectMissionBoardModel,
     listState: LazyListState,
     projectsSyncing: Boolean,
+    trackedOnly: Boolean = false,
+    trackedSessions: List<DrawerRow> = emptyList(),
+    projects: List<ProjectEntity> = emptyList(),
+    sessionProjectMap: Map<String, String> = emptyMap(),
+    projectNameById: Map<String, String> = emptyMap(),
+    cwdOf: (DrawerRow) -> String? = { null },
     busyOf: (DrawerRow) -> Boolean,
     speedOf: (DrawerRow) -> String?,
     messageCountOf: (DrawerRow) -> Int,
     telemetryOf: (DrawerRow) -> SessionTelemetrySnapshot? = { null },
+    onTogglePinProject: (ProjectEntity) -> Unit = {},
+    onUntrackSession: (DrawerRow) -> Unit = {},
+    onSwitchToAllProjects: () -> Unit = {},
     onOpenUnassignedList: () -> Unit,
     onOpenProjectFilter: (ProjectEntity) -> Unit,
     onStartProjectChat: (ProjectEntity) -> Unit,
@@ -1013,14 +1111,93 @@ internal fun CleanProjectsDirectoryView(
     onOpenRow: (DrawerRow) -> Unit,
     onLongPressRow: (DrawerRow) -> Unit,
 ) {
+    var showAllInProjectsTab by rememberSaveable { mutableStateOf(false) }
+    var sortByName by rememberSaveable(trackedOnly) { mutableStateOf(false) }
+    // Takipte sekmesinde kapsam filtresi: 0 = Tümü, 1 = Projeler, 2 = Oturumlar
+    var trackedScope by rememberSaveable { mutableStateOf(0) }
+    val trackedCards = remember(board) { board.trackedProjects }
+    val otherCards = remember(board) { board.otherProjects }
+    val displayedCards = remember(board, trackedOnly, showAllInProjectsTab, sortByName) {
+        val base = when {
+            trackedOnly -> trackedCards
+            showAllInProjectsTab -> board.projectCards.sortedWith(
+                compareByDescending<ProjectWorkCardModel> { it.activeJobCount > 0 }
+                    .thenByDescending { it.lastActivityEpoch }
+                    .thenBy { it.project.name.lowercase(Locale.ROOT) },
+            )
+            else -> otherCards
+        }
+        if (sortByName) {
+            base.sortedBy { it.project.name.lowercase(Locale.ROOT) }
+        } else {
+            base
+        }
+    }
+    val displayedTrackedSessions = remember(trackedSessions, sortByName) {
+        if (sortByName) {
+            trackedSessions.sortedBy { displayLabel(it.title).lowercase(Locale.ROOT) }
+        } else {
+            trackedSessions
+        }
+    }
+    val showTrackedProjects = !trackedOnly || trackedScope == 0 || trackedScope == 1
+    val showTrackedSessions = trackedOnly && (trackedScope == 0 || trackedScope == 2)
+    val totalTrackedCount = trackedCards.size + displayedTrackedSessions.size
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 1. Tek satırlık sade Projesiz İşler yönlendiricisi
-        if (board.unassignedSessions.isNotEmpty()) {
+        // 0. Üst kontrol şeridi: Takipte kapsam çipleri veya Diğer/Tümü + Sıralama çipleri
+        item(key = if (trackedOnly) "clean-tracked-header" else "clean-projects-controls") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (trackedOnly) {
+                    CompactProjectFilterChip(
+                        label = S.t2("Tümü ($totalTrackedCount)", "All ($totalTrackedCount)"),
+                        selected = trackedScope == 0,
+                        onClick = { trackedScope = 0 },
+                    )
+                    CompactProjectFilterChip(
+                        label = S.t2("Projeler (${trackedCards.size})", "Projects (${trackedCards.size})"),
+                        selected = trackedScope == 1,
+                        onClick = { trackedScope = 1 },
+                    )
+                    CompactProjectFilterChip(
+                        label = S.t2("Oturumlar (${displayedTrackedSessions.size})", "Chats (${displayedTrackedSessions.size})"),
+                        selected = trackedScope == 2,
+                        onClick = { trackedScope = 2 },
+                    )
+                } else {
+                    CompactProjectFilterChip(
+                        label = S.t2("Diğer (${otherCards.size})", "Other (${otherCards.size})"),
+                        selected = !showAllInProjectsTab,
+                        onClick = { showAllInProjectsTab = false },
+                    )
+                    CompactProjectFilterChip(
+                        label = S.t2("Tümü (${board.projectCards.size})", "All (${board.projectCards.size})"),
+                        selected = showAllInProjectsTab,
+                        onClick = { showAllInProjectsTab = true },
+                    )
+                }
+                CompactProjectFilterChip(
+                    label = if (sortByName) S.t2("A–Z", "A–Z") else S.t2("🕒 Son Değişen", "🕒 Recent"),
+                    selected = !sortByName,
+                    onClick = { sortByName = !sortByName },
+                )
+            }
+        }
+
+        // 1. Tek satırlık sade Projesiz İşler yönlendiricisi (yalnız Projeler sekmesinde)
+        if (!trackedOnly && board.unassignedSessions.isNotEmpty()) {
             item(key = "clean-unassigned-strip") {
                 Surface(
                     onClick = onOpenUnassignedList,
@@ -1068,9 +1245,12 @@ internal fun CleanProjectsDirectoryView(
             }
         }
 
-        // 2. Temiz klasör biçimli Proje Kartları
-        if (board.projectCards.isEmpty()) {
-            item(key = "clean-projects-empty") {
+        // 2. Temiz klasör biçimli Proje Kartları + Takipteki Sabit/Takip Edilen Oturumlar
+        val hasVisibleProjects = showTrackedProjects && displayedCards.isNotEmpty()
+        val hasVisibleSessions = showTrackedSessions && displayedTrackedSessions.isNotEmpty()
+
+        if (!hasVisibleProjects && !hasVisibleSessions) {
+            item(key = if (trackedOnly) "clean-tracked-empty" else "clean-projects-empty") {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = HermesColors.SurfaceCard,
@@ -1084,17 +1264,42 @@ internal fun CleanProjectsDirectoryView(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            S.t2("Henüz proje oluşturulmadı.", "No projects yet."),
+                            text = when {
+                                trackedOnly && trackedScope == 1 -> S.t2(
+                                    "Henüz sabitlenen proje yok. Projeler sekmesinden 📌 ile sabitle.",
+                                    "No pinned projects yet. Tap 📌 on any project in Projects.",
+                                )
+                                trackedOnly && trackedScope == 2 -> S.t2(
+                                    "Henüz sabitlenen veya takip edilen oturum yok. Oturuma uzun basıp \"Takibe sabitle\" de.",
+                                    "No pinned or followed sessions yet. Long-press any session to pin it here.",
+                                )
+                                trackedOnly -> S.t2(
+                                    "Sabitlediğin veya takip ettiğin her proje ve oturum burada toplanır. Bir projede 📌 simgesine dokun ya da bir oturuma uzun basıp sabitle.",
+                                    "Every project or session you pin or follow appears here.",
+                                )
+                                !showAllInProjectsTab && trackedCards.isNotEmpty() -> S.t2(
+                                    "Tüm projelerin Takipte sekmesinde sabitli.",
+                                    "All your projects are currently pinned in the Tracked tab.",
+                                )
+                                else -> S.t2("Henüz proje oluşturulmadı.", "No projects yet.")
+                            },
                             color = HermesColors.TextSecondary,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Surface(
-                            onClick = onCreateProject,
+                            onClick = {
+                                if (trackedOnly && board.projectCards.isNotEmpty()) onSwitchToAllProjects()
+                                else onCreateProject()
+                            },
                             shape = RoundedCornerShape(10.dp),
                             color = HermesColors.Midground,
                         ) {
                             Text(
-                                S.t2("+ Yeni Proje", "+ New Project"),
+                                text = if (trackedOnly && board.projectCards.isNotEmpty()) {
+                                    S.t2("Projelerden Sabitle ›", "Pin from Projects ›")
+                                } else {
+                                    S.t2("+ Yeni Proje", "+ New Project")
+                                },
                                 color = HermesColors.OnAccent,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -1105,21 +1310,114 @@ internal fun CleanProjectsDirectoryView(
                 }
             }
         } else {
-            items(board.projectCards, key = { "clean-proj-${it.project.id}" }) { card ->
-                CleanProjectFolderCard(
-                    card = card,
-                    busyOf = busyOf,
-                    speedOf = speedOf,
-                    messageCountOf = messageCountOf,
-                    telemetryOf = telemetryOf,
-                    onOpenAllInProject = { onOpenProjectFilter(card.project) },
-                    onStartProjectChat = { onStartProjectChat(card.project) },
-                    onStartSubProjectChat = onStartProjectChat,
-                    onEditProject = { onEditProject(card.project) },
-                    onCreateSubProject = { onCreateSubProject(card.project) },
-                    onOpenRow = onOpenRow,
-                    onLongPressRow = onLongPressRow,
-                )
+            if (hasVisibleProjects) {
+                if (trackedOnly && hasVisibleSessions) {
+                    item(key = "trk-sec-projects") {
+                        Text(
+                            text = S.t2(
+                                "📌 Takipteki Projeler (${displayedCards.size})",
+                                "📌 Tracked Projects (${displayedCards.size})",
+                            ),
+                            color = HermesColors.Midground,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                items(displayedCards, key = { (if (trackedOnly) "trk-" else "prj-") + it.project.id }) { card ->
+                    CleanProjectFolderCard(
+                        card = card,
+                        defaultExpanded = trackedOnly || card.activeJobCount > 0,
+                        busyOf = busyOf,
+                        speedOf = speedOf,
+                        messageCountOf = messageCountOf,
+                        telemetryOf = telemetryOf,
+                        onTogglePin = { onTogglePinProject(card.project) },
+                        onOpenAllInProject = { onOpenProjectFilter(card.project) },
+                        onStartProjectChat = { onStartProjectChat(card.project) },
+                        onStartSubProjectChat = onStartProjectChat,
+                        onOpenSubProject = { sub -> onOpenProjectFilter(sub) },
+                        onEditProject = { onEditProject(card.project) },
+                        onCreateSubProject = { onCreateSubProject(card.project) },
+                        onOpenRow = onOpenRow,
+                        onLongPressRow = onLongPressRow,
+                    )
+                }
+            }
+
+            if (hasVisibleSessions) {
+                item(key = "trk-sec-sessions") {
+                    Text(
+                        text = S.t2(
+                            "📌 Sabitlenen & Takipteki Oturumlar (${displayedTrackedSessions.size})",
+                            "📌 Pinned & Followed Sessions (${displayedTrackedSessions.size})",
+                        ),
+                        color = HermesColors.Midground,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(
+                            start = 2.dp,
+                            end = 2.dp,
+                            top = if (hasVisibleProjects) 6.dp else 2.dp,
+                            bottom = 2.dp,
+                        ),
+                    )
+                }
+                items(displayedTrackedSessions, key = { "trk-sess-${it.key}" }) { row ->
+                    val assignedProjectName = ProjectRepository.badgeLabelForSession(
+                        sessionKeys = listOf(row.dbId, row.liveId, row.key),
+                        sessionCwd = cwdOf(row),
+                        sessionMap = sessionProjectMap,
+                        projects = projects,
+                        projectNameById = projectNameById,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = HermesColors.SurfaceCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (busyOf(row) || row.working) HermesColors.Online.copy(alpha = 0.45f)
+                                else HermesColors.Midground.copy(alpha = 0.3f),
+                                RoundedCornerShape(13.dp),
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                CleanSessionRow(
+                                    row = row,
+                                    projectName = assignedProjectName,
+                                    messageCount = messageCountOf(row),
+                                    busy = busyOf(row),
+                                    speed = speedOf(row),
+                                    bulkMode = false,
+                                    selected = false,
+                                    showDivider = false,
+                                    telemetry = telemetryOf(row),
+                                    onOpen = { onOpenRow(row) },
+                                    onToggleSelect = {},
+                                    onLongPressMenu = { onLongPressRow(row) },
+                                )
+                            }
+                            IconButton(
+                                onClick = { onUntrackSession(row) },
+                                modifier = Modifier.padding(end = 4.dp).size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PushPin,
+                                    contentDescription = S.t2("Takipten çıkar", "Remove from Tracked"),
+                                    tint = HermesColors.Midground,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1133,9 +1431,8 @@ internal fun CleanProjectsDirectoryView(
                     onClick = onCreateProject,
                     shape = RoundedCornerShape(12.dp),
                     color = HermesColors.Midground.copy(alpha = 0.14f),
-                    modifier = Modifier
-                        .weight(1f)
-                        .border(1.dp, HermesColors.Midground.copy(alpha = 0.4f), RoundedCornerShape(12.dp)),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, HermesColors.Midground.copy(alpha = 0.4f)),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Row(
                         Modifier.padding(vertical = 10.dp),
@@ -1156,9 +1453,8 @@ internal fun CleanProjectsDirectoryView(
                     onClick = { if (!projectsSyncing) onSyncProjects() },
                     shape = RoundedCornerShape(12.dp),
                     color = HermesColors.SurfaceCard,
-                    modifier = Modifier
-                        .weight(1f)
-                        .border(1.dp, HermesColors.Border, RoundedCornerShape(12.dp)),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, HermesColors.Border),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Row(
                         Modifier.padding(vertical = 10.dp),
@@ -1181,25 +1477,63 @@ internal fun CleanProjectsDirectoryView(
 }
 
 @Composable
+private fun CompactProjectFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) HermesColors.Midground.copy(alpha = 0.16f) else HermesColors.SurfaceCard,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (selected) HermesColors.Midground.copy(alpha = 0.55f) else HermesColors.Border,
+        ),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) HermesColors.Midground else HermesColors.TextSecondary,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun CleanProjectFolderCard(
     card: ProjectWorkCardModel,
+    defaultExpanded: Boolean = card.activeJobCount > 0,
     busyOf: (DrawerRow) -> Boolean,
     speedOf: (DrawerRow) -> String?,
     messageCountOf: (DrawerRow) -> Int,
     telemetryOf: (DrawerRow) -> SessionTelemetrySnapshot? = { null },
+    onTogglePin: () -> Unit = {},
     onOpenAllInProject: () -> Unit,
     onStartProjectChat: () -> Unit,
     onStartSubProjectChat: (ProjectEntity) -> Unit,
+    /** Alt projeye dokunma: o alt projenin sohbetleri açılır (yeni sohbet uzun basışta). */
+    onOpenSubProject: (ProjectEntity) -> Unit = onStartSubProjectChat,
     onEditProject: () -> Unit,
     onCreateSubProject: () -> Unit,
     onOpenRow: (DrawerRow) -> Unit,
     onLongPressRow: (DrawerRow) -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
+    // 3. aşama: kartta senden bekleyen ve okunmamış sayısı (Bugün ekranıyla aynı kaynak).
+    val rowState = ChatRowStates.resolver
+    val attention = remember(card.sessions, rowState) { projectAttention(card.sessions, rowState) }
     val hasActive = card.activeJobCount > 0
-    var expanded by rememberSaveable(card.project.id) { mutableStateOf(hasActive) }
+    var expanded by rememberSaveable(card.project.id, defaultExpanded) { mutableStateOf(defaultExpanded) }
     val isMacSynced = ProjectRepository.isMacProjectId(card.project.id)
     val en = S.lang == Lang.EN
-    val projectTotalTokens = card.sessions.sumOf { telemetryOf(it)?.totalTokens ?: 0L }
+    val projectTotalTokens = card.totalTokens.takeIf { it > 0L }
+        ?: card.sessions.sumOf { telemetryOf(it)?.totalTokens ?: 0L }
+    val lastChangedAgo = remember(card.lastActivityEpoch, en) {
+        compactTimeAgo(card.lastActivityEpoch, en)
+    }
 
     Column(
         modifier = Modifier
@@ -1208,7 +1542,11 @@ private fun CleanProjectFolderCard(
             .background(HermesColors.SurfaceCard)
             .border(
                 1.dp,
-                if (hasActive) HermesColors.Online.copy(alpha = 0.45f) else HermesColors.Border,
+                when {
+                    hasActive -> HermesColors.Online.copy(alpha = 0.5f)
+                    card.project.pinned -> HermesColors.Midground.copy(alpha = 0.45f)
+                    else -> HermesColors.Border
+                },
                 RoundedCornerShape(14.dp),
             ),
     ) {
@@ -1216,9 +1554,9 @@ private fun CleanProjectFolderCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { expanded = !expanded }
-                .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 11.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
                 imageVector = Icons.Default.Folder,
@@ -1233,21 +1571,34 @@ private fun CleanProjectFolderCard(
                         color = HermesColors.TextPrimary,
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        // Dava adları uzun: iki satıra kadar okunsun (tek satırda "Korkuteli 4. Asl…" kalıyordu).
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (isMacSynced) {
                         Icon(Icons.Default.CloudDone, null, tint = HermesColors.Online, modifier = Modifier.size(13.dp))
                     }
+                    if (lastChangedAgo.isNotEmpty()) {
+                        Text(
+                            text = "· $lastChangedAgo",
+                            color = HermesColors.TextFaint,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                        )
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val opsSuffix = if (card.totalToolCalls > 0) " · 🔧 ${card.totalToolCalls}" else ""
                     val tokenSuffix = if (projectTotalTokens > 0L) {
                         " · 🪙 ${SessionTelemetryFormat.compactTokens(projectTotalTokens, en)}"
                     } else ""
                     Text(
-                        text = "${card.project.domain} · ${card.sessions.size} ${S.t2("oturum", "chats")}$tokenSuffix",
+                        text = "${card.project.domain} · ${card.sessions.size} ${S.t2("oturum", "chats")}$opsSuffix$tokenSuffix",
                         color = HermesColors.TextMuted,
                         style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     if (card.activeJobCount > 0) {
                         Text(
@@ -1258,8 +1609,73 @@ private fun CleanProjectFolderCard(
                         )
                     }
                 }
+                if (attention.needsYou > 0 || attention.unread > 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (attention.needsYou > 0) {
+                            Text(
+                                text = "${attention.needsYou} " + S.t2("senden bekliyor", "need you"),
+                                color = HermesColors.Busy,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (attention.unread > 0) {
+                            Text(
+                                text = "${attention.unread} " + S.t2("okunmamış", "unread"),
+                                color = HermesColors.Midground,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                val caseLine = remember(card.project.caseCourt, card.project.caseNumber, card.project.hearingAtMs) {
+                    ProjectCaseLogic.summaryLine(card.project.caseCourt, card.project.caseNumber, card.project.hearingAtMs)
+                }
+                if (caseLine.isNotBlank()) {
+                    Text(
+                        text = caseLine,
+                        color = HermesColors.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                // Son değişiklik ve model özeti (kapalıyken bile ne yapıldığını gör)
+                val latestLine = remember(card.latestChangeTitle, card.latestChangeDetail, card.latestChangeModel) {
+                    buildList {
+                        card.latestChangeModel?.let { add("🤖 $it") }
+                        val body = card.latestChangeDetail?.takeIf { it.isNotBlank() }
+                            ?: card.latestChangeTitle?.takeIf { it.isNotBlank() }
+                        if (body != null) add(body)
+                    }.joinToString(" · ")
+                }
+                if (latestLine.isNotBlank()) {
+                    Text(
+                        text = S.t2("Son: ", "Last: ") + latestLine,
+                        color = HermesColors.TextSecondary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            IconButton(onClick = onStartProjectChat, modifier = Modifier.size(36.dp)) {
+            // 1 dokunuşla Takipte'ye sabitle / çıkar
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onTogglePin()
+                },
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PushPin,
+                    contentDescription = if (card.project.pinned) S.t2("Takipten çıkar", "Unpin") else S.t2("Takibe sabitle", "Pin to Tracked"),
+                    tint = if (card.project.pinned) HermesColors.Midground else HermesColors.TextFaint,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+            IconButton(onClick = onStartProjectChat, modifier = Modifier.size(44.dp)) {
                 Icon(Icons.Default.Add, S.t2("Yeni sohbet", "New chat"), tint = HermesColors.Midground, modifier = Modifier.size(19.dp))
             }
             Icon(
@@ -1273,6 +1689,66 @@ private fun CleanProjectFolderCard(
         AnimatedVisibility(visible = expanded) {
             Column(Modifier.fillMaxWidth()) {
                 HorizontalDivider(color = HermesColors.Border.copy(alpha = 0.5f), thickness = 0.5.dp)
+
+                // Alt Detaylar — Çalışan Modeller özeti
+                if (card.modelCounts.isNotEmpty() || card.totalToolCalls > 0 || projectTotalTokens > 0L) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(HermesColors.SurfaceDim.copy(alpha = 0.45f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = S.t2("Çalışan Modeller & İşlem Özeti", "Models & Activity Summary"),
+                            color = HermesColors.TextMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (card.modelCounts.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                card.modelCounts.forEach { (modelName, count) ->
+                                    val isQwen = modelName.contains("Qwen", ignoreCase = true)
+                                    val isGemini = modelName.contains("Gemini", ignoreCase = true)
+                                    val chipTint = when {
+                                        isQwen -> HermesColors.Online
+                                        isGemini -> HermesColors.Midground
+                                        else -> HermesColors.TextSecondary
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = chipTint.copy(alpha = 0.12f),
+                                        modifier = Modifier.border(
+                                            0.8.dp,
+                                            chipTint.copy(alpha = 0.35f),
+                                            RoundedCornerShape(8.dp),
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = "🤖 $modelName · $count",
+                                            color = chipTint,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = S.t2("Model kaydı bulunamadı", "No model metadata recorded"),
+                                color = HermesColors.TextFaint,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+
                 if (card.subProjects.isNotEmpty()) {
                     Row(
                         modifier = Modifier
@@ -1283,10 +1759,18 @@ private fun CleanProjectFolderCard(
                     ) {
                         card.subProjects.forEach { sub ->
                             Surface(
-                                onClick = { onStartSubProjectChat(sub) },
                                 shape = RoundedCornerShape(10.dp),
                                 color = HermesColors.SurfaceDim,
-                                modifier = Modifier.border(1.dp, HermesColors.Border, RoundedCornerShape(10.dp)),
+                                modifier = Modifier
+                                    .border(1.dp, HermesColors.Border, RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .combinedClickable(
+                                        onClick = { onOpenSubProject(sub) },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onStartSubProjectChat(sub)
+                                        },
+                                    ),
                             ) {
                                 Text(
                                     text = "↳ ${sub.name}",
@@ -1307,7 +1791,8 @@ private fun CleanProjectFolderCard(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 } else {
-                    card.sessions.take(4).forEachIndexed { idx, row ->
+                    val previewSessions = card.sessions.take(6)
+                    previewSessions.forEachIndexed { idx, row ->
                         CleanSessionRow(
                             row = row,
                             projectName = null,
@@ -1316,7 +1801,7 @@ private fun CleanProjectFolderCard(
                             speed = speedOf(row),
                             bulkMode = false,
                             selected = false,
-                            showDivider = idx < card.sessions.take(4).lastIndex,
+                            showDivider = idx < previewSessions.lastIndex,
                             telemetry = telemetryOf(row),
                             onOpen = { onOpenRow(row) },
                             onToggleSelect = {},
@@ -1329,29 +1814,36 @@ private fun CleanProjectFolderCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(HermesColors.SurfaceDim.copy(alpha = 0.55f))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = S.t2("Tümünü Gör ›", "View All ›"),
+                        text = S.t2("Tümünü Gör (${card.sessions.size}) ›", "View All (${card.sessions.size}) ›"),
                         color = HermesColors.Midground,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable(onClick = onOpenAllInProject).padding(vertical = 4.dp),
+                        // 4. aşama: dokunma alanı en az 44dp yükseklikte.
+                        modifier = Modifier.clickable(onClick = onOpenAllInProject).padding(horizontal = 6.dp, vertical = 14.dp),
                     )
                     Text(
                         text = S.t2("+ Alt Proje", "+ Sub-project"),
                         color = HermesColors.TextSecondary,
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.clickable(onClick = onCreateSubProject).padding(vertical = 4.dp),
+                        modifier = Modifier.clickable(onClick = onCreateSubProject).padding(horizontal = 6.dp, vertical = 14.dp),
                     )
                     Spacer(Modifier.weight(1f))
+                    Text(
+                        text = if (card.project.pinned) S.t2("Takipten Çıkar", "Unpin") else S.t2("Takibe Al", "Pin"),
+                        color = HermesColors.Midground,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.clickable(onClick = onTogglePin).padding(horizontal = 6.dp, vertical = 14.dp),
+                    )
                     Text(
                         text = S.t2("Düzenle", "Edit"),
                         color = HermesColors.TextMuted,
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.clickable(onClick = onEditProject).padding(vertical = 4.dp),
+                        modifier = Modifier.clickable(onClick = onEditProject).padding(horizontal = 6.dp, vertical = 14.dp),
                     )
                 }
             }
@@ -1405,8 +1897,10 @@ internal fun SessionActionBottomSheet(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val sheetModel = AgyModelDisplay.formatModelName(row.model.ifBlank { row.liveSession?.model })
                 val sub = listOfNotNull(
                     projectName?.let { "📁 $it" },
+                    sheetModel.takeIf { it.isNotBlank() }?.let { "🤖 $it" },
                     if (busy) S.t2("● Şu an çalışıyor", "● Running now") else null,
                 ).joinToString(" · ")
                 if (sub.isNotBlank()) {
@@ -1508,7 +2002,8 @@ internal fun SessionActionBottomSheet(
             }
             SheetActionRow(
                 icon = Icons.Default.PushPin,
-                label = if (row.pinned) S.t2("Sabitlemeyi kaldır", "Unpin") else S.t2("Üste sabitle", "Pin to top"),
+                label = if (row.pinned || row.followed) S.t2("Takipten çıkar", "Remove from Tracked")
+                else S.t2("Takibe sabitle (Takipte)", "Pin to Tracked"),
                 onClick = { onDismiss(); onTogglePin() },
             )
             SheetActionRow(

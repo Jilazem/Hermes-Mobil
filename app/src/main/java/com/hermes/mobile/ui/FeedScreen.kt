@@ -142,6 +142,53 @@ fun FeedScreen(
     val cronItems by repo.observeCron().collectAsStateWithLifecycle(initialValue = emptyList())
     val savedItems by repo.observeSaved().collectAsStateWithLifecycle(initialValue = emptyList())
 
+    // ── Akış çalışma alanı: değerlendir / Hermes gelişim / takip ──────────
+    var workspace by rememberSaveable { mutableStateOf(FeedWorkspace.Review) }
+    val decisions by com.hermes.mobile.data.FeedDecisionStore.decisions.collectAsStateWithLifecycle()
+    val pendingReview = remember(xItems, decisions) {
+        com.hermes.mobile.data.FeedDecisionLogic.pending(xItems, decisions)
+    }
+    val pendingCount = remember(xItems, decisions) {
+        com.hermes.mobile.data.FeedDecisionLogic.pendingCount(xItems, decisions)
+    }
+    val workspaceItems = remember(xItems, savedItems) { (xItems + savedItems).distinctBy { it.id } }
+    val devBoard = remember(workspaceItems, decisions) {
+        com.hermes.mobile.data.FeedDecisionLogic.devBoard(workspaceItems, decisions)
+    }
+    val followRows = remember(workspaceItems, decisions) {
+        com.hermes.mobile.data.FeedDecisionLogic.follows(workspaceItems, decisions)
+    }
+    val nowForFollow = remember(decisions) { System.currentTimeMillis() }
+    val followDue = remember(decisions) {
+        com.hermes.mobile.data.FeedDecisionLogic.followsDue(decisions, nowForFollow)
+    }
+    val nightSummary = remember(xItems) { com.hermes.mobile.data.NightFeedScheduler.lastSummary(context) }
+    val decideFeedItem: (FeedCardItem, com.hermes.mobile.data.FeedDecisionKind) -> Unit = { item, kind ->
+        com.hermes.mobile.data.FeedDecisionStore.decide(item, kind)
+        scope.launch {
+            val keep = kind == com.hermes.mobile.data.FeedDecisionKind.USEFUL ||
+                kind == com.hermes.mobile.data.FeedDecisionKind.FOLLOW ||
+                kind == com.hermes.mobile.data.FeedDecisionKind.HERMES_DEV
+            val wasSaved = item.saved
+            if (keep && !wasSaved) repo.toggleSaved(item.id, true, profile)
+            if (kind == com.hermes.mobile.data.FeedDecisionKind.NOT_USEFUL) repo.dismiss(item.id, profile)
+            val label = when (kind) {
+                com.hermes.mobile.data.FeedDecisionKind.USEFUL -> "Kitaplığa alındı"
+                com.hermes.mobile.data.FeedDecisionKind.NOT_USEFUL -> "Arşive gitti"
+                com.hermes.mobile.data.FeedDecisionKind.FOLLOW -> "Takibe alındı, 10 gün sonra hatırlatırım"
+                com.hermes.mobile.data.FeedDecisionKind.HERMES_DEV -> "Hermes gelişim panosuna eklendi"
+                com.hermes.mobile.data.FeedDecisionKind.LATER -> "Sona alındı"
+            }
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val res = snackbarHostState.showSnackbar(label, actionLabel = "Geri al", duration = SnackbarDuration.Short)
+            if (res == SnackbarResult.ActionPerformed) {
+                com.hermes.mobile.data.FeedDecisionStore.undo(item.id)
+                if (kind == com.hermes.mobile.data.FeedDecisionKind.NOT_USEFUL) repo.restore(item.id, profile)
+                if (keep && !wasSaved) repo.toggleSaved(item.id, false, profile)
+            }
+        }
+    }
+
     // Sunucudan gelen gerçek cron oturumlarını Room'a köprüle
     LaunchedEffect(cronSessions) {
         if (cronSessions.isNotEmpty()) {
@@ -347,6 +394,49 @@ fun FeedScreen(
                 )
             }
 
+            // ── Çalışma alanı seçici ─────────────────────────────────────
+            FeedWorkspacePills(
+                workspace = workspace,
+                pendingCount = pendingCount,
+                devCount = devBoard.values.sumOf { it.size },
+                followCount = followRows.size,
+                followDue = followDue,
+                onSelect = { workspace = it },
+            )
+
+            when (workspace) {
+                FeedWorkspace.Review -> FeedReviewDeck(
+                    pending = pendingReview,
+                    scanning = silentHistorySyncing,
+                    nightSummary = xConfig.lastSyncSummary.ifBlank { nightSummary },
+                    onDecide = decideFeedItem,
+                    onOpenSource = { url -> openExternalLink(url) },
+                    onScanNow = {
+                        if (xLoggedIn) silentHistorySyncing = true else showXHistoryWeb = true
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                FeedWorkspace.Dev -> FeedDevBoard(
+                    board = devBoard,
+                    onAdvance = { com.hermes.mobile.data.FeedDecisionStore.advanceStage(it.id) },
+                    onTry = { onTransferToChat(buildTryInHermesPrompt(it)) },
+                    onRemove = { com.hermes.mobile.data.FeedDecisionStore.decide(it, com.hermes.mobile.data.FeedDecisionKind.USEFUL) },
+                    onOpenSource = { url -> openExternalLink(url) },
+                    modifier = Modifier.weight(1f),
+                )
+                FeedWorkspace.Follow -> FeedFollowList(
+                    rows = followRows,
+                    nowMs = nowForFollow,
+                    onCheck = { onTransferToChat(buildFollowCheckPrompt(it)) },
+                    onSnooze = { com.hermes.mobile.data.FeedDecisionStore.snoozeFollow(it.id) },
+                    onRemove = { com.hermes.mobile.data.FeedDecisionStore.decide(it, com.hermes.mobile.data.FeedDecisionKind.USEFUL) },
+                    onOpenSource = { url -> openExternalLink(url) },
+                    modifier = Modifier.weight(1f),
+                )
+                FeedWorkspace.List -> Unit
+            }
+
+            if (workspace == FeedWorkspace.List) {
             // ── Alt Sekme Çipleri + Canlı X Bağlantı Rozeti ─────────────
             Row(
                 Modifier
@@ -367,7 +457,7 @@ fun FeedScreen(
                     onClick = { activeFilter = FeedTabFilter.CRON },
                 )
                 FeedSegmentPill(
-                    label = S.t2("Kaydedilenler", "Saved") + if (savedItems.isNotEmpty()) " ${savedItems.size}" else "",
+                    label = S.t2("Kitaplık", "Library") + if (savedItems.isNotEmpty()) " ${savedItems.size}" else "",
                     selected = activeFilter == FeedTabFilter.SAVED,
                     onClick = { activeFilter = FeedTabFilter.SAVED },
                 )
@@ -375,10 +465,9 @@ fun FeedScreen(
                     onClick = { showXHistoryWeb = true },
                     shape = RoundedCornerShape(20.dp),
                     color = if (xLoggedIn || xConfig.hasActiveSource) HermesColors.Online.copy(alpha = 0.14f) else HermesColors.SurfaceDim,
-                    modifier = Modifier.border(
+                    border = androidx.compose.foundation.BorderStroke(
                         1.dp,
                         if (xLoggedIn || xConfig.hasActiveSource) HermesColors.Online.copy(alpha = 0.5f) else HermesColors.Border,
-                        RoundedCornerShape(20.dp),
                     ),
                 ) {
                     Row(
@@ -611,6 +700,7 @@ fun FeedScreen(
                         }
                     }
                 }
+            }
             }
         }
 
@@ -1339,7 +1429,7 @@ private fun XConnectionSettingsDialog(
 }
 
 @Composable
-private fun FeedSegmentPill(
+internal fun FeedSegmentPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1348,10 +1438,9 @@ private fun FeedSegmentPill(
         onClick = onClick,
         shape = RoundedCornerShape(20.dp),
         color = if (selected) HermesColors.Midground else HermesColors.SurfaceCard,
-        modifier = Modifier.border(
+        border = androidx.compose.foundation.BorderStroke(
             1.dp,
             if (selected) HermesColors.Midground else HermesColors.Border,
-            RoundedCornerShape(20.dp),
         ),
     ) {
         Text(

@@ -24,5 +24,26 @@ class HermesApp : Application() {
         // temizliği hiç çalışmaz; 1 saatini aşan staging kopyalarını süpür.
         ShareStaging.purgeStale(ShareStaging.inboxDir(cacheDir), olderThanMs = 3_600_000L)
         com.hermes.mobile.data.MacroMonitorService.ensureRunningIfEnabled(this)
+        com.hermes.mobile.data.PhoneIntent.installedApp = ::isInstalledApp
+        com.hermes.mobile.data.bots.LocalBotEngine.attachContext(this)
+        com.hermes.mobile.data.bots.rules.RuleRuntime.start(this)
+    }
+
+    @Volatile private var appNames: Set<String> = emptySet()
+    @Volatile private var appNamesAtMs = 0L
+
+    /** "X aç" için: X, açılabilen bir uygulamanın tam adı mı? Liste 10 dakikada bir yenilenir. */
+    private fun isInstalledApp(name: String): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (appNames.isEmpty() || now - appNamesAtMs > 600_000L) {
+            appNames = runCatching {
+                val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                    .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                packageManager.queryIntentActivities(launcher, 0)
+                    .mapTo(HashSet()) { com.hermes.mobile.data.PhoneIntent.appKey(it.loadLabel(packageManager).toString()) }
+            }.getOrDefault(emptySet<String>())
+            appNamesAtMs = now
+        }
+        return com.hermes.mobile.data.PhoneIntent.appKey(name) in appNames
     }
 }

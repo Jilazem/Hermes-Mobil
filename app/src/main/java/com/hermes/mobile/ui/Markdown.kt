@@ -207,6 +207,8 @@ fun MarkdownText(
                         )
                     }
 
+                    is MdBlock.Table -> TableBlock(block, inline, color, fontSize, bodyLine, onOpenLink)
+
                     MdBlock.Rule -> Spacer(
                         Modifier
                             .fillMaxWidth()
@@ -275,6 +277,50 @@ private fun ListItemRow(
             onOpenLink = onOpenLink,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+/** Sütun genişliği (dp): en uzun hücreye göre, okunur sınırlar içinde. */
+internal fun tableColumnWidths(block: MdBlock.Table): List<Int> = block.header.indices.map { c ->
+    val longest = (listOf(block.header[c]) + block.rows.map { it[c] })
+        .maxOf { cell -> cell.split("<br>", "\n").maxOf { it.length } }
+    (longest * 8 + 20).coerceIn(56, 240)
+}
+
+/** Tablo: sığmazsa yana kaydırılır, hücre metni kendi sütununda sarılır. */
+@Composable
+private fun TableBlock(
+    block: MdBlock.Table,
+    inline: InlineColors,
+    color: androidx.compose.ui.graphics.Color,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    bodyLine: androidx.compose.ui.unit.TextUnit,
+    onOpenLink: (String) -> Unit,
+) {
+    val widths = remember(block) { tableColumnWidths(block) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(HermesColors.SurfaceDim)
+            .horizontalScroll(rememberScrollState()),
+    ) {
+        (listOf(block.header) + block.rows).forEachIndexed { r, cells ->
+            if (r > 0) Spacer(Modifier.width(widths.sum().dp).height(1.dp).background(HermesColors.Border))
+            Row {
+                cells.forEachIndexed { c, cell ->
+                    LinkedText(
+                        inlineMarkdown(cell.replace("<br>", "\n"), inline),
+                        color = if (r == 0) HermesColors.TextPrimary else color,
+                        fontSize = fontSize,
+                        bodyLine = bodyLine,
+                        onOpenLink = onOpenLink,
+                        fontWeight = if (r == 0) FontWeight.SemiBold else null,
+                        modifier = Modifier.width(widths[c].dp).padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -485,7 +531,14 @@ private fun ConversationMediaBlock(url: String, kind: MediaKind, label: String, 
     if (isServerMediaPath(url) || (server != null && serverMediaUrl(url, server) != null)) {
         ServerConversationMedia(url, kind, label, onOpenLink)
     } else when(kind) {
-        MediaKind.IMAGE -> MarkdownImage(label, url)
+        // Dış adresteki görsel kendiliğinden indirilmez: adresin kendisi bilgi taşıyabilir.
+        MediaKind.IMAGE -> if (isInlineConversationImage(url)) MarkdownImage(label, url) else {
+            var allowed by androidx.compose.runtime.saveable.rememberSaveable(url) { mutableStateOf(false) }
+            if (allowed) MarkdownImage(label, url)
+            else TextButton(onClick = { allowed = true }) {
+                Text(S.t2("🖼 Görseli göster · ${externalImageHost(url)}", "🖼 Show image · ${externalImageHost(url)}"), maxLines = 2)
+            }
+        }
         MediaKind.VIDEO -> MarkdownVideo(url, label)
         MediaKind.AUDIO -> ConversationAudio(url, label)
         MediaKind.HTML -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -657,6 +710,9 @@ private fun MarkdownVideo(url: String, label: String) {
     }
 }
 
+internal fun externalImageHost(url: String): String =
+    runCatching { java.net.URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: "dış adres"
+
 /** Görseli indirip örnekler; hata/null dönerse çağıran alt metni gösterir. */
 private fun downloadBitmap(url: String): android.graphics.Bitmap? {
     if (isInlineConversationImage(url)) return decodeConversationBitmap(java.util.Base64.getDecoder().decode(url.substringAfter(',')))
@@ -718,6 +774,9 @@ sealed interface MdBlock {
     data class Numbered(val number: Int, val text: String, val indent: Int) : MdBlock
     data class Quote(val text: String) : MdBlock
     data object Rule : MdBlock
+
+    /** Tablo: her satır başlıkla aynı sayıda hücre taşır (eksikler boş). */
+    data class Table(val header: List<String>, val rows: List<List<String>>) : MdBlock
 
     /**
      * V5-2: görsel bloğu — `![alt](url)` ya da tek satır görsel URL'si.
@@ -781,6 +840,44 @@ internal fun groupBlocks(blocks: List<MdBlock>): List<MdGroup> {
 internal val BULLET = Regex("""^(\s*)[-*+]\s+(.*)$""")
 internal val NUMBERED = Regex("""^(\s*)(\d+)[.)]\s+(.*)$""")
 internal val HEADING = Regex("""^(#{1,6})\s+(.*)$""")
+
+/** Tablo başlığının altındaki çizgi satırı: `| --- | :--: |`. */
+internal val TABLE_RULE = Regex("""^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$""")
+
+/** `| a | b |` → [a, b]. `\|` hücre içinde düz dikey çizgidir. */
+internal fun tableCells(line: String): List<String> {
+    val cells = mutableListOf<String>()
+    val cell = StringBuilder()
+    val body = line.trim().removePrefix("|").let { if (it.endsWith("|") && !it.endsWith("\\|")) it.dropLast(1) else it }
+    var i = 0
+    while (i < body.length) {
+        when {
+            body[i] == '\\' && i + 1 < body.length && body[i + 1] == '|' -> { cell.append('|'); i++ }
+            body[i] == '|' -> { cells += cell.toString().trim(); cell.setLength(0) }
+            else -> cell.append(body[i])
+        }
+        i++
+    }
+    cells += cell.toString().trim()
+    return cells
+}
+
+/** [index] satırında tablo başlıyorsa bloğu ve okunan satır sayısını verir. */
+internal fun tableAt(lines: List<String>, index: Int): Pair<MdBlock.Table, Int>? {
+    val head = lines[index]
+    val rule = lines.getOrNull(index + 1) ?: return null
+    if ('|' !in head || '|' !in rule || !TABLE_RULE.matches(rule)) return null
+    val header = tableCells(head)
+    if (header.size < 2 || header.size != tableCells(rule).size) return null
+    var end = index + 2
+    val rows = mutableListOf<List<String>>()
+    while (end < lines.size && '|' in lines[end] && lines[end].isNotBlank()) {
+        val cells = tableCells(lines[end])
+        rows += List(header.size) { cells.getOrElse(it) { "" } }
+        end++
+    }
+    return MdBlock.Table(header, rows) to (end - index)
+}
 
 /** V5-2: `![alt](url)` görsel bloğu. */
 internal val IMAGE_BLOCK = Regex("""^!\[([^\]]*)\]\(([^)\s]+)\)$""")
@@ -901,6 +998,14 @@ internal fun parseMarkdown(source: String): List<MdBlock> {
             itemNumber = m.groupValues[2].toIntOrNull() ?: 1
             itemQuote = false
             i++
+            continue
+        }
+
+        val table = tableAt(lines, i)
+        if (table != null) {
+            flushAll()
+            blocks += table.first
+            i += table.second
             continue
         }
 

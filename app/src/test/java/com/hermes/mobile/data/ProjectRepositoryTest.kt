@@ -284,4 +284,38 @@ class ProjectRepositoryTest {
         assertEquals("Yazılım", badge)
         assertEquals("Yazılım", ProjectRepository.breadcrumbFor("s-v", map, projects)?.formatted())
     }
+
+    @Test
+    fun cevrimdisiIsimDegisikligiSenkrondaGeriAlinmazVeMacTarafinaGonderilir() = runBlocking {
+        val mac = FakeMacProjectsPort(
+            listOf(
+                RemoteProjectDto(
+                    id = "p_keepname",
+                    name = "Eski Mac Adı",
+                    primaryPath = "/Volumes/EX/proje",
+                    createdAt = 1_700_000_000L,
+                ),
+            )
+        )
+        repo.syncWithRemote(mac)
+
+        // Kullanıcı çevrimdışıyken (port = null) projenin adını değiştirdi
+        val offlineUpd = repo.updateProjectSynced(
+            port = null,
+            projectId = "p_keepname",
+            domain = "Yazılım",
+            name = "Yeni Telefon Adı",
+            description = "Güncel açıklama",
+            workspacePath = "/Volumes/EX/proje",
+        )
+        assertFalse(offlineUpd.syncedToMac)
+        assertEquals("Yeni Telefon Adı", repo.observeProjects().first().first { it.id == "p_keepname" }.name)
+
+        // Tekrar bağlantı gelip syncWithRemote çalıştığında Mac'teki eski ad kullanıcının adını EZMEMELİ,
+        // aksine kullanıcının yeni adı Mac'e push edilmeli!
+        val resync = repo.syncWithRemote(mac)
+        assertNull(resync.error)
+        assertEquals("Yeni Telefon Adı", mac.store["p_keepname"]?.name)
+        assertEquals("Yeni Telefon Adı", repo.observeProjects().first().first { it.id == "p_keepname" }.name)
+    }
 }

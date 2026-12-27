@@ -1,0 +1,9 @@
+# Bu dosyayı hermes-local.properties adıyla kopyala ve kendi adreslerini yaz.
+# hermes-local.properties git'e girmez (.gitignore).
+# Hermes sunucusu (ses ucu ve canlı ses bu adresin makinesinden türetilir)
+hermesDefaultLanUrl=http://<ev-agi-adresi>:9150
+hermesDefaultRemoteUrl=https://<uzak-adres>
+# Yerel model düğümü (OpenAI uyumlu)
+hermesDefaultLocalLlmUrl=http://<yerel-model-dugumu>:8888
+# Spark izleme paneli (boşsa Hermes adresinden :5555 türetilir)
+hermesDefaultSparkUrl=http://<yerel-model-dugumu>:5555

@@ -71,6 +71,8 @@ data class DrawerRow(
     val childRows: List<DrawerRow> = emptyList(),
     val messageCount: Int? = null,
     val lineageRootId: String? = null,
+    /** Oturumda çalışan ham model kimliği (`DeepSeek-V4.1-Flash-1214`, `qwen4-35b-a3b`, `gemini-4-neon` vb.). */
+    val model: String = "",
 )
 
 /** Çekmece satırı türleri (LazyColumn key'leri çakışmasın diye ayrı önek). */
@@ -207,6 +209,9 @@ fun drawerRows(
                     followed = s.id in flags.followed || l?.id in flags.followed,
                     messageCount = s.messageCount.takeIf { s.messageCountKnown },
                     lineageRootId = s.lineageRootId?.takeIf { it.isNotBlank() },
+                    model = s.model?.trim()?.takeIf { it.isNotBlank() }
+                        ?: l?.model?.trim()?.takeIf { it.isNotBlank() }
+                        ?: "",
                 ),
             )
         }
@@ -253,6 +258,7 @@ fun drawerRows(
                     (currentSessionId == l.dbId || currentSessionId == l.id),
                 liveSession = l,
                 followed = l.dbId in flags.followed || l.id in flags.followed,
+                model = l.model.trim(),
             ),
         )
     }

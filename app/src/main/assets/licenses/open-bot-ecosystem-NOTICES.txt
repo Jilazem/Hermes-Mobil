@@ -1,0 +1,25 @@
+Third-Party Open-Source Design & Architecture Notices (Hermes Mobil Open Bot v10.1)
+
+1. Suparagent (https://github.com/Anil-matcha/suparagent)
+   License: Apache License 2.0
+   Patterns adapted: Topic-scoped memory notes (memory/<topic>.md + archive.md),
+   user/agent-authored SKILL.md playbooks with "/" quick picker, paused-by-default
+   routine drafting with stricter-of-both approval bounds, and Kanban task planning.
+
+2. Nanobot (https://github.com/HKUDS/nanobot)
+   License: MIT License
+   Patterns adapted: Dream memory consolidation, automatic conversation context
+   compaction, and asynchronous session inbox message passing.
+
+3. botdirectory.ai (https://github.com/elie222/botdirectory.ai) & agency-agents
+   (https://github.com/msitarzewski/agency-agents)
+   License: MIT License
+   Patterns adapted: YAML-frontmatter bot directory specification and multi-specialist
+   division orchestration.
+
+
+---
+## 3. AvenoxBeyin (`avenoxai/avenoxbeyin`, MIT License)
+- **Source:** https://github.com/avenoxai/avenoxbeyin (v3.40.0)
+- **Copyright:** Copyright (c) 2026 Avenox
+- **Adapted Patterns:** Disciplined Markdown Second Brain vault (`000-Inbox`, `100-Command-Center`, `300-Projects`, `500-Knowledge`, `daily`, `900-Archive`), YAML frontmatter & `[[wikilink]]` graph, confidence-gated retrieval ("yalnız emin olduğunda konuşur"), `visibility: private` privacy exclusion, exact Turkish case-number search, `today` recap, and `doctor` vault health checks (`BotSecondBrain.kt`, `BotHarness.kt`).

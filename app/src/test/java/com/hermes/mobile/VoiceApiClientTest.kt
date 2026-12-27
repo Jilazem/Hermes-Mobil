@@ -278,7 +278,21 @@ class VoiceApiClientTest {
         // tavan 420 sn. Kayıt (60 sn) ve transcribe (60/90 sn) DEĞİŞMEZ.
         assertEquals(420_000L, com.hermes.mobile.data.VoiceApiEndpoints.SYNTH_TIMEOUT_MS)
         assertEquals(60_000L, com.hermes.mobile.data.VoiceApiEndpoints.MAX_RECORD_MS)
+        assertTrue(com.hermes.mobile.data.VoiceApiEndpoints.TRANSCRIBE_TIMEOUT_MS >= 180_000L)
         assertTrue(client().health().ok)
+    }
+
+    @Test
+    fun `tum adaylar sogumadayken bile canli deneme yapilir`() = runBlocking {
+        val pid = "voice-test-cooldown-${System.nanoTime()}"
+        val base = "http://127.0.0.1:$port"
+        // Adayı önce 2 kez başarısız işaretleyip soğumaya sok
+        com.hermes.mobile.data.AddressHealth.noteFailure(pid, base, "timeout")
+        com.hermes.mobile.data.AddressHealth.noteFailure(pid, base, "timeout")
+        // Tek/tüm adaylar soğumadayken sahte "ulaşılamadı" dönmemeli, canlı denemeli
+        val c = VoiceApiClient(listOf(base), "tok-123", pid)
+        assertTrue(c.health().ok)
+        assertEquals("bu bir sesli mesaj denemesidir", c.transcribe(ByteArray(8), "a.ogg", "audio/ogg"))
     }
 
     private fun ByteArray.contains(needle: ByteArray): Boolean {

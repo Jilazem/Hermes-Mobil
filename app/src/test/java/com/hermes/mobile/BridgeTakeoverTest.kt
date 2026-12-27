@@ -129,8 +129,8 @@ class BridgeTakeoverTest {
 
     @Test
     fun `ev aginda ayni Dashboard adresi ve portu kullanilir`() {
-        val p = ServerProfile(name = "t", baseUrl = "http://192.168.140.20:9150", token = "x")
-        assertEquals("ws://192.168.140.20:9150/phone-bridge/phone", p.effectiveBridgeUrl)
+        val p = ServerProfile(name = "t", baseUrl = "http://192.168.1.20:9150", token = "x")
+        assertEquals("ws://192.168.1.20:9150/phone-bridge/phone", p.effectiveBridgeUrl)
     }
 
     @Test

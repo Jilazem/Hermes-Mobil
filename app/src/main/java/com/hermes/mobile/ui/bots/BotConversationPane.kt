@@ -100,7 +100,11 @@ internal fun BotConversationPane(
                     onHistory(rows); loaded?.let(onSession); historyOpen = true; historyChecked = true
                 } }) { Text("Güncel geçmişi yükle ve incele") }
                 TextButton(enabled = !busy && historyChecked, onClick = {
-                    onAct { delivery.acknowledgeHistory(historyChecked); pending = false; historyChecked = false; draft = "" }
+                    onAct {
+                        // Sunucudaki "sonuç belirsiz" kilidini de aç; yoksa bu sohbete bir daha yazılamıyordu.
+                        val opened = session?.let(::botSessionId)?.takeIf(String::isNotBlank)
+                        if (opened != null) requireNotNull(api).request("POST", "/api/sessions/${botApiSegment(opened)}/ack")
+                        delivery.acknowledgeHistory(historyChecked); pending = false; historyChecked = false; draft = "" }
                 }) { Text("Kontrol ettim; yeni bir mesaj yazacağım") }
             }
         }

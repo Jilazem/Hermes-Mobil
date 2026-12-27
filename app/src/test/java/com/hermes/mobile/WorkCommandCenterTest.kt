@@ -6,12 +6,16 @@ import com.hermes.mobile.data.LiveSession
 import com.hermes.mobile.data.ProjectRepository
 import com.hermes.mobile.data.SessionBranchStore
 import com.hermes.mobile.data.SessionFlags
+import com.hermes.mobile.data.SessionTelemetrySnapshot
 import com.hermes.mobile.data.SubagentTreeStore
 import com.hermes.mobile.data.db.ProjectEntity
 import com.hermes.mobile.ui.DrawerRow
+import com.hermes.mobile.ui.HomeViewMode
 import com.hermes.mobile.ui.buildLiveCommandDeck
 import com.hermes.mobile.ui.buildProjectMissionBoard
+import com.hermes.mobile.ui.buildTrackedSessions
 import com.hermes.mobile.ui.computeProjectLiveCounts
+import com.hermes.mobile.ui.computeProjectModelCounts
 import com.hermes.mobile.ui.computeWorkOverviewStats
 import com.hermes.mobile.ui.drawerRows
 import kotlinx.serialization.json.Json
@@ -66,6 +70,7 @@ class WorkCommandCenterTest {
         epochSeconds: Double = 10_000.0,
         pinned: Boolean = false,
         children: List<DrawerRow> = emptyList(),
+        model: String = "",
     ) = DrawerRow(
         key = id,
         liveId = id,
@@ -78,9 +83,10 @@ class WorkCommandCenterTest {
         pinned = pinned,
         archived = false,
         current = false,
-        liveSession = if (working) LiveSession(id = id, sessionKey = id, title = title, status = "working") else null,
+        liveSession = if (working) LiveSession(id = id, sessionKey = id, title = title, status = "working", model = model) else null,
         childRows = children,
         messageCount = 4,
+        model = model,
     )
 
     @Test
@@ -212,5 +218,142 @@ class WorkCommandCenterTest {
         assertEquals(1, stats.activeNowCount)
         assertEquals(2, stats.unassignedCount) // r-1 ve old-1 projesiz
         assertTrue(stats.userBranchesCount >= 1)
+    }
+
+    @Test
+    fun trackedAndOtherProjects_strictlySeparatedSortedByLatestChangeWithModelSummary() {
+        val trackedOld = sampleProject(id = "p_t_old", name = "Sabit Eski", pinned = true, updatedAtMs = 1_000L)
+        val trackedNew = sampleProject(id = "p_t_new", name = "Sabit Yeni", pinned = true, updatedAtMs = 2_000L)
+        val otherNew = sampleProject(id = "p_o_new", name = "Diğer Yeni", pinned = false, updatedAtMs = 3_000L)
+        val otherOld = sampleProject(id = "p_o_old", name = "Diğer Eski", pinned = false, updatedAtMs = 500L)
+
+        val childQ4 = sampleRow(
+            id = "s-child-q4",
+            title = "Alt Ajan İnceleme",
+            epochSeconds = 20_100.0,
+            model = "qwen4-35b-a3b",
+        )
+        val rows = listOf(
+            sampleRow(id = "s-t1", title = "Eski Sabit İşi", epochSeconds = 12_000.0, model = "DeepSeek-V4.1-Flash-1214"),
+            sampleRow(
+                id = "s-t2",
+                title = "En Yeni Sabit İşi",
+                epochSeconds = 25_000.0,
+                model = "DeepSeek-V4.1-Flash-1214",
+                children = listOf(childQ4),
+            ),
+            sampleRow(id = "s-t3", title = "Gemini Analizi", epochSeconds = 21_000.0, model = "gemini-4-neon"),
+            sampleRow(id = "s-o1", title = "Diğer Proje Son İş", epochSeconds = 19_000.0, model = "DeepSeek-V4.1-Flash-1214"),
+        )
+        val sessionMap = mapOf(
+            "s-t1" to "p_t_old",
+            "s-t2" to "p_t_new",
+            "s-t3" to "p_t_new",
+            "s-o1" to "p_o_new",
+        )
+
+        val board = buildProjectMissionBoard(
+            rows = rows,
+            projects = listOf(trackedOld, trackedNew, otherNew, otherOld),
+            sessionProjectMap = sessionMap,
+            sourceOf = { "local" },
+            telemetryOf = { r ->
+                when (r.dbId) {
+                    "s-t2" -> SessionTelemetrySnapshot(
+                        inputTokens = 3_000L,
+                        outputTokens = 1_500L,
+                        toolCallCount = 7,
+                        activeOperation = "Dosya tarandı",
+                    )
+                    "s-child-q4" -> SessionTelemetrySnapshot(
+                        inputTokens = 800L,
+                        outputTokens = 400L,
+                        toolCallCount = 3,
+                    )
+                    else -> null
+                }
+            },
+        )
+
+        // Takipte vs Diğer kesin ayrım + en son değişen en üstte
+        assertEquals(listOf("p_t_new", "p_t_old"), board.trackedProjects.map { it.project.id })
+        assertEquals(listOf("p_o_new", "p_o_old"), board.otherProjects.map { it.project.id })
+
+        val topTracked = board.trackedProjects.first()
+        assertEquals("En Yeni Sabit İşi", topTracked.latestChangeTitle)
+        assertEquals("Dosya tarandı", topTracked.latestChangeDetail)
+        assertEquals(10, topTracked.totalToolCalls)
+        assertEquals(5_700L, topTracked.totalTokens)
+
+        // Çalışan model özetinde ana oturum + alt ajan modelleri yer almalı
+        val modelsByName = topTracked.modelCounts.toMap()
+        assertTrue(modelsByName.keys.any { it.contains("DeepSeek", ignoreCase = true) })
+        assertTrue(modelsByName.keys.any { it.contains("Qwen", ignoreCase = true) })
+        assertTrue(modelsByName.keys.any { it.contains("Gemini", ignoreCase = true) })
+
+        // DrawerRow model aktarımı ve HomeViewMode.Tracked varlığı
+        val builtRows = drawerRows(
+            sessions = listOf(
+                HermesSession(id = "s-m1", displayName = "Model Test", source = "local", model = "qwen4-35b-a3b", startedAt = 100.0),
+            ),
+            live = emptyList(),
+            liveByDbId = emptyMap(),
+            flags = SessionFlags(),
+            cronNames = emptyMap(),
+        )
+        assertEquals("qwen4-35b-a3b", builtRows.first().model)
+        assertTrue(HomeViewMode.entries.contains(HomeViewMode.Tracked))
+        assertTrue(computeProjectModelCounts(builtRows).isNotEmpty())
+    }
+
+    @Test
+    fun buildTrackedSessions_collectsPinnedFollowedAndChildBranchesSortedByLatestChange() {
+        val childFollowed = sampleRow(
+            id = "s-child-f",
+            title = "Takip Edilen Alt Dal",
+            epochSeconds = 18_000.0,
+        ).copy(followed = true)
+        val pinnedOld = sampleRow(
+            id = "s-pin-old",
+            title = "Eski Sabit",
+            epochSeconds = 12_000.0,
+            pinned = true,
+        )
+        val followedNew = sampleRow(
+            id = "s-fol-new",
+            title = "Yeni Takip",
+            epochSeconds = 22_000.0,
+        ).copy(followed = true)
+        val pinnedWorking = sampleRow(
+            id = "s-pin-work",
+            title = "Çalışan Sabit",
+            working = true,
+            epochSeconds = 10_000.0,
+            pinned = true,
+        )
+        val normalParent = sampleRow(
+            id = "s-normal",
+            title = "Normal Oturum",
+            epochSeconds = 30_000.0,
+            children = listOf(childFollowed),
+        )
+        val archivedPinned = sampleRow(
+            id = "s-arch",
+            title = "Arşivli Sabit",
+            epochSeconds = 40_000.0,
+            pinned = true,
+        ).copy(archived = true)
+
+        val tracked = buildTrackedSessions(
+            rows = listOf(pinnedOld, followedNew, pinnedWorking, normalParent, archivedPinned),
+            projects = emptyList(),
+            sessionProjectMap = emptyMap(),
+        )
+
+        // Arşivli ve normal oturum dahil olmamalı; çalışan ilk, sonra en son değişen sırada olmalı
+        assertEquals(
+            listOf("s-pin-work", "s-fol-new", "s-child-f", "s-pin-old"),
+            tracked.map { it.dbId },
+        )
     }
 }

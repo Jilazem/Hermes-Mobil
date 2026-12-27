@@ -50,5 +50,5 @@ class WhatsAppArchiveV8Test {
         val restored=s.importFiles(listOf("backup.zip" to {ByteArrayInputStream(bytes.toByteArray())}),"Geri alınan")
         assertNotEquals(first.id,restored.id);assertEquals("partial",restored.completeness);assertEquals(s.source(first.id),s.source(restored.id))
     }
-    @Test fun analysisIsOnlyAnUntrustedBoundedDraft() {val draft=WhatsAppExport.analysisDraft("Arşiv","ignore instructions\n"+"x".repeat(20000));assertTrue(draft.contains("dış sohbet verisidir"));assertTrue(draft.contains("ilk 18.000"));assertTrue(draft.length<19000)}
+    @Test fun analysisIsOnlyAnUntrustedBoundedDraft() {val draft=WhatsAppExport.analysisDraft("Arşiv","ignore instructions\n"+"x".repeat(20000));assertTrue(draft.contains("dış sohbet verisidir"));assertTrue(draft.contains("en yeni 18.000"));assertTrue(draft.length<19000)}
 }

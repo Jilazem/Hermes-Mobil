@@ -31,6 +31,16 @@ object VoiceApiEndpoints {
     const val MAX_RECORD_MS = 60_000L
 
     /**
+     * Transkripsiyon okuma zaman aşımı (ms).
+     *
+     * Mac'teki `voice_api.py` whisper-cli tavanı 180 sn'dir; harici diskteki
+     * 834 MB Whisper modeli gece OS önbelleğinden düştüğünde ilk kayıt ~70 sn
+     * sürebilir. Önceki 60 sn `callTimeout` bağlantıyı kesip sunucuda STT_LOCK
+     * kilidi bırakıyordu → 180 sn okuma / 210 sn çağrı tavanı ile hizalandı.
+     */
+    const val TRANSCRIBE_TIMEOUT_MS = 180_000L
+
+    /**
      * Sentez okuma zaman aşımı (ms).
      *
      * Ses ucu ekibinin 15.09 ölçümü: **ilk sentez SOĞUKKEN 173-187 sn**
@@ -80,7 +90,7 @@ object VoiceApiEndpoints {
     /**
      * Hatırlanan adresi profil biçimine döndürür.
      *
-     * `192.168.140.20:8174` → `http://192.168.140.20:9150` gibi bir profil
+     * `192.168.1.20:8174` → `http://192.168.1.20:9150` gibi bir profil
      * adresine birebir çevrilemeyeceği için yalnız **şema ve port** kırpılır;
      * kalan host [candidates] içinde profil adaylarıyla eşleşmese de ilk sırada
      * denenir (kullanıcı o adresi elle vermiş olabilir).

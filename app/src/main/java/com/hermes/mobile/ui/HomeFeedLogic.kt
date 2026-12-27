@@ -56,7 +56,7 @@ fun classifySessionOrigin(
         return SessionOrigin.SCHEDULED_AUTOMATION
     }
 
-    if (s in setOf("system", "doctor", "maintenance", "watchdog", "health", "test", "internal", "daemon")) {
+    if (s in setOf("system", "doctor", "maintenance", "watchdog", "health", "test", "internal", "daemon", "api_server", "api", "mobile_bot")) {
         return SessionOrigin.SYSTEM_INTERNAL
     }
 
@@ -121,7 +121,7 @@ fun isScheduledSource(source: String?): Boolean =
  * Bunlar "iş" değil "bildirim"dir: Bildirimler sekmesinde ve "Zamanlanmış"
  * çipinde görünür, "Tüm İşlemler" ile "Sohbetler" listesini kirletmez.
  */
-private val NOTICE_SOURCES = setOf("cron", "system", "maintenance", "watchdog", "heartbeat")
+private val NOTICE_SOURCES = setOf("cron", "system", "maintenance", "watchdog", "heartbeat", "api_server", "api", "mobile_bot")
 
 fun isNoticeSource(source: String?): Boolean {
     val s = source?.trim()?.lowercase(java.util.Locale.ROOT) ?: return false

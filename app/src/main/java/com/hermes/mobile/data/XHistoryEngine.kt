@@ -58,7 +58,37 @@ data class XHistoryAiTriage(
     @SerialName("yorum") val comment: String = "",
     @SerialName("aksiyon") val action: String = "",
     @SerialName("model") val modelName: String = "",
+    /** `hermes` | `yerel_yz` | `mobil` | `is` | `genel` (boşsa eski kayıt). */
+    @SerialName("konu") val topic: String = "",
 )
+
+/** Triyaj konu etiketleri ve ekranda görünen adları. */
+object FeedTopics {
+    val labels: Map<String, String> = linkedMapOf(
+        "hermes" to "Hermes gelişim",
+        "yerel_yz" to "Yerel yapay zekâ",
+        "mobil" to "Mobil",
+        "is" to "İş",
+        "genel" to "Genel",
+    )
+
+    fun normalize(raw: String?): String {
+        val s = raw?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+            .replace("\u0307", "") // "İ" küçültülünce kalan birleşik nokta
+            .replace('ı', 'i').replace('ş', 's').replace('ç', 'c').replace('ğ', 'g').replace('ö', 'o').replace('ü', 'u')
+            .replace(' ', '_').replace('-', '_')
+        return when {
+            s.isBlank() -> ""
+            s.startsWith("hermes") -> "hermes"
+            s.contains("yerel") || s.contains("local") || s == "yz" || s.contains("model") -> "yerel_yz"
+            s.startsWith("mobil") || s.contains("android") || s.contains("mobile") -> "mobil"
+            s == "is" || s.startsWith("is_") || s.contains("bilirkisi") || s.contains("work") -> "is"
+            else -> "genel"
+        }
+    }
+
+    fun label(key: String): String = labels[key].orEmpty()
+}
 
 data class XHistorySyncProgress(
     val stage: String,
@@ -103,6 +133,9 @@ object XHistoryEngine {
 
     /** Room `thread_text` içinde geriye dönük uyumlu AI inceleme başlığı (FTS4 aramasına da girer). */
     const val TRIAGE_PREFIX = "[HERMES_AI_TRIAGE]"
+
+    /** JSON'daki sondaki virgül (`,}`); süslü parantez kaçışlı — Android ICU uyumlu. */
+    val TRAILING_COMMA = Regex(",\\s*\\}")
     private const val QUOTE_SEPARATOR = "\n---ALINTI---\n"
 
     /**
@@ -477,7 +510,8 @@ object XHistoryEngine {
         val end = stripped.lastIndexOf('}')
         if (start < 0 || end <= start) return null
         val candidate = stripped.substring(start, end + 1)
-            .replace(Regex(",\\s*}"), "}")
+            // Android'in (ICU) regex motoru kaçışsız "}" ile çöker; JVM'de çalışması yanıltıcı.
+            .replace(TRAILING_COMMA, "}")
         val obj = runCatching { FeedJson.parseToJsonElement(candidate).jsonObject }.getOrNull() ?: return null
         val rawVerdict = obj["isimize_yarar"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.ROOT).orEmpty()
         val verdict = when {
@@ -490,19 +524,28 @@ object XHistoryEngine {
         val comment = obj["yorum"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val action = obj["aksiyon"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (what.isBlank() && comment.isBlank()) return null
+        val topic = FeedTopics.normalize(obj["konu"]?.jsonPrimitive?.contentOrNull)
         return XHistoryAiTriage(
             verdict = verdict,
             whatItDoes = what,
             comment = comment,
             action = action,
             modelName = modelName,
+            topic = topic,
         )
     }
 
-    /** Mac Caddy `/node-api/v1` ve LAN fallback yerel LLM aday adreslerini üretir. */
-    fun resolveNodeApiBaseUrls(profile: ServerProfile?): List<String> {
-        if (profile == null) return emptyList()
+    /**
+     * Mac Caddy `/node-api/v1` ve LAN fallback yerel LLM aday adreslerini üretir.
+     * Önce Mac'teki Hermes yolu (modeller Spark'ta), o düşerse Spark'ın kendi
+     * OpenAI uyumlu ucu ([directLocalLlm] + `/v1`) en sona eklenir.
+     */
+    fun resolveNodeApiBaseUrls(
+        profile: ServerProfile?,
+        directLocalLlm: String = com.hermes.mobile.BuildConfig.DEFAULT_LOCAL_LLM_URL,
+    ): List<String> {
         val out = LinkedHashSet<String>()
+        if (profile == null) return directLocalLlmBase(directLocalLlm)?.let { listOf(it) } ?: emptyList()
         FeedRepository.resolveBaseUrl(profile)?.let { base ->
             out += "${base.trimEnd('/')}/node-api/v1"
         }
@@ -513,7 +556,15 @@ object XHistoryEngine {
             val clean = cand.trim().trimEnd('/')
             if (clean.startsWith("http")) out += "$clean/node-api/v1"
         }
+        directLocalLlmBase(directLocalLlm)?.let { out += it }
         return out.toList()
+    }
+
+    /** `http://host:8888` → `http://host:8888/v1`; boş ya da geçersizse null. */
+    fun directLocalLlmBase(raw: String): String? {
+        val clean = raw.trim().trimEnd('/')
+        if (!clean.startsWith("http")) return null
+        return if (clean.endsWith("/v1")) clean else "$clean/v1"
     }
 }
 
@@ -524,16 +575,28 @@ object XHistoryEngine {
 class XHistoryAiAnalyzer(
     private val http: OkHttpClient = SharedHttp.client,
 ) {
+    /**
+     * Model çağrısı akışsız (tek parça) döner: düşünen model 1500 belirteçte 20 sn'lik
+     * ortak okuma sınırını aşabilir, bu yüzden yalnız bu çağrı için süre uzatılır.
+     */
+    private val llmHttp: OkHttpClient = http.newBuilder()
+        .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(150, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
     private val systemPrompt = """
         Kullanıcının çalışma profili:
         - Mac mini M4 + yerel GPU kümesi (DGX Spark), Hermes Agent otomasyonu, Android mobil uygulama geliştirme.
         - Gayrimenkul değerleme, mahkeme bilirkişiliği, UYAP/Word/Excel otomasyonu, yapay zekâ araçları, yazılım mühendisliği ve verimlilik.
 
         Görevin: Kullanıcının X (Twitter) geçmişinden/işaretlediklerinden gelen bu gönderiyi incelemek ve YALNIZCA geçerli tek bir JSON döndürmek (başka açıklama veya markdown yazma):
-        {"ne_yapiyor": "1-2 kısa cümle Türkçe özet", "isimize_yarar": "EVET|KISMEN|HAYIR", "yorum": "tek cümle net değerlendirme", "aksiyon": "somut tek adım veya kısa gerekçe"}
+        {"ne_yapiyor": "1-2 kısa cümle Türkçe özet", "isimize_yarar": "EVET|KISMEN|HAYIR", "yorum": "tek cümle net değerlendirme", "aksiyon": "somut tek adım veya kısa gerekçe", "konu": "hermes|yerel_yz|mobil|is|genel"}
         EVET: doğrudan uygulanabilir araç, yöntem, iş veya yazılım iyileştirmesi.
         KISMEN: ilginç veya takip edilebilir, acil değil.
         HAYIR: gürültü, reklam veya işimize ilgisiz.
+        konu: hermes = Hermes ajanını/otomasyonu geliştirir; yerel_yz = yerel model, hız, sıkıştırma, GPU, çıkarım araçları;
+        mobil = Android/telefon denetimi; is = bilirkişilik, değerleme, ofis işi; genel = diğerleri.
+        Öncelik: yerel yapay zekâyı en güçlü hale getirmek ve her şeyi telefondan yönetmek.
     """.trimIndent()
 
     /** Önce aktif modeli `/models` ucundan otomatik keşfeder; ulaşılamazsa null döner (fail-soft). */
@@ -551,6 +614,7 @@ class XHistoryAiAnalyzer(
         endpoint: Pair<String, String>,
         authToken: String?,
         overrideText: String? = null,
+        examples: String = "",
     ): XHistoryAiTriage? {
         val (baseUrl, modelId) = endpoint
         val text = (overrideText?.takeIf { it.isNotBlank() } ?: post.text).trim()
@@ -571,13 +635,19 @@ class XHistoryAiAnalyzer(
         val payload = buildJsonObject {
             put("model", JsonPrimitive(modelId))
             put("temperature", JsonPrimitive(0.2))
-            put("max_tokens", JsonPrimitive(500))
+            // Düşünen modeller (DeepSeek, Qwen) önce <think> yazar; 500 sınırı cevabı yarıda kesiyordu.
+            put("max_tokens", JsonPrimitive(1500))
             put(
                 "messages",
                 buildJsonArray {
                     add(buildJsonObject {
                         put("role", JsonPrimitive("system"))
-                        put("content", JsonPrimitive(systemPrompt))
+                        put(
+                            "content",
+                            JsonPrimitive(
+                                if (examples.isBlank()) systemPrompt else systemPrompt + "\n\n" + examples.take(2000),
+                            ),
+                        )
                     })
                     add(buildJsonObject {
                         put("role", JsonPrimitive("user"))
@@ -596,7 +666,7 @@ class XHistoryAiAnalyzer(
                 }
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
-            http.newCall(req).execute().use { res ->
+            llmHttp.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return null
                 res.body?.string()
             }

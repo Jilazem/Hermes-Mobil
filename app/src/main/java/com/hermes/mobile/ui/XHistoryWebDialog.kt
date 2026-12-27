@@ -159,6 +159,9 @@ private fun createConfiguredXWebView(
     }
 }
 
+/** Tek taramada en çok bu kadar kaydırma (her biri ~1 sn); sayfa sonu daha önce durdurur. */
+private const val MAX_SCROLL_PASSES = 25
+
 private suspend fun WebView.evalJsSafe(script: String, timeoutMs: Long = 5000L): String? =
     withTimeoutOrNull(timeoutMs) {
         withContext(Dispatchers.Main.immediate) {
@@ -180,6 +183,8 @@ suspend fun scanXWebViewAndImport(
     repo: FeedRepository,
     profile: ServerProfile?,
     waitForInitialRender: Boolean = false,
+    /** Gece işi gibi kimsenin izlemediği taramalarda X'teki kayıtlara asla dokunulmaz. */
+    allowRemoveFromX: Boolean = true,
     onProgress: (XHistorySyncProgress) -> Unit = {},
 ): XHistorySyncOutcome {
     val currentUrl = withContext(Dispatchers.Main.immediate) { webView.url.orEmpty() }
@@ -208,8 +213,10 @@ suspend fun scanXWebViewAndImport(
     var prevScrollY = -1L
     var stagnantScrolls = 0
 
-    // En fazla 5 kaydırma adımıyla yeni gönderileri topla; görülenlere ulaşınca erken dur.
-    for (pass in 0 until 5) {
+    // Kaydırarak yeni gönderileri topla. Üstteki kayıtlar zaten incelenmiş olsa da aşağı
+    // inmeye devam edilir: bir taramada en çok 15 kayıt alındığı için daha eskileri
+    // ancak böyle sıraya girer. Sayfa sonu (kaydırma ilerlemiyor) ya da 15 yeni kayıtta durur.
+    for (pass in 0 until MAX_SCROLL_PASSES) {
         val raw = webView.evalJsSafe(XHistoryEngine.EXTRACT_HISTORY_POSTS_JS)
         val batch = XHistoryEngine.parseExtractedPosts(raw)
         var newlyAddedUnseen = 0
@@ -228,10 +235,6 @@ suspend fun scanXWebViewAndImport(
             )
         )
         if (unseenSoFar >= XHistoryEngine.MAX_IMPORT_PER_SYNC) break
-        if (pass >= 1 && newlyAddedUnseen == 0 && batch.isNotEmpty() && batch.all { it.cleanId in seenSet }) {
-            // Daha eski kayıtların tamamı zaten incelenmiş — gereksiz kaydırma yapma.
-            break
-        }
         val scrollRes = webView.evalJsSafe(XHistoryEngine.SCROLL_DOWN_JS)
             ?.let(XHistoryEngine::unwrapJsString)?.toLongOrNull() ?: 0L
         if (scrollRes == prevScrollY && pass > 0) {
@@ -257,7 +260,7 @@ suspend fun scanXWebViewAndImport(
     // Kullanıcı "Aktarınca X'ten de kaldır" seçeneğini açtıysa yalnız Room'a güvenle giren ID'leri kaldır.
     var removedCount = 0
     val latestCfg = repo.loadXConfig()
-    if (latestCfg.removeFromXAfterImport && outcome.importedTweetIds.isNotEmpty()) {
+    if (allowRemoveFromX && latestCfg.removeFromXAfterImport && outcome.importedTweetIds.isNotEmpty()) {
         onProgress(
             XHistorySyncProgress(
                 stage = "X işareti temizleniyor",
@@ -283,6 +286,65 @@ suspend fun scanXWebViewAndImport(
     }
 
     return outcome
+}
+
+/**
+ * Ekransız (gece) X taraması: telefondaki X oturumuyla görünmez bir WebView açar,
+ * kayıtlar sayfasını yükler ve [scanXWebViewAndImport] ile içeri alır. X'teki
+ * kayıtlara dokunmaz. Oturum yoksa ya da sayfa yüklenmezse sessizce çıkar.
+ */
+suspend fun runHeadlessXScan(
+    context: Context,
+    repo: FeedRepository,
+    profile: ServerProfile?,
+): XHistorySyncOutcome {
+    if (!XHistoryWebSession.hasActiveSession()) return XHistorySyncOutcome(loginRequired = true)
+    val targetUrl = repo.loadXConfig().effectiveHistoryUrl
+    var webView: WebView? = null
+    return try {
+        val loaded = kotlinx.coroutines.CompletableDeferred<Unit>()
+        withContext(Dispatchers.Main.immediate) {
+            val wv = createConfiguredXWebView(
+                context = context.applicationContext,
+                onUrlChanged = {},
+                onPageLoaded = { if (!loaded.isCompleted) loaded.complete(Unit) },
+            )
+            // Pencereye bağlı olmayan WebView'a telefon boyutunda bir alan ver ki kaydırma çalışsın.
+            val w = 1080
+            val h = 2340
+            wv.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(h, android.view.View.MeasureSpec.EXACTLY),
+            )
+            wv.layout(0, 0, w, h)
+            wv.loadUrl(targetUrl)
+            webView = wv
+        }
+        if (withTimeoutOrNull(45_000L) { loaded.await() } == null) {
+            return XHistorySyncOutcome(error = "X sayfası gece taramasında yüklenmedi")
+        }
+        val wv = webView ?: return XHistorySyncOutcome(error = "WebView açılamadı")
+        scanXWebViewAndImport(
+            webView = wv,
+            repo = repo,
+            profile = profile,
+            waitForInitialRender = true,
+            allowRemoveFromX = false,
+        )
+    } catch (t: Throwable) {
+        if (t is kotlinx.coroutines.CancellationException) throw t
+        XHistorySyncOutcome(error = t.message ?: t.javaClass.simpleName)
+    } finally {
+        val wv = webView
+        if (wv != null) {
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                runCatching {
+                    wv.stopLoading()
+                    wv.destroy()
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -694,12 +756,19 @@ fun XHistorySilentScanner(
     var pageLoadedOnce by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
 
-    // Sayfa hiç bitmezse 28 sn güvenlik zaman aşımı
+    // Sayfa 28 sn'de hiç yüklenmezse zaman aşımı. Tarama başladıysa kesilmez: model
+    // kayıt başına ~10 sn istiyor, 15 kayıt dakikalar sürebilir (üst sınır 8 dk).
     LaunchedEffect(targetUrl) {
         delay(28_000L)
-        if (!finished) {
+        if (!finished && !pageLoadedOnce) {
             finished = true
             onFinished(XHistorySyncOutcome(error = "X sayfası zaman aşımına uğradı — tarayıcıda açıp kontrol et"))
+            return@LaunchedEffect
+        }
+        delay(8 * 60_000L - 28_000L)
+        if (!finished) {
+            finished = true
+            onFinished(XHistorySyncOutcome(error = "X taraması 8 dakikada bitmedi — gelenler kaydedildi, kalanı sonra"))
         }
     }
 

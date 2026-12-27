@@ -192,15 +192,16 @@ class ApprovalRedeliveryTest {
             onFailure.contains("item.copy(answered = null)"),
         )
         // Kart ekleme artık mergeApprovalCard üzerinden — koşulsuz append kalmadı.
-        val approvalBranch = src.substringAfter("\"approval.request\", \"sudo.request\" -> {")
-            .substringBefore("\"approval.settled\"")
+        // İki dal var: açık sohbet (kart ekler) ve başka sohbet (yalnız merkezi kutu).
+        val approvalBranches = src.split("\"approval.request\", \"sudo.request\" -> {").drop(1)
+            .map { it.substringBefore("\"approval.settled\"") }
         assertTrue(
             "approval dalı mergeApprovalCard kullanmalı",
-            approvalBranch.contains("mergeApprovalCard("),
+            approvalBranches.any { it.contains("mergeApprovalCard(") },
         )
         assertFalse(
             "approval dalında koşulsuz items + Approval ekleme kalmadı",
-            approvalBranch.contains("items = it.items + ChatItem.Approval("),
+            approvalBranches.any { it.contains("items = it.items + ChatItem.Approval(") },
         )
     }
 

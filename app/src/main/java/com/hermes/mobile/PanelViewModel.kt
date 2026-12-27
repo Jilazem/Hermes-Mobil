@@ -144,7 +144,10 @@ class PanelViewModel(app: Application) : AndroidViewModel(app) {
                         // dışarıda /spark-api (Caddy token kapısı). Uygulama
                         // sırayla dener, çalışanı hatırlar; hepsi başarısızsa
                         // mensajı SparkEndpoints.describe üretir.
-                        val candidates = com.hermes.mobile.data.SparkEndpoints.candidates(p, sparkUrl)
+                        // Spark paneli Spark makinesinde çalışıyor, Hermes (Mac) adresinde değil:
+                        // ayar boşsa yerel ayar dosyasındaki Spark adresi kullanılır.
+                        val sparkAddress = sparkUrl.ifBlank { com.hermes.mobile.BuildConfig.DEFAULT_SPARK_URL }
+                        val candidates = com.hermes.mobile.data.SparkEndpoints.candidates(p, sparkAddress)
                         if (candidates.isEmpty()) {
                             throw com.hermes.mobile.data.SparkUnavailableException(
                                 com.hermes.mobile.data.SparkEndpoints.describe(emptyList(), ::panelTr)

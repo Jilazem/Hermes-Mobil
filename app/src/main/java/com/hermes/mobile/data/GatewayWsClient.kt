@@ -87,6 +87,8 @@ class GatewayWsClient(
     private val sessionTelemetries = java.util.concurrent.ConcurrentHashMap<String, SessionTelemetrySnapshot>()
     private val executionGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile private var canonicalBackend = false
+    /** Bu sokette görülen onay isteklerinin nesli — cevap doğru tura gitsin. */
+    private val promptGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private fun rememberProtocol(value:JsonElement?) {
         val info=(value as? JsonObject)?.get("info") as? JsonObject
@@ -139,6 +141,22 @@ class GatewayWsClient(
 
     fun storedSessionId(runtimeId: String): String = sessionBindings[runtimeId] ?: runtimeId
 
+    /**
+     * Oturumun ait olduğu Hermes ajanı (profil). Sunucu, adı verilmeyen ajanı "default" sayar: başka
+     * ajanın oturumuna adsız giden her istek `permission_denied` ile reddedilir.
+     */
+    private val sessionProfiles = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private fun rememberProfile(profile: String?, vararg ids: String) {
+        val p = profile?.trim()?.takeIf { it.isNotEmpty() && it != "default" } ?: return
+        ids.filter { it.isNotBlank() }.forEach { sessionProfiles[it] = p }
+    }
+    private fun withProfile(params: JsonObject): JsonObject {
+        if ("profile" in params) return params
+        val id = (params["session_id"] as? JsonPrimitive)?.content ?: return params
+        val p = sessionProfiles[id] ?: sessionProfiles[storedSessionId(id)] ?: return params
+        return JsonObject(params + ("profile" to JsonPrimitive(p)))
+    }
+
     private fun bindSession(result: JsonElement?, requestedId: String): String {
         rememberProtocol(result)
         val binding = SessionBinding.parse(result, requestedId)
@@ -172,6 +190,7 @@ class GatewayWsClient(
         val result = request("session.create", params)
         rememberProtocol(result)
         val binding = SessionBinding.parse(result, "")
+        rememberProfile(profile, binding.runtimeId, binding.storedId)
         sessionBindings[binding.runtimeId] = binding.storedId
         rememberSessionModel(binding.runtimeId, binding.storedId, result)
         freshWanted.set(false)
@@ -181,6 +200,7 @@ class GatewayWsClient(
 
     suspend fun attachSession(runtimeId: String, storedId: String = storedSessionId(runtimeId), agentProfile: String? = null): String {
         check(awaitOpen()) { "Hermes bağlantısı henüz kurulamadı. Aynı sohbeti yeniden deneyin." }
+        rememberProfile(agentProfile, runtimeId, storedId)
         return restoreConversation(runtimeId, storedId, ::activateSession) { durable ->
             // A new WebSocket has no runtime binding. Locate the existing live conversation across
             // profiles before asking the default profile's database to restore a durable key.
@@ -430,6 +450,7 @@ class GatewayWsClient(
             socketGeneration++
             val gen = socketGeneration
             executionGenerations.clear()
+            promptGenerations.clear()
             // v6.4 madde D: bekleyen tek yeniden bağlanma işi yenisini
             // beklemesin; çift plan döngüyü besliyordu.
             reconnectJob?.cancel()
@@ -441,6 +462,8 @@ class GatewayWsClient(
             // eskisini iptal et, yenisini aç.
             if (socket != null) wsDiag("WS gen=$oldGen eski soket iptal ediliyor (lifetimeMs=${currentSocketLifetimeMs()})")
             socket?.cancel()
+            // Eski sokete yazılmış istekler artık cevap almaz: 30-180 sn boşa bekletme.
+            failAllPending("bağlantı yenilendi")
             openedAtMs.set(0L)
             _connection.value = ConnectionState.Connecting
             // Bozuk adres (kullanıcı 'httphttp://…' gibi girerse) eskiden
@@ -506,7 +529,7 @@ class GatewayWsClient(
             put("jsonrpc", JsonPrimitive("2.0"))
             put("id", JsonPrimitive(id))
             put("method", JsonPrimitive(method))
-            put("params", params)
+            put("params", withProfile(params))
         }
 
         val result = try {
@@ -535,21 +558,48 @@ class GatewayWsClient(
             profile?.takeIf { it.isNotBlank() }?.let { put("profile", JsonPrimitive(it)) }
         }
         val result = request("session.create", params)
-        return bindSession(result, "")
+        return bindSession(result, "").also { rememberProfile(profile, it, storedSessionId(it)) }
     }
 
     /** Kullanıcı mesajını gönderir; yanıt `message.delta` olaylarıyla akar. */
-    suspend fun submitPrompt(sessionId: String, text: String) {
-        request(
-            "prompt.submit",
-            buildJsonObject {
-                put("session_id", JsonPrimitive(sessionId))
-                put("text", JsonPrimitive(text))
-                // Canonical authority requires a distinct admission id. Never retry the user turn.
-                if(canonicalBackend)put("submission_id",JsonPrimitive(java.util.UUID.randomUUID().toString()))
-            },
-        )
+    /**
+     * [submissionId] mesajın kalıcı kimliğidir: aynı mesaj yeniden denenirken AYNI kimlik
+     * verilmeli, sunucu ikinci kopyayı böyle ayırt eder.
+     *
+     * @return `false` ise bu kimlikle daha önce bir mesaj kabul edilmişti; yenisi başlatılmadı.
+     */
+    suspend fun submitPrompt(
+        sessionId: String,
+        text: String,
+        submissionId: String = java.util.UUID.randomUUID().toString(),
+    ): Boolean {
+        suspend fun submit(sid: String): Boolean = try {
+            request(
+                "prompt.submit",
+                buildJsonObject {
+                    put("session_id", JsonPrimitive(sid))
+                    put("text", JsonPrimitive(text))
+                    if (canonicalBackend) put("submission_id", JsonPrimitive(submissionId))
+                },
+            )
+            true
+        } catch (e: GatewayRefusal) {
+            if (canonicalBackend && e.message.orEmpty().contains("admission_conflict")) false else throw e
+        }
+        return try { submit(sessionId) } catch (e: GatewayRefusal) {
+            // Sunucu bu bağlantının sohbete bağlı olmadığını söylüyor: mesaj başlamadı. Sohbete yeniden
+            // bağlanıp AYNI kimlikle bir kez daha gönderilir; ikinci kopya oluşamaz.
+            if (!canonicalBackend || !e.message.orEmpty().contains("permission_denied")) throw e
+            DiagLog.i("ws", "sohbete yeniden bağlanılıyor (permission_denied)")
+            submit(resumeSession(storedSessionId(sessionId)))
+        }
     }
+
+    /** Sunucu aynı kimlikli ikinci gönderimi ayırt ediyor mu? */
+    val dedupesSubmissions: Boolean get() = canonicalBackend
+
+    /** Soketi aynı konuşmaya dönmek üzere yeniler (sokete bağlı yarım kalmış ekleri de bırakır). */
+    fun reopen(storedSessionId: String?) = connect(resumeId = storedSessionId?.takeIf { it.isNotBlank() } ?: resumeWanted, fresh = false)
 
     /**
      * V5-1B — görseli gateway'in KENDİ sözleşmesiyle (`image.attach_bytes`)
@@ -939,9 +989,10 @@ class GatewayWsClient(
         storedSessionId: String,
         text: String,
         agentProfile: String? = null,
+        submissionId: String = java.util.UUID.randomUUID().toString(),
     ): String {
         val runtime = resumeSession(storedSessionId, agentProfile)
-        submitPrompt(runtime, text)
+        submitPrompt(runtime, text, submissionId)
         return runtime
     }
 
@@ -1236,6 +1287,74 @@ class GatewayWsClient(
         return result?.jsonObject?.get("output")?.jsonPrimitive?.contentOrNullSafe().orEmpty()
     }
 
+    /** Oturumda cevap bekleyen onaylar (oturuma bağlanmadan okunur). */
+    suspend fun pendingApprovals(sessionId: String): List<PendingApproval> = GatewayPrompts.parsePending(
+        request(
+            "approval.pending",
+            buildJsonObject { put("session_id", JsonPrimitive(sessionId)) },
+            timeoutMs = 10_000,
+        ) as? JsonObject,
+    )
+
+    /**
+     * TEK bir onayı, kimliğiyle cevaplar.
+     *
+     * [promptId] yoksa (eski kart) yalnız oturumda tam bir istek bekliyorsa o
+     * istek cevaplanır; birden çok istek varsa hangisi olduğu tahmin edilmez.
+     * Ret sebebi sunucunun kimlikli çağrısında yer almıyor; oturumda bekleyen tek
+     * istek buysa sebep `/deny` ile iletilir.
+     */
+    suspend fun respondApproval(
+        sessionId: String,
+        promptId: String?,
+        approve: Boolean,
+        reason: String = "",
+    ): ApprovalOutcome {
+        val cleanReason = reason.trim()
+        val needsList = promptId.isNullOrBlank() || (!approve && cleanReason.isNotEmpty())
+        val waiting = if (needsList) runCatching { pendingApprovals(sessionId) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull() else null
+        val target = promptId?.takeIf { it.isNotBlank() } ?: when (waiting?.size) {
+            1 -> waiting.single().promptId
+            0 -> return ApprovalOutcome.AlreadyClosed
+            else -> error("Hangi onay olduğu anlaşılamadı; sohbeti açıp oradan yanıtlayın")
+        }
+        if (!approve && cleanReason.isNotEmpty() && waiting?.singleOrNull()?.promptId == target) {
+            slashExec(sessionId, ApprovalCenter.slashCommand(false, cleanReason))
+            promptGenerations.remove(target)
+            return ApprovalOutcome.Resolved
+        }
+        var generation = promptGenerations[target]
+        if (generation == null) {
+            // Bu sokette görülmemiş istek: oturuma bağlan (cevap verme yetkisi bağlı
+            // istemcidedir) ve isteğin neslini anlık görüntüden al.
+            val snapshot = runCatching {
+                request(
+                    "session.resume",
+                    buildJsonObject {
+                        put("session_id", JsonPrimitive(sessionId))
+                        put("omit_messages", JsonPrimitive(true))
+                    },
+                    timeoutMs = 30_000,
+                ) as? JsonObject
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+            rememberProtocol(snapshot)
+            if (snapshot?.get("prompts") is kotlinx.serialization.json.JsonArray) {
+                generation = GatewayPrompts.generationInSnapshot(snapshot, target)
+                    ?: return ApprovalOutcome.AlreadyClosed
+            }
+        }
+        val choice = GatewayPrompts.choiceFor(approve, waiting?.firstOrNull { it.promptId == target }?.choices.orEmpty())
+            ?: error("Bu istek telefondan tek seferlik onaylanamıyor; bilgisayardan yanıtlayın")
+        val result = request(
+            "approval.respond",
+            GatewayPrompts.respondParams(sessionId, target, choice, generation),
+            timeoutMs = 30_000,
+        ) as? JsonObject
+        promptGenerations.remove(target)
+        return GatewayPrompts.outcome(result)
+    }
+
     /** Süren üretimi keser (ChatGPT'deki "durdur" düğmesinin karşılığı). */
     suspend fun interrupt(sessionId: String) {
         // Canonical authority requires the exact observed turn. Legacy gateways expose no generation
@@ -1265,7 +1384,8 @@ class GatewayWsClient(
             },
             timeoutMs = 60_000,
         )
-        return bindSession(result, sessionId)
+        val owner = agentProfile?.takeIf { it.isNotBlank() } ?: sessionProfiles[sessionId]
+        return bindSession(result, sessionId).also { rememberProfile(owner, it, storedSessionId(it), sessionId) }
     }
 
     // ── Canlı oturum müdahalesi ───────────────────────────────────────
@@ -1325,6 +1445,9 @@ class GatewayWsClient(
 
     /** Canlı bir oturuma bağlanır — öncekini kapatmaz. */
     suspend fun activateSession(sessionId: String): String {
+        // Kanonik sunucuda `session.activate` bu soketi "eski istemci" diye işaretler;
+        // doğrudan `session.resume` aynı işi yapar.
+        if (canonicalBackend) return resumeSession(storedSessionId(sessionId))
         val result = try { request(
             "session.activate",
             buildJsonObject {
@@ -1476,15 +1599,27 @@ class GatewayWsClient(
         snapshot.forEach { it.completeExceptionally(IllegalStateException(reason)) }
     }
 
+    private fun emitPrompt(event: GatewayPrompts.Event) {
+        _events.tryEmit(GatewayEvent(type = event.type, sessionId = event.sessionId, payload = event.payload))
+    }
+
     private fun handleFrame(text: String) {
         val frame = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
             ?: return
 
         val id = frame["id"]?.jsonPrimitive?.contentOrNullSafe()
+        val method = (frame["method"] as? JsonPrimitive)?.contentOrNullSafe()
+        if (id != null && method != null) {
+            // Sunucudan GELEN istek: eskiden "bekleyen çağrı yok" diye atılıyordu,
+            // onay ve soru kartı hiç görünmüyordu.
+            val event = (frame["params"] as? JsonObject)?.let { GatewayPrompts.fromServerRequest(method, it) }
+            if (event != null) emitPrompt(event) else DiagLog.d("ws", "sunucu isteği desteklenmiyor: $method")
+            return
+        }
         if (id != null) {
             val call = synchronized(pendingLock) { pending.remove(id) } ?: return
             val error = frame["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNullSafe()
-            if (error != null) call.completeExceptionally(IllegalStateException(error))
+            if (error != null) call.completeExceptionally(GatewayRefusal(error))
             else call.complete(frame["result"])
             return
         }
@@ -1508,6 +1643,16 @@ class GatewayWsClient(
             // eşzamanlı çalışır, böylece sıra korunur.
             val evSid = params["session_id"]?.jsonPrimitive?.contentOrNullSafe()
             val evPayload = params["payload"]?.jsonObject
+            if (type == "request.cancel") {
+                evPayload?.let { GatewayPrompts.fromCancel(evSid, it) }?.let(::emitPrompt)
+                return
+            }
+            if (type == "approval.request") {
+                val promptId = (evPayload?.get("prompt_id") as? JsonPrimitive)?.contentOrNullSafe()
+                val generation = ((evPayload?.get("execution_generation") ?: params["execution_generation"]) as? JsonPrimitive)
+                    ?.content?.toLongOrNull()
+                if (!promptId.isNullOrBlank() && generation != null) promptGenerations[promptId] = generation
+            }
             if (!evSid.isNullOrBlank()) {
                 when (type) {
                     "session.info" -> rememberSessionModel(evSid, storedSessionId(evSid), evPayload)
@@ -1783,14 +1928,15 @@ class GatewayWsClient(
             failAllPending(reason)
             if (response?.code == 401 || response?.code == 403) {
                 consecutiveAuthRejects++
-                val transientAuth = (response.code == 403 || everOpened) && consecutiveAuthRejects <= 6
+                val transientAuth = response.code == 403 || everOpened
                 if (transientAuth) {
                     val bases = wsCandidateBases()
                     if (bases.size > 1) {
                         candidateIndex = (candidateIndex + 1) % bases.size
                     }
-                    DiagLog.w("ws", "kimlik/kapı reddi http=${response.code} (${consecutiveAuthRejects}/6) — yeniden denenecek")
-                    scheduleReconnect(minDelayMs = 10_000L)
+                    DiagLog.w("ws", "kimlik/kapı reddi http=${response.code} (${consecutiveAuthRejects}) — yeniden denenecek")
+                    // Altıncı retten sonra vazgeçme, seyrekleş: sunucu geri gelince bağlantı kendiliğinden döner.
+                    scheduleReconnect(minDelayMs = if (consecutiveAuthRejects <= 6) 10_000L else 300_000L)
                 } else {
                     // Kimlik reddi (yanlış token): aynı bilgiyle yeniden denemek
                     // boşuna — 4401/1008 kapanış kodlarıyla aynı sınıf (bkz.
@@ -2057,4 +2203,26 @@ internal fun extractUnknownAdmissions(snap: JsonObject): List<Pair<String, Long>
         out += admId to gen
     }
     return out
+}
+
+/** Sunucunun açıkça verdiği ret (bağlantı kopması ya da zaman aşımı değil). */
+class GatewayRefusal(message: String) : IllegalStateException(message)
+
+/** Sunucunun kısa ret kodları: kullanıcı kodu değil, ne olduğunu ve ne yapacağını okur. */
+object RefusalText {
+    fun of(message: String?): String {
+        val m = message.orEmpty().trim()
+        fun has(vararg c: String) = c.any { m.contains(it, ignoreCase = true) }
+        return when {
+            has("permission_denied") -> com.hermes.mobile.ui.tr("Hermes bu sohbete yazmaya izin vermedi. Botu açıp yeni sohbet başlat", "Hermes refused to write to this chat. Open the bot and start a new chat")
+            has("session_read_only") -> com.hermes.mobile.ui.tr("Bu eski sohbet yalnız okunabiliyor. Yeni sohbet başlat", "This old chat is read-only. Start a new chat")
+            has("provider_reauth_required") -> com.hermes.mobile.ui.tr("Seçili modelin hesabı Mac'te yeniden giriş istiyor. Başka model seç ya da Mac'te giriş yap", "The model's account needs a new sign-in on the Mac. Pick another model or sign in there")
+            has("model_resolution_failed") -> com.hermes.mobile.ui.tr("Hermes seçili modeli bulamadı. Başka model seç", "Hermes couldn't find the model. Pick another one")
+            has("profile_mismatch") -> com.hermes.mobile.ui.tr("Botun bağlı olduğu Hermes ajanı şu an çalışmıyor. Bot ayarından başka ajan seç", "The bot's Hermes agent isn't running. Pick another agent in the bot's settings")
+            has("runtime_draining", "runtime_retired") -> com.hermes.mobile.ui.tr("Hermes şu an yeniden başlıyor. Birkaç dakika sonra yeniden gönder", "Hermes is restarting. Resend in a few minutes")
+            has("session_busy") -> com.hermes.mobile.ui.tr("Bu sohbette başka bir yanıt sürüyor. Bitince yeniden gönder", "Another reply is still running here. Resend when it ends")
+            has("storage_unavailable") -> com.hermes.mobile.ui.tr("Hermes kayıt dosyasına ulaşamadı. Biraz sonra yeniden gönder", "Hermes couldn't reach its storage. Resend shortly")
+            else -> m.take(200).trimEnd('.')
+        }
+    }
 }

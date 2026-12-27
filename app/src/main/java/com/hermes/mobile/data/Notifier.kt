@@ -153,16 +153,24 @@ object Notifier {
         )
         if (kind in mutedKinds) return
         if (!canPostNotifications(context)) return
+        // Sohbeti belli olan haber o sohbeti açar ve başka sohbetin bildirimini silmez.
+        val target = sessionId?.takeIf { it.isNotBlank() }
+        val openIntent = Intent(context, com.hermes.mobile.MainActivity::class.java)
+            .putExtra("hermes_action", "notifications")
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (target == null) openIntent.setData(android.net.Uri.parse("hermes://notifications/agent"))
+        else openIntent
+            .putExtra(com.hermes.mobile.MainActivity.EXTRA_OPEN_SESSION, target)
+            .putExtra(com.hermes.mobile.MainActivity.EXTRA_OPEN_PROFILE, profile)
+            .setData(android.net.Uri.parse("hermes://reply/${android.net.Uri.encode(profile)}/${android.net.Uri.encode(target)}"))
         val open = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, com.hermes.mobile.MainActivity::class.java)
-                .putExtra("hermes_action", "notifications")
-                .setData(android.net.Uri.parse("hermes://notifications/agent"))
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         channel(context).notify(
+            target?.let { "agent:$profile/$it" },
             AGENT_MSG_ID,
             NotificationCompat.Builder(context, CHANNEL_REPLIES)
                 .setSmallIcon(com.hermes.mobile.R.drawable.ic_stat_hermes)
@@ -462,6 +470,7 @@ object Notifier {
                     .setAction(action)
                     .setData(android.net.Uri.parse("hermes://approval-action/${android.net.Uri.encode(entry.id)}/$codeOffset"))
                     .putExtra(ApprovalActionLogic.EXTRA_ENTRY_ID, entry.id)
+                    .putExtra(ApprovalActionLogic.EXTRA_PROMPT_ID, entry.promptId.orEmpty())
                     .putExtra(ApprovalActionLogic.EXTRA_SESSION_ID, sessionId),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )

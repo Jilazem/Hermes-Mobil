@@ -216,5 +216,6 @@ object JarvisLogic {
     fun opensApp(tool: String): Boolean = tool in setOf(
         "phone_open_app", "phone_navigate", "phone_dial", "phone_sms_draft", "phone_open_url",
         "phone_settings", "phone_web_search", "phone_add_event", "phone_set_alarm",
+        "rule_open",
     )
 }

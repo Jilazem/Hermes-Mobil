@@ -79,6 +79,7 @@ class HermesAccessibilityService : AccessibilityService() {
             notificationTimeout = 100
         }
         DiagLog.i("a11y", "erişilebilirlik servisi bağlandı")
+        botCard = PhoneUseOverlay(this).also { it.start() }
         refreshNotice(this)
     }
 
@@ -126,8 +127,11 @@ class HermesAccessibilityService : AccessibilityService() {
     fun foregroundPackage(): String =
         lastPackage.ifBlank { root()?.packageName?.toString().orEmpty() }
 
+    private var botCard: PhoneUseOverlay? = null
+
     override fun onDestroy() {
         instance = null
+        botCard?.stop(); botCard = null
         screenshotExecutor.shutdownNow()
         cancelNotice(this)
         DiagLog.w("a11y", "erişilebilirlik servisi koptu")
@@ -190,12 +194,64 @@ class HermesAccessibilityService : AccessibilityService() {
             focused = node.isFocused,
             visible = node.isVisibleToUser,
             children = children,
+            password = node.isPassword,
+            hint = node.hintText?.toString().orEmpty().trim(),
+            checkable = node.isCheckable,
+            checked = node.isChecked,
+            selected = node.isSelected,
         )
     }
 
     private fun snapshot(): FullControl.UiNode? {
         val r = root() ?: return null
         return snapshot(r, 0, intArrayOf(0))
+    }
+
+    // ── Telefon botu ─────────────────────────────────────────────────
+    // Karar burada verilmez: her çağrı önce PhoneUseGuard'dan geçer. Kill switch yine geçerli.
+
+    fun botSnapshot(): Pair<FullControl.UiNode, String>? {
+        val r = root() ?: return null
+        return snapshot(r, 0, intArrayOf(0)) to r.packageName?.toString().orEmpty()
+    }
+
+    fun botTap(node: FullControl.UiNode, long: Boolean): FullControl.Outcome {
+        if (AgentKillSwitch.isTripped) return FullControl.fail("acil durdurma etkin")
+        if (long) {
+            if (findLive(node)?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true) return FullControl.done("")
+            return if (press(node.bounds.centerX, node.bounds.centerY, 700L)) FullControl.done("") else FullControl.fail("basılamadı")
+        }
+        val live = findLive(node) ?: return FullControl.fail("öğe artık ekranda değil")
+        if (node.editable) { live.performAction(AccessibilityNodeInfo.ACTION_FOCUS); live.performAction(AccessibilityNodeInfo.ACTION_CLICK); return FullControl.done("") }
+        if (clickByNode(node) || press(node.bounds.centerX, node.bounds.centerY, 60L)) return FullControl.done("")
+        return FullControl.fail("dokunulamadı")
+    }
+
+    fun botType(node: FullControl.UiNode, text: String): FullControl.Outcome {
+        if (AgentKillSwitch.isTripped) return FullControl.fail("acil durdurma etkin")
+        val live = findLive(node) ?: return FullControl.fail("yazı alanı artık ekranda değil")
+        if (live.isPassword) return FullControl.fail("parola alanına yazılmaz")
+        live.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val bundle = android.os.Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        return if (live.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)) FullControl.done("") else FullControl.fail("alan yazıyı kabul etmedi")
+    }
+
+    fun botEnter(node: FullControl.UiNode): FullControl.Outcome {
+        if (AgentKillSwitch.isTripped) return FullControl.fail("acil durdurma etkin")
+        if (Build.VERSION.SDK_INT < 30) return FullControl.fail("Enter için Android 11 gerekir")
+        val live = findLive(node) ?: return FullControl.fail("yazı alanı artık ekranda değil")
+        return if (live.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) FullControl.done("") else FullControl.fail("Enter kabul edilmedi")
+    }
+
+    fun botScroll(down: Boolean): FullControl.Outcome {
+        if (AgentKillSwitch.isTripped) return FullControl.fail("acil durdurma etkin")
+        val snap = snapshot() ?: return FullControl.fail("ekran okunamadı")
+        // Önce en büyük kaydırılabilir alanın kendi eylemi, olmazsa yavaş jest.
+        val area = FullControl.walk(snap).filter { it.scrollable && it.visible && it.bounds.height > 200 }.maxByOrNull { it.bounds.area }
+        val id = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        if (area != null && findLive(area)?.performAction(id) == true) return FullControl.done("")
+        val g = FullControl.parseScrollStep(if (down) "down" else "up", null, snap.bounds.width, snap.bounds.height) ?: return FullControl.fail("kaydırılamadı")
+        return if (drag(g)) FullControl.done("") else FullControl.fail("kaydırılamadı")
     }
 
     // ── Komutlar ─────────────────────────────────────────────────────
@@ -285,6 +341,8 @@ class HermesAccessibilityService : AccessibilityService() {
      * tükendiğinde yapılır.
      */
     private fun clickByNode(node: FullControl.UiNode): Boolean {
+        // Telefon botu izin sorarken hiçbir otomatik dokunuş "Evet"e basamaz.
+        if (com.hermes.mobile.data.bots.PhoneUseLive.asking) return false
         var cur: AccessibilityNodeInfo? = findLive(node) ?: return false
         var hops = 0
         while (cur != null && hops < 6) {
@@ -814,6 +872,7 @@ class HermesAccessibilityService : AccessibilityService() {
      */
     private fun press(x: Int, y: Int, durationMs: Long): Boolean {
         if (AgentKillSwitch.isTripped) return false
+        if (com.hermes.mobile.data.bots.PhoneUseLive.asking) return false
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
         return dispatch(GestureDescription.Builder().addStroke(stroke).build(), 3)

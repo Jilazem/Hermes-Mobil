@@ -25,8 +25,8 @@ class EmaModelSourceTest {
 
     @Test
     fun `ema url mobil adapter ucunu kullanir ve sir sorguya yazilmaz`() {
-        val url = EmaModelStore.emaUrl(EmaModelStore.Gateway("http://192.168.140.20:9150/", "abc123"), "config.json")
-        assertEquals("http://192.168.140.20:9150/mobile-api/ema/model/config.json", url)
+        val url = EmaModelStore.emaUrl(EmaModelStore.Gateway("http://192.168.1.20:9150/", "abc123"), "config.json")
+        assertEquals("http://192.168.1.20:9150/mobile-api/ema/model/config.json", url)
         assertFalse("token sorguya sızdı", url.contains("abc123"))
         assertFalse("eski uç hâlâ kullanılıyor: $url", url.contains("/api/files/download"))
         assertFalse("ema-offline yolu kaldı: $url", url.contains("ema-offline"))

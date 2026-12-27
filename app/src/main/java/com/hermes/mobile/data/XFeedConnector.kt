@@ -313,7 +313,19 @@ class XFeedConnector(
                 ?: fallbackRef?.handle
                 ?: "x"
             val authorName = authorObj?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { screenName }
-            val text = tweet["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val rawText = tweet["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val articleObj = tweet["article"]?.jsonObject
+            val articleTitle = articleObj?.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val articlePreview = articleObj?.get("preview_text")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val articleBlocks = (articleObj?.get("content")?.jsonObject?.get("blocks") as? JsonArray)
+                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotBlank) }
+                ?.joinToString("\n")
+                .orEmpty()
+            val text = rawText.ifBlank {
+                listOf(articleTitle, articleBlocks.ifBlank { articlePreview })
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+            }
             val url = tweet["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: fallbackRef?.canonicalUrl
                 ?: "https://x.com/$screenName/status/$id"

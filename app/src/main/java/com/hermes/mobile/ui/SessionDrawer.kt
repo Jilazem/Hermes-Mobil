@@ -355,7 +355,7 @@ fun SessionDrawerContent(
             ) {
                 Text(
                     if (undoKind == UndoKind.Archive) S.t2("Arşivlendi", "Archived")
-                    else S.t2("Silindi", "Deleted"),
+                    else S.t2("Listeden gizlendi", "Hidden from the list"),
                     color = HermesColors.TextSecondary,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
@@ -874,7 +874,10 @@ fun SessionDrawerContent(
             },
             text = {
                 Text(
-                    S.t2("Bu oturum listeden kaldırılacak.", "This session will be removed from the list."),
+                    S.t2(
+                        "Bu sohbet ve bütün mesajları Hermes'ten kalıcı olarak silinecek. Bu işlem geri alınamaz.\n\nYalnız gözünün önünden kalksın istiyorsan sohbeti yana kaydır ya da arşivle.",
+                        "This chat and all its messages will be permanently deleted from Hermes. This cannot be undone.\n\nTo only hide it, swipe the chat or archive it.",
+                    ),
                     color = HermesColors.TextSecondary,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -886,7 +889,7 @@ fun SessionDrawerContent(
                         deleteTarget = null
                     },
                 ) {
-                    Text(S.t2("Kaldır", "Remove"), color = HermesColors.Danger, style = MaterialTheme.typography.bodyMedium)
+                    Text(S.t2("Kalıcı sil", "Delete forever"), color = HermesColors.Danger, style = MaterialTheme.typography.bodyMedium)
                 }
             },
             dismissButton = {
@@ -1344,6 +1347,12 @@ private fun DrawerRowSurface(
             Spacer(Modifier.width(8.dp))
         }
         content()
+        // Yeni arayüz Faz 1: çekmecede de aynı okunmamış rozeti (ana listeyle tek kural).
+        val chatState = ChatRowStates.resolver(row)
+        if (!secimModu && chatState.unread && !row.current) {
+            Spacer(Modifier.width(8.dp))
+            UnreadCountBadge(chatState.unreadCount)
+        }
     }
 }
 
@@ -1353,7 +1362,7 @@ private fun DrawerRowSurface(
  *  - SAĞA 1. çekim: ARM eşiği geçilirse satır YARIDA TAKILIR — kırmızı
  *    zemin + "Silmek için tekrar çek" ipucu; bırakınca toplanmaz.
  *  - Takılıyken SAĞA 2. tam çekim (bırakma eşiği geçilirse): yerel gizleme
- *    (sunucuya gitmez) + "Silindi — Geri Al" satırı.
+ *    (sunucuya gitmez) + "Listeden gizlendi — Geri Al" satırı.
  *  - SOLA tam çekim: arşivle + "Arşivlendi — Geri Al".
  *  - SIFIRLAMA: takılı satır sola geri çekilirse veya üst katman
  *    (listede başka yere dokunma) armed bayrağını kaldırırsa normal duruma
@@ -1464,14 +1473,14 @@ private fun TwoStageSwipeRow(
             ) {
                 Icon(
                     Icons.Default.Delete,
-                    contentDescription = S.t2("Sil", "Delete"),
+                    contentDescription = S.t2("Listeden gizle", "Hide from the list"),
                     tint = HermesColors.Danger,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (deleteArmed) S.t2("Silmek için tekrar çek", "Swipe again to delete")
-                    else S.t2("Sil", "Delete"),
+                    if (deleteArmed) S.t2("Gizlemek için tekrar çek", "Swipe again to hide")
+                    else S.t2("Gizle", "Hide"),
                     color = HermesColors.Danger,
                     style = MaterialTheme.typography.labelMedium,
                 )

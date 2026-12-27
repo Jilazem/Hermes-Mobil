@@ -74,6 +74,13 @@ class ProjectRepository(
     private val dao: ProjectDao,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
+    /**
+     * Çevrimdışı / ağ hatası sırasında telefonda yeniden adlandırılan Mac projeleri (`p_*`):
+     * sonraki `syncWithRemote` çağrısında Mac'in eski adı yerel adı EZMEZ; önce yerel ad Mac'e itilir.
+     */
+    private val pendingLocalRenames: MutableSet<String> =
+        java.util.Collections.synchronizedSet(HashSet())
+
     constructor(context: Context) : this(dao = HermesDatabase.get(context).projectDao())
 
     fun observeProjects(): Flow<List<ProjectEntity>> = dao.observeAll()
@@ -107,9 +114,30 @@ class ProjectRepository(
             pinned = false,
             createdAtMs = ts,
             updatedAtMs = ts,
+            // Alanı kullanıcı (ya da çağıran kod) açıkça verdi: eşitleme ada bakıp değiştirmesin.
+            domainLocked = true,
         )
         dao.upsert(entity)
         entity
+    }
+
+    /**
+     * Dava şablonu: mahkeme, esas no, sonraki duruşma. Yalnız telefonda tutulur
+     * (Mac'te karşılığı yok); eşitleme bu alanlara dokunmaz.
+     */
+    suspend fun updateCaseInfo(
+        projectId: String,
+        court: String,
+        caseNumber: String,
+        hearingAtMs: Long,
+    ) = withContext(Dispatchers.IO) {
+        val existing = dao.getById(projectId) ?: return@withContext
+        val next = existing.copy(
+            caseCourt = court.trim().take(120),
+            caseNumber = caseNumber.trim().take(60),
+            hearingAtMs = hearingAtMs.coerceAtLeast(0L),
+        )
+        if (next != existing) dao.upsert(next)
     }
 
     /**
@@ -155,6 +183,7 @@ class ProjectRepository(
                     pinned = false,
                     createdAtMs = (dto.createdAt * 1000L).takeIf { it > 0L } ?: ts,
                     updatedAtMs = ts,
+                    domainLocked = true,
                 )
                 dao.upsert(entity)
                 return@withContext ProjectMutationResult(project = entity, syncedToMac = true)
@@ -251,6 +280,8 @@ class ProjectRepository(
         val ts = nowMs()
         val updated = existing.copy(
             domain = cleanDomain,
+            // Düzenleme ekranında alanı gören ve kaydeden kullanıcı onu seçmiş sayılır.
+            domainLocked = existing.domainLocked || existing.parentProjectId == null,
             name = cleanName,
             description = description.trim(),
             defaultModel = defaultModel.trim(),
@@ -272,6 +303,7 @@ class ProjectRepository(
                 )
             }
             if (remote.isSuccess) {
+                pendingLocalRenames.remove(projectId)
                 val dto = remote.getOrThrow()
                 val reconciled = updated.copy(
                     name = dto.name.ifBlank { updated.name },
@@ -281,12 +313,16 @@ class ProjectRepository(
                 dao.upsert(reconciled)
                 return@withContext ProjectMutationResult(project = reconciled, syncedToMac = true)
             } else {
+                pendingLocalRenames.add(projectId)
                 return@withContext ProjectMutationResult(
                     project = updated,
                     syncedToMac = false,
                     error = remote.exceptionOrNull()?.message,
                 )
             }
+        }
+        if (isMacProjectId(projectId)) {
+            pendingLocalRenames.add(projectId)
         }
         ProjectMutationResult(project = updated, syncedToMac = false)
     }
@@ -327,9 +363,13 @@ class ProjectRepository(
      * 1. Çevrimdışıyken telefonda oluşturulan üst projeleri (`prj-*`) Mac'e gönderir ve
      *    yerel ID'lerini Mac'in kanonik `p_*` kimliğine taşır.
      * 2. Mac'ten gelen tüm aktif projeleri Room'a yazar (yerel Alan/Sabit/Profil/Model tercihlerini korur).
-     * 3. Mac'te silinmiş veya arşivlenmiş eski `p_*` projelerini telefondan da temizler.
+     * 3. Mac'te silinmiş veya arşivlenmiş eski `p_*` projelerini telefonda gizler (veri silinmez).
      */
-    suspend fun syncWithRemote(port: RemoteProjectsPort?): ProjectSyncResult = withContext(Dispatchers.IO) {
+    suspend fun syncWithRemote(
+        port: RemoteProjectsPort?,
+        /** Mac'e henüz yazılamamış taşımalar: Mac'in eski bilgisi bunları geri almaz. */
+        pendingSessionIds: Set<String> = emptySet(),
+    ): ProjectSyncResult = withContext(Dispatchers.IO) {
         if (port == null) return@withContext ProjectSyncResult(error = "Sunucu bağlantısı yok")
         val ts = nowMs()
         var pushed = 0
@@ -360,6 +400,28 @@ class ProjectRepository(
             pushed++
         }
 
+        // 1b. Çevrimdışıyken telefonda adı değiştirilen Mac projelerinin adını önce Mac'e it
+        val dirtySnapshot = pendingLocalRenames.toList()
+        for (dirtyId in dirtySnapshot) {
+            val local = dao.getById(dirtyId)
+            if (local == null) {
+                pendingLocalRenames.remove(dirtyId)
+                continue
+            }
+            val pushedRename = runCatching {
+                port.updateProject(
+                    id = dirtyId,
+                    name = local.name,
+                    description = local.description,
+                    primaryPath = local.workspacePath.takeIf { it.isNotBlank() },
+                )
+            }
+            if (pushedRename.isSuccess) {
+                pendingLocalRenames.remove(dirtyId)
+                pushed++
+            }
+        }
+
         // 2. Mac'teki güncel otoriter proje listesini çek
         val remoteRes = runCatching { port.listProjects() }.getOrElse { e ->
             return@withContext ProjectSyncResult(pushedToMac = pushed, error = e.message)
@@ -374,34 +436,41 @@ class ProjectRepository(
             val prev = localById[dto.id]
             val wsPath = dto.effectiveWorkspacePath
             val inferred = inferDomain(dto.name, wsPath)
-            val resolvedDomain = when {
-                prev == null -> inferred
-                prev.domain == "Kişisel" && inferred != "Kişisel" -> inferred
-                else -> prev.domain
-            }
+            val resolvedDomain = resolveSyncedDomain(prev, inferred)
+            val keepLocalName = prev != null && dto.id in pendingLocalRenames && prev.name.isNotBlank()
+            val remoteCreatedMs = (dto.createdAt * 1000L).takeIf { it > 0L }
             val merged = ProjectEntity(
                 id = dto.id,
                 domain = resolvedDomain,
                 parentProjectId = null,
-                name = dto.name.trim().ifBlank { prev?.name ?: dto.slug },
-                description = dto.description?.trim() ?: prev?.description.orEmpty(),
+                name = if (keepLocalName) prev!!.name else dto.name.trim().ifBlank { prev?.name ?: dto.slug },
+                description = if (keepLocalName) prev!!.description else (dto.description?.trim() ?: prev?.description.orEmpty()),
                 systemNote = prev?.systemNote.orEmpty(),
                 defaultModel = prev?.defaultModel.orEmpty(),
                 defaultProfile = prev?.defaultProfile.orEmpty(),
                 workspacePath = wsPath.ifBlank { prev?.workspacePath.orEmpty() },
                 pinned = prev?.pinned ?: false,
-                createdAtMs = (dto.createdAt * 1000L).takeIf { it > 0L } ?: (prev?.createdAtMs ?: ts),
-                updatedAtMs = prev?.updatedAtMs ?: ts,
+                createdAtMs = remoteCreatedMs ?: (prev?.createdAtMs ?: ts),
+                updatedAtMs = prev?.updatedAtMs ?: remoteCreatedMs ?: ts,
+                // Yalnız telefonda tutulan alanlar her eşitlemede korunur.
+                archived = prev?.archived ?: false,
+                domainLocked = prev?.domainLocked ?: false,
+                caseCourt = prev?.caseCourt.orEmpty(),
+                caseNumber = prev?.caseNumber.orEmpty(),
+                hearingAtMs = prev?.hearingAtMs ?: 0L,
             )
             dao.upsert(merged)
+            if (prev?.archived == true) dao.setArchivedWithChildren(dto.id, archived = false)
             synced++
         }
 
-        // 3. Mac'te silinmiş / arşivlenmiş eski Mac projelerini telefondan temizle
+        // 3. Mac'te silinmiş / arşivlenmiş eski Mac projelerini telefonda gizle
         var removed = 0
         for (local in localById.values) {
-            if (isMacProjectId(local.id) && local.id !in activeRemoteIds) {
-                deleteProject(local.id)
+            if (isMacProjectId(local.id) && local.id !in activeRemoteIds && !local.archived) {
+                // Alt projeler ve sohbet bağları yalnız telefonda durur: silme, gizle.
+                // Proje Mac'te geri açılırsa hepsi olduğu gibi döner.
+                dao.setArchivedWithChildren(local.id, archived = true)
                 removed++
             }
         }
@@ -413,6 +482,7 @@ class ProjectRepository(
             val currentMap = dao.listSessionMappingsOnce().associate { it.sessionId to it.projectId }
             for ((sid, pid) in remoteSessionMap) {
                 if (sid.isBlank() || pid !in activeRemoteIds) continue
+                if (sid in pendingSessionIds) continue
                 val existingPid = currentMap[sid]
                 val shouldUpdate = existingPid == null ||
                     parseDomainTarget(existingPid) != null ||
@@ -452,7 +522,7 @@ class ProjectRepository(
         val cleanName = name.trim()
         require(cleanName.isNotEmpty()) { "Proje adı boş olamaz." }
         suspend fun findExisting(): ProjectEntity? =
-            dao.listAllOnce().firstOrNull { it.parentProjectId == null && it.name.trim().equals(cleanName, ignoreCase = true) }
+            dao.listAllOnce().firstOrNull { it.parentProjectId == null && !it.archived && it.name.trim().equals(cleanName, ignoreCase = true) }
 
         findExisting()?.let { return@withContext it }
         if (port != null) {
@@ -497,6 +567,18 @@ class ProjectRepository(
             "UYAP Mobil (UYAP+) üzerinden gönderilen bilirkişi rapor ve dosya inceleme görevleri"
 
         fun isMacProjectId(id: String): Boolean = id.startsWith("p_")
+
+        /**
+         * Eşitlemede alan kararı: yeni proje ada göre yerleşir; kullanıcının seçtiği
+         * (kilitli) alan asla değişmez. Kilitsiz "Kişisel" yalnız ilk yerleşimin boş
+         * kalmış hali sayılır ve daha iyi bir tahmin gelirse güncellenir.
+         */
+        fun resolveSyncedDomain(prev: ProjectEntity?, inferred: String): String = when {
+            prev == null -> inferred
+            prev.domainLocked -> prev.domain
+            prev.domain == "Kişisel" && inferred != "Kişisel" -> inferred
+            else -> prev.domain
+        }
 
         fun domainTargetId(domain: String): String = DOMAIN_PREFIX + normalizeDomain(domain)
 

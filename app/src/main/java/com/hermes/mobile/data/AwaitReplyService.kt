@@ -7,9 +7,12 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
@@ -45,6 +48,9 @@ import androidx.core.content.ContextCompat
  */
 class AwaitReplyService : Service() {
 
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -71,11 +77,14 @@ class AwaitReplyService : Service() {
             return START_NOT_STICKY
         }
 
+        acquireWakeLock()
+
         // 2) Geç start yarışı: bu arada "bekleme bitti" dendiyse onayı ver ve
         //    hemen kapan (stopService çağrılmadığı için çökme üretilmez).
         val shouldStop = lifecycle.onForegroundConfirmed()
         if (shouldStop || !lifecycle.awaiting()) {
             DiagLog.d("await", "gec start onaylandi ve durduruldu (yaris kapatildi)")
+            releaseWakeLock()
             runCatching { stopSelf() }
         }
         return START_NOT_STICKY
@@ -83,6 +92,8 @@ class AwaitReplyService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         DiagLog.w("await", "Android dataSync foreground time budget reached; stopping cleanly")
+        releaseWakeLock()
+        synchronized(holders) { holders.clear() }
         lifecycle.onServiceDestroyed()
         watchdog.removeCallbacksAndMessages(null)
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -90,9 +101,51 @@ class AwaitReplyService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         lifecycle.onServiceDestroyed()
         watchdog.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            val existing = wakeLock
+            if (existing == null || !existing.isHeld) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HermesMobil:AwaitReply").apply {
+                        setReferenceCounted(false)
+                        acquire(WAKE_LOCK_TIMEOUT_MS)
+                    }
+                }
+            }
+        }.onFailure { DiagLog.w("await", "WakeLock alinamadi: ${it.javaClass.simpleName}") }
+        // Ekran kapandığında Samsung/Android Wi-Fi uykusunun TCP soketini ECONNABORTED ile kesmesini önler.
+        runCatching {
+            val existingWifi = wifiLock
+            if (existingWifi == null || !existingWifi.isHeld) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                if (wm != null) {
+                    @Suppress("DEPRECATION")
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wm.createWifiLock(mode, "HermesMobil:AwaitWifi").apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                }
+            }
+        }.onFailure { DiagLog.w("await", "WifiLock alinamadi: ${it.javaClass.simpleName}") }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
     }
 
     private fun ensureChannel() {
@@ -105,24 +158,7 @@ class AwaitReplyService : Service() {
         }
     }
 
-    private fun notification(): Notification {
-        ensureChannel()
-        val open = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, com.hermes.mobile.MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("Hermes çalışıyor")
-            .setContentText("Yanıt gelince haber verilecek")
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .build()
-    }
+    private fun notification(): Notification = buildNotification(this, currentSummary())
 
     companion object {
         private const val CHANNEL = "hermes_await"
@@ -130,17 +166,49 @@ class AwaitReplyService : Service() {
 
         /** start onayı için beklenen en uzun süre (sistem sınırı 5 sn). */
         private const val CONFIRM_TIMEOUT_MS = 3_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 15 * 60_000L
+
+        const val HOLDER_HERMES = "hermes"
+        const val HOLDER_LOCAL_BOT = "local_bot"
 
         private val lifecycle = AwaitLifecycle()
+        private val holders = LinkedHashMap<String, String>()
         private val watchdog = Handler(Looper.getMainLooper())
 
+        internal fun currentSummary(): String = synchronized(holders) {
+            holders.values.lastOrNull { it.isNotBlank() } ?: "Yanıt gelince haber verilecek"
+        }
+
+        internal fun updateHolders(holder: String, active: Boolean, summary: String = ""): Boolean = synchronized(holders) {
+            if (active) holders[holder] = summary.ifBlank { "Yanıt gelince haber verilecek" }
+            else holders.remove(holder)
+            holders.isNotEmpty()
+        }
+
+        internal fun clearHoldersForTest() = synchronized(holders) { holders.clear() }
+
         /**
-         * Tek giriş noktası: "yanıt bekleniyor mu?" durumunu bildirir.
-         *
-         * ChatViewModel bunu **durum değişiminde** çağırır; tekrar eden çağrılar
-         * yeni bir `startForegroundService` üretmez (karar [AwaitLifecycle]'ta).
+         * Çoklu sahip desteği: Hermes sohbeti ile yerel Open Bot / Ortak Havuz birbirinin
+         * arka plan korumasını yanlışlıkla kapatmaz; son aktif iş bitince servis durur.
          */
-        fun setAwaiting(context: Context, awaiting: Boolean) {
+        fun setHolder(context: Context, holder: String, active: Boolean, summary: String = "") {
+            val anyActive = updateHolders(holder, active, summary)
+            applyAwaiting(context, anyActive)
+            if (anyActive && lifecycle.isConfirmed()) {
+                runCatching {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(FG_ID, buildNotification(context, currentSummary()))
+                }
+            }
+        }
+
+        /**
+         * Tek giriş noktası (Hermes sohbeti): "yanıt bekleniyor mu?" durumunu bildirir.
+         */
+        fun setAwaiting(context: Context, awaiting: Boolean) =
+            setHolder(context, HOLDER_HERMES, awaiting, "Yanıt gelince haber verilecek")
+
+        private fun applyAwaiting(context: Context, awaiting: Boolean) {
             when (lifecycle.setAwaiting(awaiting)) {
                 AwaitLifecycle.Action.START -> {
                     val result = runCatching {
@@ -155,7 +223,7 @@ class AwaitReplyService : Service() {
                         lifecycle.onServiceDestroyed()
                         DiagLog.w("await", "startForegroundService reddedildi: ${result.exceptionOrNull()?.message}")
                     } else {
-                        DiagLog.d("await", "yanit bekleniyor - servis istendi")
+                        DiagLog.d("await", "yanit bekleniyor - servis istendi (${currentSummary()})")
                         scheduleWatchdog()
                     }
                 }
@@ -169,6 +237,31 @@ class AwaitReplyService : Service() {
 
                 AwaitLifecycle.Action.NONE -> Unit
             }
+        }
+
+        private fun buildNotification(context: Context, summary: String): Notification {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.createNotificationChannel(
+                    NotificationChannel(CHANNEL, "Yanıt bekleniyor", NotificationManager.IMPORTANCE_MIN)
+                        .apply { setShowBadge(false) },
+                )
+            }
+            val open = PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, com.hermes.mobile.MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            return NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("Hermes arka planda çalışıyor")
+                .setContentText(summary)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .build()
         }
 
         /** Tur-5 API'si — çağıranlar için kısayol. */

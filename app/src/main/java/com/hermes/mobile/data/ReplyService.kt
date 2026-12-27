@@ -78,8 +78,14 @@ class ReplyService : Service() {
             // V5-3: araçtan sesle yazılan soru da akışa düşsün (iki taraflı akış).
             if (carVoice) Notifier.carFlow(this, text, session, profile?.id ?: profileId, isUser = true)
             // Local phone commands are handled on IO, never on the service's UI thread.
-            val phone = PhoneIntent.parse(text)?.takeIf { carVoice || it.tool == "phone_messages" || it.tool == "phone_reply" }
-            if (phone != null) {
+            val decision = PhoneCommandGate.resolve("reply:${session.orEmpty()}", text)
+            val phone = (decision as? PhoneCommandGate.Result.Run)?.action
+                ?.takeIf { carVoice || it.tool == "phone_messages" || it.tool == "phone_reply" }
+            val askFirst = (decision as? PhoneCommandGate.Result.Ask)?.let { it.question + " Göndermek için \"evet gönder\" yaz ya da söyle." }
+                ?: (decision as? PhoneCommandGate.Result.Dropped)?.message
+            if (askFirst != null) {
+                answer = askFirst
+            } else if (phone != null) {
                 answer = PhoneTools(applicationContext, ShizukuBridge()).execute(phone.tool, phone.toJson())
             } else {
                 val gw = GatewayWsClient(profile).also { gateway = it }
@@ -96,8 +102,9 @@ class ReplyService : Service() {
                     val model = settings.modelsByServer[profile.id]
                         ?: settings.lastModel.takeIf { settings.modelsByServer.isEmpty() }.orEmpty()
                     val parts = model.split("|", limit = 2)
-                    if (parts.size == 2) check(modelSwitchAccepted(
-                        gw.slashExec(sid, "/model ${parts[1]} --provider ${parts[0]}"))) { "Kayıtlı model seçilemedi" }
+                    if (parts.size == 2) try { gw.switchSessionModel(sid, provider = parts[0], model = parts[1]) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { DiagLog.w("reply", "kayıtlı model seçilemedi: ${e.message?.take(120)}") }
                 }
                 val eventCounts = mutableMapOf<String, Int>()
                 val response = NotificationReply(sid)

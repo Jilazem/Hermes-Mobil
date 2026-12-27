@@ -238,6 +238,13 @@ object FullControl {
          */
         val visible: Boolean = true,
         val children: List<UiNode> = emptyList(),
+        /** Parola alanı: telefon botu bunu ne okur ne yazar. */
+        val password: Boolean = false,
+        val hint: String = "",
+        val checkable: Boolean = false,
+        val checked: Boolean = false,
+        /** Sekme, saat kadranı gibi seçimli öğelerde "şu an bu seçili". */
+        val selected: Boolean = false,
     ) {
         /** Arama için birleşik etiket — metin ve açıklama birlikte. */
         val label: String get() = listOf(text, desc).filter { it.isNotBlank() }.joinToString(" ")
@@ -622,8 +629,18 @@ object FullControl {
             }
         }
 
-        val tree = encode(root)
+        // Boş kabuklar bütçeyi yemesin; bilgi taşıyan her düğüm kalır.
+        val useful = prune(root) ?: root
+        var tree = encode(useful)
         val nodes = walk(root).count()
+
+        // Hâlâ sığmıyorsa ağacı atmak yerine düğüm sayısını azaltarak dene.
+        for (smaller in listOf(250, 150, 90, 50)) {
+            if (tree == null || tree.toString().length <= maxChars - 2_000 || smaller >= maxNodes) continue
+            budget = smaller
+            tree = encode(useful)
+            truncated = true
+        }
 
         var text = buildJsonObject {
             put("ok", JsonPrimitive(true))

@@ -335,7 +335,7 @@ fun ProfileEditorDialog(
                     value = url,
                     onValueChange = { url = it },
                     label = { Text(S.t2("Adres", "Address")) },
-                    placeholder = { Text("http://192.168.1.101:9120") },
+                    placeholder = { Text("http://192.168.1.100:9120") },
                     singleLine = true,
                 )
                 // B3 (v6.3): "Örnek profil" uyarısı yalnız profil gerçekten
@@ -373,7 +373,7 @@ fun ProfileEditorDialog(
                     value = remote,
                     onValueChange = { remote = it },
                     label = { Text(S.t2("Uzak adres (ev dışı)", "Remote address (off-network)")) },
-                    placeholder = { Text("https://hermes.winterfell07.keenetic.pro") },
+                    placeholder = { Text("https://hermes.example.com") },
                     singleLine = true,
                 )
                 Text(
@@ -544,7 +544,7 @@ private fun QrPairingDialog(
                     value = raw,
                     onValueChange = { raw = it },
                     label = { Text(S.t2("QR metni / bağlantı", "QR payload / link")) },
-                    placeholder = { Text("hermes://pair?url=http://192.168.1.101:9120&token=...") },
+                    placeholder = { Text("hermes://pair?url=http://192.168.1.100:9120&token=...") },
                     minLines = 3,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),

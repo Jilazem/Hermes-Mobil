@@ -114,9 +114,9 @@ class HermesV763InteractiveTest {
         val profile = com.hermes.mobile.data.ServerProfile(
             id = "srv-1",
             name = "Test",
-            baseUrl = "http://192.168.1.101:8080",
+            baseUrl = "http://192.168.1.100:8080",
             token = "xyz",
         )
-        assertEquals("http://192.168.1.101:9120/#/", profile.webDashboardUrl)
+        assertEquals("http://192.168.1.100:9120/#/", profile.webDashboardUrl)
     }
 }

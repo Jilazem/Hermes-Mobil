@@ -457,6 +457,8 @@ fun ProjectEditorDialog(
         profile: String,
         note: String,
     ) -> Unit,
+    /** 3. aşama: Adliye projelerinde dava şablonu (mahkeme, esas no, duruşma ms; 0 = yok). */
+    onConfirmCase: ((court: String, caseNumber: String, hearingAtMs: Long) -> Unit)? = null,
 ) {
     val isEdit = existing != null
     val isSub = existing?.parentProjectId != null || parentProject != null
@@ -481,6 +483,14 @@ fun ProjectEditorDialog(
     var systemNote by remember(existing, parentProject) {
         mutableStateOf(existing?.systemNote ?: parentProject?.systemNote.orEmpty())
     }
+    var caseCourt by remember(existing) { mutableStateOf(existing?.caseCourt.orEmpty()) }
+    var caseNumber by remember(existing) { mutableStateOf(existing?.caseNumber.orEmpty()) }
+    var hearingText by remember(existing) {
+        mutableStateOf(ProjectCaseLogic.formatHearing(existing?.hearingAtMs ?: 0L))
+    }
+    val showCase = onConfirmCase != null && domain == "Adliye"
+    val hearingMs = ProjectCaseLogic.parseHearing(hearingText)
+    val hearingInvalid = showCase && hearingMs == null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -567,6 +577,41 @@ fun ProjectEditorDialog(
                     maxLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (showCase) {
+                    Text(
+                        text = S.t2("Dava bilgisi (yalnız telefonda tutulur)", "Case info (kept on phone)"),
+                        color = HermesColors.TextMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    OutlinedTextField(
+                        value = caseCourt,
+                        onValueChange = { caseCourt = it },
+                        label = { Text(S.t2("Mahkeme", "Court")) },
+                        placeholder = { Text("Korkuteli 4. AHM") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = caseNumber,
+                        onValueChange = { caseNumber = it },
+                        label = { Text(S.t2("Esas no", "Case no")) },
+                        placeholder = { Text("2026/38 E") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = hearingText,
+                        onValueChange = { hearingText = it },
+                        label = { Text(S.t2("Sonraki duruşma (GG.AA.YYYY, saat isteğe bağlı)", "Next hearing (DD.MM.YYYY)")) },
+                        placeholder = { Text("18.02.2027 10:30") },
+                        singleLine = true,
+                        isError = hearingInvalid,
+                        supportingText = if (hearingInvalid) {
+                            { Text(S.t2("Tarih anlaşılmadı, örnek: 18.02.2027", "Use e.g. 18.02.2027")) }
+                        } else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 if (existing != null && onRequestDelete != null) {
                     Spacer(Modifier.height(2.dp))
                     TextButton(
@@ -589,8 +634,9 @@ fun ProjectEditorDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = name.trim().isNotEmpty(),
+                enabled = name.trim().isNotEmpty() && !hearingInvalid,
                 onClick = {
+                    if (showCase) onConfirmCase?.invoke(caseCourt.trim(), caseNumber.trim(), hearingMs ?: 0L)
                     onConfirm(
                         domain,
                         existing?.parentProjectId ?: parentProject?.id,

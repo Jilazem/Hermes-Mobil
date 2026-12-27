@@ -59,7 +59,7 @@ class SecretStoreTest {
         val p = ServerProfile(
             id = "mac-1",
             name = "Mac Mini",
-            baseUrl = "http://192.168.1.101:9150",
+            baseUrl = "http://192.168.1.100:9150",
             token = "tok-secret-123",
         )
         profiles.upsert(p)

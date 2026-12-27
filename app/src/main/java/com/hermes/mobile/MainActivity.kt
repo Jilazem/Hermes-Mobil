@@ -29,6 +29,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Surface
 import com.hermes.mobile.data.PROJECT_DOMAIN_ALL
 import com.hermes.mobile.data.ProjectRepository
@@ -83,6 +86,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -143,20 +147,9 @@ class MainActivity : ComponentActivity() {
     private var carLaunchRedirect = false
 
     /** CAR_LAUNCHER is a UI route, never a message inbox or a phone-command request. */
-    @Suppress("DEPRECATION")
     private fun openCarEntry(incoming: Intent?, finishRouter: Boolean): Boolean {
         if (incoming?.hasCategory("android.intent.category.CAR_LAUNCHER") != true) return false
-        com.hermes.mobile.car.MolaCarMode.enableBoth(this)
-        // AA girişinde de istenir: süreç AA oturumu boyunca ayakta kalmalı.
-        requestBatteryExemptionOnce()
-        val displayId = runCatching {
-            if (android.os.Build.VERSION.SDK_INT >= 30) display?.displayId else windowManager.defaultDisplay.displayId
-        }.getOrNull()
-        val target=Intent(this,com.hermes.mobile.car.ParkedMolaActivity::class.java)
-            .putExtra("hermes_car_entry",true)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        if (displayId!=null) startActivity(target,android.app.ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle())
-        else startActivity(target)
+        com.hermes.mobile.car.CarEntry.open(this)
         if (finishRouter) { carLaunchRedirect = true; finish() }
         return true
     }
@@ -620,33 +613,16 @@ class MainActivity : ComponentActivity() {
         handleActionIntent(intent)
     }
 
-    /**
-     * Android Auto oturumunda ekran kilitliyken süreç Doze'a düşmesin: bir kez pil
-     * optimizasyonu muafiyeti istenir. Kullanıcı reddederse bir daha sorulmaz (tekrar
-     * soran diyalog sürüş başlangıcını kesintiye uğratıyordu).
-     */
-    @android.annotation.SuppressLint("BatteryLife")
-    private fun requestBatteryExemptionOnce() {
-        val power = getSystemService(android.os.PowerManager::class.java) ?: return
-        if (power.isIgnoringBatteryOptimizations(packageName)) return
-        val prefs = getSharedPreferences("hermes_battery", MODE_PRIVATE)
-        if (prefs.getBoolean("asked", false)) return
-        prefs.edit().putBoolean("asked", true).apply()
-        runCatching {
-            startActivity(
-                Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                    .setData(android.net.Uri.parse("package:$packageName"))
-            )
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (openCarEntry(intent,true)) return
         com.hermes.mobile.car.MolaCarMode.enableBoth(this)
-        requestBatteryExemptionOnce()
+        com.hermes.mobile.car.CarEntry.requestBatteryExemptionOnce(this)
         enableEdgeToEdge()
         com.hermes.mobile.data.AddressHealth.onNetworkInterfaceChanged(isCellularOnlyNetwork())
+        // Ağ dinleyicisi başka iş parçacığından gelir: model ikisinde birden kurulursa biri silinir ve
+        // açılış kısayolu (bot simgesi gibi) kaybolur. Bu yüzden önce burada kurulur.
+        chatViewModel.pendingAction.value
         runCatching {
             getSystemService(android.net.ConnectivityManager::class.java)?.let { cm ->
                 cm.registerDefaultNetworkCallback(networkCallback)
@@ -827,6 +803,8 @@ class MainActivity : ComponentActivity() {
                     enabled = settings.biometricLock,
                     onDisable = { viewModel.settingsStore.update { it.copy(biometricLock = false) } },
                 ) {
+                // Kaydırma bütün ekranlarda tek yerden izlenir; bot hareketleri o sırada durur.
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().nestedScroll(com.hermes.mobile.ui.bots.OrbPause)) {
                 HermesApp(
                     onFinish = { finish() },
                     state = state,
@@ -854,6 +832,7 @@ class MainActivity : ComponentActivity() {
                     onEnterAssistantMode = ::enterAssistantMode,
                     onMakeDefaultAssistant = ::makeDefaultAssistant,
                 )
+                }
                 }
               }
             }
@@ -911,6 +890,8 @@ class MainActivity : ComponentActivity() {
  * satıra sığıyor ve dokunma alanları büyüyor.
  */
 private enum class Tab(val icon: ImageVector) {
+    // Yeni arayüz Faz 2: senden bekleyenler, yapılacaklar, okunmamışlar tek ekranda.
+    Today(Icons.Default.WbSunny),
     Chat(Icons.AutoMirrored.Filled.Message),
     Feed(Icons.Default.DynamicFeed),
     Bots(Icons.Default.SmartToy),
@@ -924,18 +905,25 @@ private enum class Tab(val icon: ImageVector) {
     Modules(Icons.Default.Extension),
     Tasks(Icons.Default.TaskAlt),
     Phone(Icons.Default.PhoneAndroid),
+    // 4. aşama: alt çubukta Projeler (ana duvarın proje görünümü) ve Ben (düz liste).
+    Projects(Icons.Default.Folder),
+    Me(Icons.Default.Person),
 }
 
 private val CONTROL_SUB_TABS = setOf(
     Tab.Control, Tab.Settings, Tab.Tasks, Tab.Phone, Tab.Panel, Tab.Notifications, Tab.Following, Tab.Modules,
 )
 
+/** Ben sekmesi altında açılan ekranlar; alt çubukta Ben seçili görünür. */
+private val ME_TABS = CONTROL_SUB_TABS + setOf(Tab.Me)
+
 /** Etiketler dile göre çözülüyor, o yüzden enum sabiti olamaz. */
 @Composable
 private fun Tab.label(): String = when (this) {
+    Tab.Today -> S.t2("Bugün", "Today")
     Tab.Chat -> S.t2("Sohbet", "Chat")
     Tab.Feed -> S.t2("Akış", "Feed")
-    Tab.Bots -> S.t2("Asistanlar", "Assistants")
+    Tab.Bots -> S.t2("Botlar", "Bots")
     Tab.Control -> S.t2("Kontrol", "Control")
     Tab.Web -> "Web"
     Tab.Tasks -> S.t2("Görevler", "Tasks")
@@ -945,6 +933,8 @@ private fun Tab.label(): String = when (this) {
     Tab.Panel -> S.tabPanel
     Tab.Modules -> S.t2("Modüller", "Modules")
     Tab.Settings -> S.tabSettings
+    Tab.Projects -> S.t2("Projeler", "Projects")
+    Tab.Me -> S.t2("Ben", "Me")
 }
 
 @Composable
@@ -990,8 +980,16 @@ private fun HermesApp(
     onMakeDefaultAssistant: () -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf(Tab.Chat) }
-    var lastControlTab by rememberSaveable { mutableStateOf(Tab.Settings) }
+    // 4. aşama: ana duvarın görünümü; Projeler sekmesi bunu Projects yapar.
+    var homeMode by rememberSaveable { mutableStateOf(com.hermes.mobile.ui.HomeViewMode.Cards) }
     val chatSavedState = rememberSaveableStateHolder()
+    // Botlar sekmesi: iç sayfa yığını sekme değişince korunur; dışarıdan gelen hedef [botRequest].
+    val botsSavedState = rememberSaveableStateHolder()
+    var botRequest by rememberSaveable { mutableStateOf<String?>(null) }
+    var botsInner by remember { mutableStateOf(false) }
+    // Bot sayfasından açılan Hermes sohbetinde geri = Botlar.
+    var chatFromBots by rememberSaveable { mutableStateOf(false) }
+
     // Sohbet açılış ekranıdır; oturumlar ☰ çekmecesinde yer alır.
     var showHome by rememberSaveable { mutableStateOf(true) }
     var phoneMacrosOpen by rememberSaveable { mutableStateOf(false) }
@@ -1077,7 +1075,13 @@ private fun HermesApp(
         if (projectsSyncing) return
         projectScope.launch {
             projectsSyncing = true
-            val res = projectRepo.syncWithRemote(chatViewModel.projectsPort)
+            com.hermes.mobile.data.PendingProjectMoves.init(projectCtx.applicationContext)
+            // Önce Mac'e yazılamamış taşımaları yeniden dene; hâlâ bekleyenleri Mac'in eski bilgisi geri almasın.
+            runCatching { com.hermes.mobile.data.PendingProjectMoves.retryAll(chatViewModel.gateway.value) }
+            val res = projectRepo.syncWithRemote(
+                chatViewModel.projectsPort,
+                pendingSessionIds = com.hermes.mobile.data.PendingProjectMoves.ids(),
+            )
             projectsSyncing = false
             if (showToast) {
                 val msg = if (res.error != null) {
@@ -1102,20 +1106,13 @@ private fun HermesApp(
     val voiceMsgState by chatViewModel.voiceMsg.state.collectAsStateWithLifecycle()
 
     // ── JARVIS-2 (tur24) ──────────────────────────────────────────────
-    val jarvisMode by chatViewModel.jarvisMode.collectAsStateWithLifecycle()
     val jarvisLoopPhase by chatViewModel.jarvisLoop.state.collectAsStateWithLifecycle()
-    val jarvisCaptions by chatViewModel.captions.collectAsStateWithLifecycle()
     // Döngü kendi çalarından okur — seviye hattı voiceMsg.speakLevel'e bağlı
     // değil; şimdilik 0 (reaktor Speaking'te nefes animasyonuyla çalışır).
     val jarvisSpeakLevel = 0f
     // Tur-23: çalan sesin gerçek seviyesi — asistan şeridi görseli için.
     val voiceSpeakLevel by chatViewModel.voiceMsg.speakLevel.collectAsStateWithLifecycle()
     val voicePrefillState by chatViewModel.voicePrefill.collectAsStateWithLifecycle()
-    // Tur-12: "Isıt" durumu — bölümden çıkılsa da ısıtma sürer, dönünce "Hazır ✓".
-    val voiceWarmState by chatViewModel.voiceWarmState.collectAsStateWithLifecycle()
-    // Tur-21: yerel TTS indirme durumu + yerel LLM sağlık noktası.
-    val localTtsState by chatViewModel.localTts.collectAsStateWithLifecycle()
-    val localHealthState by chatViewModel.liveLocalHealth.collectAsStateWithLifecycle()
     val panel by panelViewModel.state.collectAsStateWithLifecycle()
 
     // FR-001: canlı oturum başlık zinciri TEK kaynaktan — liveSessionTitle
@@ -1204,6 +1201,7 @@ private fun HermesApp(
     val screenLabel = when {
         detail != null -> "Oturum detayı"
         else -> when (tab) {
+            Tab.Today -> "Bugün"
             Tab.Chat -> "Sohbet"
             Tab.Feed -> "Akış"
             Tab.Bots -> "Asistanlar"
@@ -1216,6 +1214,8 @@ private fun HermesApp(
             Tab.Phone -> "Telefon"
             Tab.Modules -> "Modüller"
             Tab.Settings -> "Ayarlar"
+            Tab.Projects -> "Projeler"
+            Tab.Me -> "Ben"
         }
     }
     LaunchedEffect(screenLabel, chat.sessionId) {
@@ -1264,7 +1264,6 @@ private fun HermesApp(
             initialTelemetry = resolveSessionTelemetry(fallback.row.dbId, fallback.row.liveId),
         )
     }
-    val shizukuState by chatViewModel.shizuku.state.collectAsStateWithLifecycle()
     val sharedText by chatViewModel.sharedText.collectAsStateWithLifecycle()
     // Paylaşım hedefi seçim ekranı (ShareProxyActivity / DocumentViewProxyActivity'den gelir).
     val shareTargetVisible by chatViewModel.shareTargetVisible.collectAsStateWithLifecycle()
@@ -1349,10 +1348,25 @@ private fun HermesApp(
     // tuşu artık açık çekmeceyi kapatır (ModalNavigationDrawer, FR-001d).
     // (Çekmece state'leri yukarıda, drawerRowList'ten önce tanımlı.)
 
+    LaunchedEffect(tab, showHome) { if (tab != Tab.Chat || showHome) chatFromBots = false }
     // Kısayol / asistan hareketi: hangi ekranda olursak olalım isteneni aç.
     val pendingAction by chatViewModel.pendingAction.collectAsStateWithLifecycle()
     LaunchedEffect(pendingAction) {
-        when (pendingAction) {
+        // Telefonun ana ekranındaki bot simgesi ya da Botlar kısayolu.
+        val botTarget = pendingAction?.takeIf { it == "bots" || it.startsWith("bot:") || it.startsWith("bottalk:") || it == "rules" || it.startsWith("rules:") }
+        val hermesRuleTaskId = pendingAction?.takeIf { it.startsWith("hermes_rule_task:") }?.removePrefix("hermes_rule_task:")
+        if (hermesRuleTaskId != null) {
+            val prompt = com.hermes.mobile.data.bots.rules.RuleRuntime.takePendingHermesTask(hermesRuleTaskId)
+            tab = Tab.Chat
+            showHome = false
+            if (!prompt.isNullOrBlank()) {
+                activeNewChatTargetId = null
+                chatViewModel.startNewChatAndSend(prompt)
+            }
+        } else if (pendingAction == "open_x_feed") {
+            tab = Tab.Feed
+        } else if (botTarget != null) { tab = Tab.Bots; botRequest = if (botTarget == "bots") "hub" else botTarget }
+        else when (pendingAction) {
             // Tur-13: asistan hareketi — sohbet öne gelir, bas-konuş öne çıkar,
             // mikrofon izni sorulur. Kayıt KENDİLİĞİNDEN başlamaz.
             "assistant" -> {
@@ -1368,6 +1382,8 @@ private fun HermesApp(
             "new" -> { tab = Tab.Chat; showHome = false; chatViewModel.newSession() }
             "chat" -> { tab = Tab.Chat; showHome = false }
             "notifications" -> { tab = Tab.Notifications; showHome = false }
+            // 5. aşama: widget ve sabah özeti Bugün ekranını açar.
+            "today" -> { tab = Tab.Today; showHome = true }
             // "Hey Jarvis" bildirimi (Hermes varsayılan asistan değilken).
             "jarvis" -> { if (onNeedMic()) jarvisOpen = true }
             "camera" -> { tab = Tab.Chat; if (onNeedCamera()) cameraFullScreen = true }
@@ -1403,9 +1419,116 @@ private fun HermesApp(
             chat.storedSessionId?.takeIf { it.isNotBlank() && it != sid }?.let { inbox.markSessionRead(pid, it) }
         }
     }
+
+    // ── Yeni arayüz Faz 1: okunmamış + durum modeli ─────────────────────
+    // Okuma kaydı cihazda; sohbet ekranda açıkken birkaç saniyede bir "görüldü"
+    // yazılır, çıkınca son kez yazılır. Sunucu saati ileride olsa da satırın son
+    // etkinliğinden geri kalmasın diye o da hesaba katılır.
+    remember(appContext) { com.hermes.mobile.data.SessionReadStore.init(appContext); true }
+    // Akış gece işi (şarj + ev Wi-Fi, 01:00-07:00): kurulu değilse kurulur.
+    remember(appContext) {
+        com.hermes.mobile.data.FeedDecisionStore.init(appContext)
+        runCatching { com.hermes.mobile.data.NightFeedScheduler.ensureScheduled(appContext) }
+        // 5. aşama: sabah özeti yalnız Ben'den açıldıysa kurulur (varsayılan kapalı).
+        runCatching { com.hermes.mobile.data.MorningBriefScheduler.ensureScheduled(appContext) }
+        if (BuildConfig.DEBUG) {
+            // Telefonun regex motoru JVM testlerinden katı: desenleri gerçek cihazda dener.
+            com.hermes.mobile.data.DiagLog.i("regex", com.hermes.mobile.data.RegexSelfCheck.run())
+            com.hermes.mobile.data.DiagLog.i("gece", com.hermes.mobile.data.NightFeedScheduler.describe(appContext))
+            // Veritabanı geçişinden sonra satırların durduğunu cihazda görmek için sayım.
+            Thread {
+                runCatching {
+                    val db = com.hermes.mobile.data.db.HermesDatabase.get(appContext).openHelper.readableDatabase
+                    fun n(sql: String): Int = db.query(sql).use { c -> if (c.moveToFirst()) c.getInt(0) else -1 }
+                    val yedek = java.io.File(appContext.filesDir, "db-yedek").list()?.sorted()?.joinToString(",") ?: "-"
+                    "surum=${db.version} projeler=${n("SELECT COUNT(*) FROM projects")} " +
+                        "bag=${n("SELECT COUNT(*) FROM session_project_map")} " +
+                        "akis=${n("SELECT COUNT(*) FROM feed_items")} " +
+                        "durusma=${n("SELECT COUNT(*) FROM projects WHERE hearing_at_ms > 0")} yedek=$yedek"
+                }.onSuccess { com.hermes.mobile.data.DiagLog.i("db", it) }
+                    .onFailure { com.hermes.mobile.data.DiagLog.w("db", "sayım okunamadı: ${it.javaClass.simpleName}") }
+            }.start()
+        }
+        true
+    }
+    val readState by com.hermes.mobile.data.SessionReadStore.state.collectAsStateWithLifecycle()
+    val approvalEntries by com.hermes.mobile.data.ApprovalCenter.entries.collectAsStateWithLifecycle()
+    val openRowEpoch by androidx.compose.runtime.rememberUpdatedState(
+        drawerAllRows.firstOrNull { r ->
+            val sidNow = chat.sessionId
+            sidNow != null && (sidNow == r.liveId || sidNow == r.dbId ||
+                (chat.storedSessionId != null && chat.storedSessionId == r.dbId))
+        }?.epochSeconds ?: 0.0,
+    )
+    LaunchedEffect(chatVisible, chat.sessionId, chat.storedSessionId) {
+        val keys = listOfNotNull(chat.sessionId, chat.storedSessionId).filter { it.isNotBlank() }.distinct()
+        if (!chatVisible || keys.isEmpty()) return@LaunchedEffect
+        fun seenNow() = maxOf(com.hermes.mobile.data.SessionReadStore.nowSeconds(), openRowEpoch)
+        try {
+            while (true) {
+                com.hermes.mobile.data.SessionReadStore.markSeen(keys, seenNow())
+                kotlinx.coroutines.delay(4_000)
+            }
+        } finally {
+            com.hermes.mobile.data.SessionReadStore.markSeen(keys, seenNow())
+        }
+    }
+    val pendingApprovalSessions = remember(approvalEntries) {
+        approvalEntries
+            .filter { it.decision == com.hermes.mobile.data.ApprovalDecision.Pending }
+            .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
+            .toSet()
+    }
+    val unreadNoticesBySession = remember(notices, settings.mutedNoticeKinds) {
+        notices.asSequence()
+            .filter { !it.read && it.kind !in settings.mutedNoticeKinds }
+            .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
+            .groupingBy { it }
+            .eachCount()
+    }
+    val chatRowResolver: (com.hermes.mobile.ui.DrawerRow) -> com.hermes.mobile.ui.ChatRowState = remember(
+        readState, pendingApprovalSessions, unreadNoticesBySession, chatVisible, chat.sessionId, chat.storedSessionId,
+    ) {
+        { row ->
+            val keys = listOf(row.dbId, row.liveId, row.key).filter { it.isNotBlank() }.distinct()
+            val sidNow = chat.sessionId
+            val isOpenNow = chatVisible && sidNow != null && (sidNow == row.liveId || sidNow == row.dbId ||
+                (chat.storedSessionId != null && chat.storedSessionId == row.dbId))
+            com.hermes.mobile.ui.chatRowState(
+                working = row.working,
+                error = row.dot == "red",
+                needsYou = keys.any { it in pendingApprovalSessions } || row.liveSession?.isWaiting == true,
+                unread = com.hermes.mobile.data.SessionReadLogic.isUnread(readState, keys, row.epochSeconds, isOpenNow),
+                unreadNotices = if (isOpenNow) 0 else keys.sumOf { unreadNoticesBySession[it] ?: 0 },
+            )
+        }
+    }
+    androidx.compose.runtime.SideEffect { com.hermes.mobile.ui.ChatRowStates.resolver = chatRowResolver }
+    val chatUnreadTotal = remember(drawerAllRows, chatRowResolver, restById, settings.showSystemAndSubagentsInFeed) {
+        com.hermes.mobile.ui.homeFeed(
+            drawerAllRows,
+            com.hermes.mobile.ui.HomeFilter.All,
+            "",
+            { r -> restById[r.dbId]?.source ?: restById[r.liveId]?.source },
+            settings.showSystemAndSubagentsInFeed,
+        ).count { chatRowResolver(it).unread }
+    }
+    // Faz 2: Bugün rozeti yalnız "şimdi sana bakan" işleri sayar (onaylar).
+    val todayBadge = remember(approvalEntries, drawerAllRows, chatRowResolver) {
+        com.hermes.mobile.ui.todayBadgeCount(
+            pendingApprovals = approvalEntries.count { it.decision == com.hermes.mobile.data.ApprovalDecision.Pending },
+            needsYouRows = drawerAllRows.count { chatRowResolver(it).needsYou },
+        )
+    }
+    // 5. aşama: widget ve sabah özeti için son bilinen sayılar (değişince yazılır).
+    val workingNow = remember(drawerAllRows) { drawerAllRows.count { it.working && !it.isChild } }
+    LaunchedEffect(todayBadge, chatUnreadTotal, workingNow) {
+        com.hermes.mobile.data.AttentionSnapshot.write(appContext, todayBadge, chatUnreadTotal, workingNow)
+    }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var morningBriefOn by remember { mutableStateOf(com.hermes.mobile.data.MorningBriefScheduler.isEnabled(appContext)) }
     val hermesProfiles by viewModel.profiles.collectAsStateWithLifecycle()
     val activeHermesProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
-    val profilesLoading by viewModel.profilesLoading.collectAsStateWithLifecycle()
     val terminalLines by chatViewModel.terminal.collectAsStateWithLifecycle()
     val terminalBusy by chatViewModel.terminalBusy.collectAsStateWithLifecycle()
     val selectedProfile by chatViewModel.selectedProfile.collectAsStateWithLifecycle()
@@ -1413,9 +1536,6 @@ private fun HermesApp(
     val voice by voiceViewModel.state.collectAsStateWithLifecycle()
     val camera by voiceViewModel.cameraState.collectAsStateWithLifecycle()
     val providers by chatViewModel.modelProviders.collectAsStateWithLifecycle()
-    val modelsLoading by chatViewModel.modelsLoading.collectAsStateWithLifecycle()
-    val modelsError by chatViewModel.modelsError.collectAsStateWithLifecycle()
-    val modelSelecting by chatViewModel.modelSelecting.collectAsStateWithLifecycle()
     val savedPrompts by viewModel.savedPrompts.collectAsStateWithLifecycle()
 
     // Oturum detayı açıkken donanım geri tuşu listeye döner.
@@ -1442,16 +1562,23 @@ private fun HermesApp(
     BackHandler(
         enabled = inChatOverHome && detail == null && !cameraFullScreen &&
             panel.section == null && !voice.driving && !drawerState.isOpen
-    ) { showHome = true }
+    ) { if (chatFromBots) tab = Tab.Bots else showHome = true }
 
     BackHandler(enabled = tab != Tab.Chat && detail == null && !serversScreen && !cameraFullScreen && panel.section == null) {
         tab = Tab.Chat; showHome = true
+    }
+    // 4. aşama: Ben altındaki bir ekrandan geri = Ben listesi (sonra kaydedildiği için önce bu çalışır).
+    BackHandler(enabled = tab in ME_TABS && tab != Tab.Me && detail == null && !serversScreen && !cameraFullScreen && panel.section == null) {
+        phoneMacrosOpen = false
+        tab = Tab.Me
     }
     BackHandler(enabled = serversScreen && detail == null && !cameraFullScreen) { serversScreen=false }
     BackHandler(enabled = tab == Tab.Phone && phoneMacrosOpen && !serversScreen && !cameraFullScreen && panel.section == null) {
         phoneMacrosOpen = false
     }
     BackHandler(enabled = (molaGuide || molaPreview) && !cameraFullScreen) { molaGuide=false;molaPreview=false }
+    // 5. aşama: açık arama geri tuşuyla kapanır (en son kaydedildiği için önce çalışır).
+    BackHandler(enabled = searchOpen && !cameraFullScreen) { searchOpen = false }
 
     if (exitDialog) {
         androidx.compose.material3.AlertDialog(
@@ -1482,23 +1609,40 @@ private fun HermesApp(
 
     val studioWide=androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp>=840
     // v9 4 sekmeli temiz alt bar: Sohbet | Akış | Asistanlar | Kontrol
-    val mainTabs=listOf(Tab.Chat,Tab.Feed,Tab.Bots,Tab.Control)
-    LaunchedEffect(tab) {
-        if (tab in CONTROL_SUB_TABS && tab != Tab.Control) {
-            lastControlTab = tab
+    // 4. aşama: Bugün | Sohbet | Projeler | Akış | Ben. Asistanlar ve Kontrol'ün
+    // ekranları Ben listesine taşındı; hepsine oradan ulaşılır.
+    // Botlar: telefona özgü botlar ve Hermes ajanları ana çubukta, tek dokunuş.
+    val mainTabs=listOf(Tab.Today,Tab.Chat,Tab.Bots,Tab.Projects,Tab.Feed,Tab.Me)
+    val projectsView = com.hermes.mobile.ui.HomeViewMode.Projects
+    fun isMainSelected(entry: Tab): Boolean = when (entry) {
+        Tab.Me -> tab in ME_TABS
+        Tab.Projects -> tab == Tab.Chat && showHome && homeMode == projectsView
+        Tab.Chat -> tab == Tab.Chat && !(showHome && homeMode == projectsView)
+        else -> tab == entry
+    }
+    fun onMainTab(entry: Tab) {
+        searchOpen = false
+        when (entry) {
+            Tab.Projects -> { tab = Tab.Chat; showHome = true; homeMode = projectsView }
+            Tab.Chat -> {
+                // Sohbetteyken "Sohbet" sekmesine tekrar dokunmak duvara döndürür.
+                showHome = true
+                if (homeMode == projectsView) homeMode = com.hermes.mobile.ui.HomeViewMode.Cards
+                tab = Tab.Chat
+            }
+            Tab.Me -> { phoneMacrosOpen = false; tab = Tab.Me }
+            Tab.Bots -> { botRequest = "hub"; tab = Tab.Bots }
+            else -> tab = entry
         }
     }
     Row(Modifier.fillMaxSize()) {
     if(studioWide && detail==null && !voice.driving && !cameraFullScreen && !serversScreen && !shareTargetVisible) {
         androidx.compose.material3.NavigationRail {
             mainTabs.forEach { entry ->
-                val isSelected = if (entry == Tab.Control) tab in CONTROL_SUB_TABS else tab == entry
+                val isSelected = isMainSelected(entry)
                 androidx.compose.material3.NavigationRailItem(
                     selected = isSelected,
-                    onClick = {
-                        if (entry == Tab.Chat) showHome = true
-                        tab = if (entry == Tab.Control) lastControlTab else entry
-                    },
+                    onClick = { onMainTab(entry) },
                     icon = { Icon(entry.icon, entry.label()) },
                     label = { Text(entry.label()) },
                 )
@@ -1511,35 +1655,30 @@ private fun HermesApp(
         bottomBar = {
             // Sürüş kipinde sekme çubuğu da gizlenir — ekranda yalnız
             // büyük durum göstergesi kalmalı.
-            if (!studioWide && (tab != Tab.Chat || showHome) && detail == null && !voice.driving && !cameraFullScreen && !serversScreen && !shareTargetVisible && !WindowInsets.isImeVisible) {
-                NavigationBar(containerColor = HermesColors.Surface) {
-                    mainTabs.forEach { entry ->
-                        val isSelected = if (entry == Tab.Control) tab in CONTROL_SUB_TABS else tab == entry
-                        NavigationBarItem(
-                            selected = isSelected,
-                            onClick = {
-                                // Sohbetteyken "Sohbet" sekmesine tekrar dokunmak duvara döndürür.
-                                if (entry == Tab.Chat) showHome = true
-                                tab = if (entry == Tab.Control) lastControlTab else entry
+            if (!studioWide && (tab != Tab.Chat || showHome) && !(tab == Tab.Bots && botsInner) && detail == null && !voice.driving && !cameraFullScreen && !serversScreen && !shareTargetVisible && !WindowInsets.isImeVisible) {
+                val botLive by com.hermes.mobile.data.bots.LocalBotEngine.live.collectAsStateWithLifecycle()
+                val botMetas by com.hermes.mobile.data.bots.PhoneBotStore.conversations.collectAsStateWithLifecycle()
+                val botUnread = botMetas.count { it.unread }
+                com.hermes.mobile.ui.HermesBottomBar(
+                    mainTabs.map { entry ->
+                        com.hermes.mobile.ui.BottomBarItem(
+                            label = entry.label(), icon = entry.icon, selected = isMainSelected(entry),
+                            badge = when (entry) {
+                                Tab.Me -> unreadCount
+                                Tab.Chat -> chatUnreadTotal
+                                Tab.Today -> todayBadge
+                                Tab.Bots -> botUnread
+                                else -> 0
                             },
-                            icon = {
-                                BadgedBox(badge = {
-                                    if (entry == Tab.Control && unreadCount > 0) Badge { Text(if (unreadCount > 99) "99+" else unreadCount.toString()) }
-                                }) { Icon(entry.icon, contentDescription = entry.label()) }
-                            },
-                            label = {
-                                Text(entry.label(), style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = HermesColors.Background,
-                                selectedTextColor = HermesColors.Midground,
-                                indicatorColor = HermesColors.Midground,
-                                unselectedIconColor = HermesColors.TextFaint,
-                                unselectedTextColor = HermesColors.TextFaint,
+                            orb = if (entry != Tab.Bots) null else Triple(
+                                "ametist", "tuy",
+                                if (botLive.isNotEmpty()) com.hermes.mobile.ui.bots.OrbState.Thinking
+                                else if (botUnread > 0) com.hermes.mobile.ui.bots.OrbState.Happy else com.hermes.mobile.ui.bots.OrbState.Idle,
                             ),
+                            onClick = { onMainTab(entry) },
                         )
-                    }
-                }
+                    },
+                )
             }
         },
     ) { innerPadding ->
@@ -1917,23 +2056,95 @@ private fun HermesApp(
                     onCancel = chatViewModel::cancelPendingShare,
                 )
             } else {
-                val activeTab = if (tab == Tab.Control) lastControlTab else tab
+                // 4. aşama: eski Kontrol hedefi Ben listesine açılır; çip şeridi yerine
+                // alt ekranlarda "Ben › Ekran" başlığı ve geri oku var.
+                val activeTab = if (tab == Tab.Control) Tab.Me else tab
                 Column(Modifier.fillMaxSize()) {
-                    if (activeTab in CONTROL_SUB_TABS) {
-                        ControlHubBar(
-                            active = activeTab,
-                            unreadNotifications = unreadCount,
-                            onSelect = { chosen ->
-                                phoneMacrosOpen = false
-                                tab = chosen
-                            },
-                            onOpenWeb = {
-                                appContext.startActivity(HermesWebAppActivity.intent(appContext))
-                            },
+                    if (activeTab in ME_TABS && activeTab != Tab.Me) {
+                        com.hermes.mobile.ui.MeSubHeader(
+                            title = activeTab.label(),
+                            onBack = { phoneMacrosOpen = false; tab = Tab.Me },
                         )
                     }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (searchOpen) {
+                    com.hermes.mobile.ui.GlobalSearchScreen(
+                        rows = drawerAllRows,
+                        projects = projects,
+                        todos = com.hermes.mobile.data.TodoStore.items.collectAsStateWithLifecycle().value,
+                        sessionProjectMap = sessionProjectMap,
+                        onClose = { searchOpen = false },
+                        onOpenSession = { hit ->
+                            searchOpen = false
+                            activeNewChatTargetId = null
+                            tab = Tab.Chat; showHome = false
+                            chatViewModel.continueSession(
+                                hit.id,
+                                hit.id,
+                                hit.title,
+                                initialModel = restById[hit.id]?.model,
+                                initialTelemetry = resolveSessionTelemetry(hit.id, hit.id),
+                            )
+                        },
+                        onOpenProject = { proj ->
+                            searchOpen = false
+                            selectedDomain = proj.domain
+                            selectedProjectId = proj.id
+                            tab = Tab.Chat; showHome = true
+                        },
+                        onOpenToday = { searchOpen = false; tab = Tab.Today },
+                    )
+                } else
                 when (activeTab) {
+                    Tab.Today -> {
+                        val todayRows = remember(drawerAllRows, restById, settings.showSystemAndSubagentsInFeed) {
+                            com.hermes.mobile.ui.homeFeed(
+                                drawerAllRows,
+                                com.hermes.mobile.ui.HomeFilter.All,
+                                "",
+                                { r -> restById[r.dbId]?.source ?: restById[r.liveId]?.source },
+                                settings.showSystemAndSubagentsInFeed,
+                            )
+                        }
+                        com.hermes.mobile.ui.TodayScreen(
+                            rows = todayRows,
+                            connection = chat.connection,
+                            serverName = state.active?.name.orEmpty(),
+                            onOpenRow = { row ->
+                                activeNewChatTargetId = null
+                                tab = Tab.Chat; showHome = false
+                                chatViewModel.continueSession(
+                                    liveId = row.liveId.ifBlank { row.dbId },
+                                    dbId = row.dbId.ifBlank { row.liveId },
+                                    title = row.title,
+                                    initialModel = (restById[row.dbId] ?: restById[row.liveId])?.model,
+                                    initialTelemetry = resolveSessionTelemetry(row.dbId, row.liveId),
+                                )
+                            },
+                            onOpenSession = { sid, title ->
+                                activeNewChatTargetId = null
+                                tab = Tab.Chat; showHome = false
+                                chatViewModel.continueSession(
+                                    sid,
+                                    sid,
+                                    title,
+                                    initialModel = restById[sid]?.model,
+                                    initialTelemetry = resolveSessionTelemetry(sid, sid),
+                                )
+                            },
+                            onApprovalAnswer = { sessionId, key, approve, reason ->
+                                chatViewModel.answerApproval(key, approve, reason, sessionId)
+                            },
+                            onOpenChats = { tab = Tab.Chat; showHome = true },
+                            onOpenFeed = { tab = Tab.Feed },
+                            onOpenProject = { proj ->
+                                selectedDomain = proj.domain
+                                selectedProjectId = proj.id
+                                tab = Tab.Chat; showHome = true
+                            },
+                            onSearch = { searchOpen = true },
+                        )
+                    }
                     Tab.Feed -> FeedScreen(
                         profile = state.active,
                         cronSessions = state.sessions,
@@ -1957,6 +2168,38 @@ private fun HermesApp(
                         },
                     )
                     Tab.Control -> Unit
+                    Tab.Me -> com.hermes.mobile.ui.MeScreen(
+                        serverName = state.active?.name.orEmpty(),
+                        unreadNotifications = unreadCount,
+                        morningBriefOn = morningBriefOn,
+                        onToggleMorningBrief = { on ->
+                            com.hermes.mobile.data.MorningBriefScheduler.setEnabled(appContext, on)
+                            morningBriefOn = on
+                            if (on) onNeedNotification()
+                        },
+                        onOpen = { key ->
+                            when (key) {
+                                com.hermes.mobile.ui.MeMenu.SEARCH -> searchOpen = true
+                                com.hermes.mobile.ui.MeMenu.BOTS -> tab = Tab.Bots
+                                com.hermes.mobile.ui.MeMenu.SETTINGS -> tab = Tab.Settings
+                                com.hermes.mobile.ui.MeMenu.SERVERS -> serversScreen = true
+                                com.hermes.mobile.ui.MeMenu.PHONE -> { phoneMacrosOpen = false; tab = Tab.Phone }
+                                com.hermes.mobile.ui.MeMenu.PANEL -> tab = Tab.Panel
+                                com.hermes.mobile.ui.MeMenu.TASKS -> tab = Tab.Tasks
+                                com.hermes.mobile.ui.MeMenu.NOTIFICATIONS -> tab = Tab.Notifications
+                                com.hermes.mobile.ui.MeMenu.FOLLOWING -> tab = Tab.Following
+                                com.hermes.mobile.ui.MeMenu.MODULES -> tab = Tab.Modules
+                                com.hermes.mobile.ui.MeMenu.WEB ->
+                                    appContext.startActivity(HermesWebAppActivity.intent(appContext))
+                            }
+                        },
+                    )
+                    Tab.Projects -> LaunchedEffect(Unit) {
+                        // Doğrudan bu hedefe gelinirse duvarın proje görünümüne yönlenir.
+                        homeMode = com.hermes.mobile.ui.HomeViewMode.Projects
+                        tab = Tab.Chat
+                        showHome = true
+                    }
                     Tab.Web -> {
                         LaunchedEffect(Unit) {
                             appContext.startActivity(HermesWebAppActivity.intent(appContext))
@@ -1972,6 +2215,8 @@ private fun HermesApp(
                             chat.sessionId != null && (chat.sessionId == row.liveId || chat.sessionId == row.dbId ||
                                 (chat.storedSessionId != null && chat.storedSessionId == row.dbId))
                         HomeFeedScreen(
+                            // Botlar Hermes sohbet ekranıyla karışmaz; kendi "Botlar" sekmesinde bağımsız yaşar.
+                            botStrip = null,
                             busyOf = { row -> row.working || (isOpenChat(row) && (chat.agentBusy || chat.sending)) },
                             speedOf = { row ->
                                 openSpeed?.takeIf { it.active && !it.finished && isOpenChat(row) }
@@ -2039,6 +2284,7 @@ private fun HermesApp(
                             },
                             onOpenServers = { serversScreen = true },
                             onTogglePin = { row -> viewModel.togglePin(row.dbId.ifBlank { row.liveId }) },
+                            onToggleFollow = { row -> viewModel.toggleFollow(row.dbId.ifBlank { row.liveId }) },
                             onArchive = { row -> viewModel.setArchived(row.dbId.ifBlank { row.liveId }, true) },
                             onCzip = { row ->
                                 activeNewChatTargetId = null
@@ -2169,20 +2415,25 @@ private fun HermesApp(
                             },
                             onAssignSessionsToProject = { sids, targetPid ->
                                 projectScope.launch {
+                                    com.hermes.mobile.data.PendingProjectMoves.init(projectCtx.applicationContext)
+                                    var waiting = 0
                                     sids.forEach { sid ->
                                         if (targetPid == null) projectRepo.unassignSession(sid)
                                         else projectRepo.assignSession(sid, targetPid)
-                                        chatViewModel.syncProjectMembershipToGateway(sid, targetPid)
+                                        if (!com.hermes.mobile.data.PendingProjectMoves.push(chatViewModel.gateway.value, sid, targetPid)) waiting++
                                     }
-                                    val msg = if (targetPid == null) "Projeden çıkarıldı (${sids.size})"
+                                    val base = if (targetPid == null) "Projeden çıkarıldı (${sids.size})"
                                     else {
                                         val pName = projects.firstOrNull { it.id == targetPid }?.name ?: "Proje"
                                         "📁 $pName projesine atandı (${sids.size})"
                                     }
+                                    val msg = if (waiting > 0) "$base · $waiting tanesi Mac'e yazılamadı, bağlantı gelince yeniden denenecek" else base
                                     android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             },
                             telemetryOf = { row -> resolveSessionTelemetry(row.dbId, row.liveId) },
+                            requestedViewMode = homeMode,
+                            onViewModeChange = { homeMode = it },
                         )
                     } else {
                         // Tur-16: sol ray KALDIRILDI — oturum değişimi soldan
@@ -2190,9 +2441,13 @@ private fun HermesApp(
                         val activeGw by chatViewModel.gateway.collectAsStateWithLifecycle()
                         val gwLatencyMs = activeGw?.latencyMs?.collectAsStateWithLifecycle()?.value
                         val queuedOutbox by chatViewModel.queuedOutbox.collectAsStateWithLifecycle()
-                        chatSavedState.SaveableStateProvider("${state.active?.id}:${chat.sessionId ?: "draft"}") {
+                        chatSavedState.SaveableStateProvider("${state.active?.id}:${chat.storedSessionId ?: chat.sessionId ?: "draft"}") {
                         com.hermes.mobile.ui.ConversationMediaScope(state.active) {
-                        androidx.compose.runtime.CompositionLocalProvider(com.hermes.mobile.ui.LocalClarifyResponder provides { key: String, answer: String -> chatViewModel.answerClarify(key, answer) }) {
+                        val chatBotLook = com.hermes.mobile.ui.bots.chatBotLook(chat.storedSessionId, sessionProfile)
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            com.hermes.mobile.ui.LocalClarifyResponder provides { key: String, answer: String -> chatViewModel.answerClarify(key, answer) },
+                            com.hermes.mobile.ui.bots.LocalChatBotLook provides chatBotLook,
+                        ) {
                         ChatScreen(
                         // Held until the profile is known: the composer's saved state is keyed by
                         // profile+session, so text dropped in before the profile loaded vanished.
@@ -2377,7 +2632,7 @@ private fun HermesApp(
                         onExitAssistantMode = chatViewModel::exitAssistantMode,
                         // ☰ mevcut sohbetin üzerinde oturum çekmecesini açar.
                         onOpenDrawer = { drawerScope.launch { drawerState.open() } },
-                        onBackToFeed = { showHome = true },
+                        onBackToFeed = { if (chatFromBots) tab = Tab.Bots else showHome = true },
                         // Tur-19 FR-003: eşzamanlılık istatistik şeridi (composer üstü).
                         statusStrip = null,
                         )
@@ -2482,197 +2737,112 @@ private fun HermesApp(
                             Box(Modifier.weight(1f)) { com.hermes.mobile.ui.bots.BotWorkspaceScreen(onOpenSettings={tab=Tab.Settings},onOpenMola={molaGuide=true},profile=state.active,initialTab=2) }
                         }
                     }
-                    Tab.Bots -> com.hermes.mobile.ui.BotFrameworkScreen(onOpenSettings = { tab = Tab.Settings }, onOpenMola = { molaGuide = true }, profile = state.active,
-                        hermesProfiles = hermesProfiles, onRefreshHermes = viewModel::loadProfiles,
-                        onOpenHermes = { agent, session ->
-                            if (session == null) { chatViewModel.selectedProfileValue = agent; chatViewModel.newSession() }
-                            else chatViewModel.continueSession(
-                                liveId = session.id,
-                                dbId = session.id,
-                                title = session.serverTitle ?: session.displayName ?: agent,
-                                agentProfile = agent,
-                                initialModel = session.model ?: restById[session.id]?.model,
-                            )
-                            tab = Tab.Chat; showHome = false
-                        })
-                    Tab.Settings -> SettingsScreen(
-                        onOpenPanel = { tab = Tab.Panel },
-                        onOpenMola = { molaGuide = true },
-                        shizukuState = shizukuState,
-                        onRequestShizuku = chatViewModel.shizuku::requestPermission,
-                        onApprovalAnswer = { sessionId, key, approve, reason ->
-                            // K18B-G3: merkezi onay kutusu → aynı /approve, /deny yolu.
-                            chatViewModel.answerApproval(key, approve, reason, sessionId)
-                        },
-                        // K18B-G1: kalıcı bot kimlikleri — "bu botla devam et"
-                        // aynı profil + modeli geri seçer ve yeni sohbet açar.
-                        botRosterProfiles = hermesProfiles,
-                        botRosterProviders = providers,
-                        onBotContinue = { bot ->
-                            val target =
-                                com.hermes.mobile.data.BotRosterLogic.resumeTarget(bot)
-                            chatViewModel.newSession()
-                            chatViewModel.selectedProfileValue = target.profile
-                            if (target.provider.isNotBlank() && target.model.isNotBlank()) {
-                                chatViewModel.selectModel(target.provider, target.model)
-                            }
-                            tab = Tab.Chat
-                            showHome = false
-                        },
-                        onBotModelsLoad = chatViewModel::loadModels,
+                    Tab.Bots -> botsSavedState.SaveableStateProvider("botlar") {
+                        com.hermes.mobile.ui.bots.BotsHome(
+                            server = state.active,
+                            localUrl = settings.localLlmUrl,
+                            profiles = hermesProfiles,
+                            hermesOpen = chat.connection is com.hermes.mobile.data.ConnectionState.Open,
+                            providers = providers,
+                            onLoadModels = { chatViewModel.loadModels() },
+                            onRefreshHermes = { viewModel.loadProfiles() },
+                            onLaunch = { r ->
+                                activeNewChatTargetId = null
+                                chatViewModel.startNewChatAndSend(
+                                    r.prompt,
+                                    onSessionCreated = { sid -> if (r.botId.isNotBlank()) com.hermes.mobile.data.bots.PhoneBotStore.linkHermesSession(r.botId, sid, r.shown) },
+                                    launch = ChatViewModel.BotLaunch(r.profile, r.provider, r.model),
+                                    bubble = r.shown,
+                                )
+                                chatFromBots = true; tab = Tab.Chat; showHome = false
+                            },
+                            onOpenSession = { agent, sid, title, model ->
+                                activeNewChatTargetId = null
+                                chatViewModel.continueSession(
+                                    liveId = sid, dbId = sid, title = title, agentProfile = agent,
+                                    initialModel = model ?: restById[sid]?.model,
+                                )
+                                chatFromBots = true; tab = Tab.Chat; showHome = false
+                            },
+                            onHandOff = { text ->
+                                activeNewChatTargetId = null
+                                chatViewModel.newSession()
+                                chatViewModel.shareText(text)
+                                chatFromBots = true; tab = Tab.Chat; showHome = false
+                            },
+                            request = botRequest,
+                            onRequestDone = { botRequest = null },
+                            onInner = { botsInner = it },
+                            workshop = {
+                                com.hermes.mobile.ui.BotFrameworkScreen(onOpenSettings = { tab = Tab.Settings }, onOpenMola = { molaGuide = true }, profile = state.active,
+                                    hermesProfiles = hermesProfiles, onRefreshHermes = viewModel::loadProfiles,
+                                    onOpenHermes = { agent, session ->
+                                        if (session == null) { chatViewModel.selectedProfileValue = agent; chatViewModel.newSession() }
+                                        else chatViewModel.continueSession(
+                                            liveId = session.id,
+                                            dbId = session.id,
+                                            title = session.serverTitle ?: session.displayName ?: agent,
+                                            agentProfile = agent,
+                                            initialModel = session.model ?: restById[session.id]?.model,
+                                        )
+                                        chatFromBots = true; tab = Tab.Chat; showHome = false
+                                    })
+                            },
+                        )
+                    }
+                    Tab.Settings -> HermesSettingsTab(
+                        viewModel = viewModel,
+                        chatViewModel = chatViewModel,
+                        state = state,
                         settings = settings,
                         customThemes = customThemes,
-                        // Tur-13: asistan rolü satırı — ölü değil, onResume'da
-                        // ve sistem diyaloğu dönüşünde tazelenir.
-                        assistantRole = assistantRoleState,
+                        assistantRoleState = assistantRoleState,
                         onMakeDefaultAssistant = onMakeDefaultAssistant,
-                        // K22: kişisel veri yedeği — toplama ve uygulama aynı
-                        // AppViewModel üzerinden; dosya G/Ç'si panelde (SAF).
-                        onYedekTopla = viewModel::yedekVerisi,
-                        onYedekUygula = viewModel::yedekUygula,
-                        onUpdate = viewModel.settingsStore::update,
-                        onSaveTheme = viewModel.settingsStore::saveTheme,
-                        onDeleteTheme = viewModel.settingsStore::deleteTheme,
-                        onImportTheme = viewModel.settingsStore::importTheme,
-                        onExportTheme = viewModel.settingsStore::exportTheme,
-                        activeProfile = state.active,
+                        onOpenPanel = { tab = Tab.Panel },
+                        onOpenMola = { molaGuide = true },
                         onOpenServers = { serversScreen = true },
-                        // KALAN-4: Ayarlar→Profiller — sohbetin ⋯ menüsüyle aynı
-                        // ProfileSheet (tek seçim yolu, iki giriş noktası).
                         onOpenProfiles = {
                             viewModel.loadProfiles()
                             profileSheet = true
                         },
-                        activeHermesProfile = activeHermesProfile,
-                        // Tur-11: ses hattı sağlık denemesi (GET /health).
-                        // Tur-12: yapılandırılmış dönüş (motor motor durum) +
-                        // canlı yenileme aynı yolu kullanır; "Isıt" ayrı akış.
-                        onVoiceProbe = { chatViewModel.voiceProbe() },
-                        onVoiceWarm = { engine -> chatViewModel.voiceWarm(engine) },
-                        onVoiceWarmReset = { engine -> chatViewModel.voiceWarmReset(engine) },
-                        voiceWarmState = voiceWarmState,
-                        // Tur-21: yerel kadın sesi (indirme durumu + indirme/silme).
-                        localTtsState = localTtsState,
-                        onLocalTtsDownload = { chatViewModel.downloadLocalTts() },
-                        onLocalTtsRefresh = { chatViewModel.refreshLocalTtsState() },
-                        onLocalTtsDelete = { chatViewModel.deleteLocalTts() },
-                        // Tur-21: sesli asistan yerel sağlık noktası.
-                        onLocalHealthProbe = { chatViewModel.probeLocalHealth() },
-                        localHealth = localHealthState,
+                        onBotContinued = {
+                            tab = Tab.Chat
+                            showHome = false
+                        },
                     )
                 }
                 } // Box(Modifier.weight(1f))
                 } // Column(ControlHubBar + content)
             }
 
-            projectEditorState?.let { (initialDom, parentProj, editingProj) ->
-                ProjectEditorDialog(
-                    initialDomain = initialDom,
-                    parentProject = parentProj,
-                    existing = editingProj,
-                    onDismiss = { projectEditorState = null },
-                    onRequestDelete = { target ->
-                        projectEditorState = null
-                        deleteProjectConfirm = target
-                    },
-                    onConfirm = { dom, parentId, name, desc, wsPath, model, prof, note ->
-                        projectScope.launch {
-                            if (editingProj != null) {
-                                val res = projectRepo.updateProjectSynced(
-                                    port = chatViewModel.projectsPort,
-                                    projectId = editingProj.id,
-                                    domain = dom,
-                                    name = name,
-                                    description = desc,
-                                    defaultModel = model,
-                                    defaultProfile = prof,
-                                    systemNote = note,
-                                    workspacePath = wsPath,
-                                )
-                                val msg = if (res.syncedToMac) "Proje güncellendi (Mac eşli ✓)"
-                                else if (res.error != null) "Yerel güncellendi (Mac: ${res.error})"
-                                else "Proje güncellendi"
-                                android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
-                            } else if (parentId != null) {
-                                val created = projectRepo.createSubProject(
-                                    parentProjectId = parentId,
-                                    name = name,
-                                    description = desc,
-                                    defaultModel = model,
-                                    defaultProfile = prof,
-                                    systemNote = note,
-                                    workspacePath = wsPath,
-                                )
-                                selectedDomain = created.domain
-                                selectedProjectId = created.id
-                                android.widget.Toast.makeText(projectCtx, "Alt-proje oluşturuldu", android.widget.Toast.LENGTH_SHORT).show()
-                            } else {
-                                val res = projectRepo.createProjectSynced(
-                                    port = chatViewModel.projectsPort,
-                                    domain = dom,
-                                    name = name,
-                                    description = desc,
-                                    defaultModel = model,
-                                    defaultProfile = prof,
-                                    systemNote = note,
-                                    workspacePath = wsPath,
-                                )
-                                res.project?.let { created ->
-                                    selectedDomain = created.domain
-                                    selectedProjectId = created.id
-                                }
-                                val msg = if (res.syncedToMac) "Proje oluşturuldu (Hermes Mac eşli ✓)"
-                                else "Proje yerelde oluşturuldu (Mac bağlanınca eşitlenecek)"
-                                android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        projectEditorState = null
-                    },
-                )
-            }
-
-            deleteProjectConfirm?.let { target ->
-                ProjectDeleteConfirmDialog(
-                    project = target,
-                    onDismiss = { deleteProjectConfirm = null },
-                    onConfirmDelete = {
-                        projectScope.launch {
-                            if (selectedProjectId == target.id) selectedProjectId = null
-                            val res = projectRepo.deleteProjectSynced(chatViewModel.projectsPort, target.id)
-                            val msg = if (res.syncedToMac) "\"${target.name}\" telefon ve Mac'ten silindi"
-                            else "\"${target.name}\" silindi"
-                            android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                        deleteProjectConfirm = null
-                    },
-                )
-            }
-
-            assignSessionDialog?.let { (sid, title) ->
-                com.hermes.mobile.ui.QuickAssignProjectDialog(
-                    titleSummary = title,
-                    sessionCount = 1,
-                    projects = projects,
-                    currentProjectId = sessionProjectMap[sid],
-                    onAssign = { pid ->
-                        projectScope.launch {
-                            if (pid == null) projectRepo.unassignSession(sid)
-                            else projectRepo.assignSession(sid, pid)
-                            chatViewModel.syncProjectMembershipToGateway(sid, pid)
-                        }
-                        assignSessionDialog = null
-                    },
-                    onCreateNewProject = { dom ->
-                        assignSessionDialog = null
-                        projectEditorState = Triple(dom, null, null)
-                    },
-                    onCreateSubProject = { rootProj ->
-                        assignSessionDialog = null
-                        projectEditorState = Triple(rootProj.domain, rootProj, null)
-                    },
-                    onDismiss = { assignSessionDialog = null },
-                )
-            }
+            HermesProjectDialogs(
+                projectEditorState = projectEditorState,
+                deleteProjectConfirm = deleteProjectConfirm,
+                assignSessionDialog = assignSessionDialog,
+                projects = projects,
+                sessionProjectMap = sessionProjectMap,
+                selectedProjectId = selectedProjectId,
+                projectRepo = projectRepo,
+                projectScope = projectScope,
+                chatViewModel = chatViewModel,
+                projectCtx = projectCtx,
+                onDismissEditor = { projectEditorState = null },
+                onRequestDelete = { target ->
+                    projectEditorState = null
+                    deleteProjectConfirm = target
+                },
+                onDismissDelete = { deleteProjectConfirm = null },
+                onDismissAssign = { assignSessionDialog = null },
+                onSelectProject = { dom, pid ->
+                    selectedDomain = dom
+                    selectedProjectId = pid
+                },
+                onClearSelectedProject = { selectedProjectId = null },
+                onOpenEditor = { triple ->
+                    assignSessionDialog = null
+                    projectEditorState = triple
+                },
+            )
 
             // Tur-2 K3(a): "sik sik kapaniyor" artik sessiz değil — çökme
             // izinden sonraki ilk açılışta kullanıcı ne olduğunu GÖRÜR
@@ -2681,179 +2851,447 @@ private fun HermesApp(
         }
         } // ModalNavigationDrawer (tur-16)
 
-
-        if (profileSheet) {
-            val profilesError by viewModel.profilesError.collectAsStateWithLifecycle()
-            ProfileSheet(
-                profiles = hermesProfiles,
-                activeName = activeHermesProfile,
-                loading = profilesLoading,
-                error = profilesError,
-                onRetry = viewModel::loadProfiles,
-                onSelect = { p ->
-                    viewModel.selectHermesProfile(p.name) { name ->
-                        // Yeni oturumlar bu profilin evinde açılsın; mevcut
-                        // oturum eski profilde kalır, o yüzden sıfırlanır.
-                        chatViewModel.activeProfile = name
-                        chatViewModel.newSession()
-                    }
-                    profileSheet = false
-                },
-                onDismiss = { profileSheet = false },
-            )
-        }
-
-        if (jarvisOpen) {
-            val jst by jarvis.state.collectAsStateWithLifecycle()
-            BackHandler { jarvisOpen = false }
-            com.hermes.mobile.ui.JarvisOverlay(
-                state = jst,
-                onMic = jarvis::tapMic,
-                onClose = { jarvisOpen = false },
-                onNewTopic = jarvis::newTopic,
-                onOpenChat = {
-                    jarvisOpen = false
-                    jarvis.lastSessionId?.let { sid ->
-                        chatViewModel.openSessionWhenReady(sid, "Jarvis")
-                        tab = Tab.Chat
-                        showHome = false
-                    }
-                },
-                onAsk = jarvis::ask,
-                onCardBounds = { _, _, _, _ -> },
-            )
-        }
-        if (voiceSheet) {
-            LiveVoiceSheet(
-                state = voice,
-                camera = camera,
-                onStart = voiceViewModel::start,
-                onStop = voiceViewModel::stop,
-                onDismiss = { voiceSheet = false },
-                onOpenCamera = { voiceSheet = false; cameraFullScreen = true },
-                onNeedCameraPermission = onNeedCamera,
-                onCycleRoute = voiceViewModel::cycleAudioRoute,
-                onStartDriving = {
-                    onNeedNotification()
-                    voiceSheet = false
-                    voiceViewModel.startDriving()
-                },
-                // Tur-13: "Yerel (Kahya)" seçildi — Gemini Live oturumu kapanır,
-                // asistan modu (yerel hat) açılır. İki motor birlikte çalışmaz.
-                onUseLocal = {
-                    voiceViewModel.stop()
-                    voiceSheet = false
-                    tab = Tab.Chat
-                    onEnterAssistantMode()
-                },
-            )
-        }
-
-        if (uyapFilesPickerOpen) {
-            com.hermes.mobile.ui.UyapFilesPickerDialog(
-                onAttachStagedFiles = { loaded, note ->
-                    chatViewModel.attachStagedItems(loaded)
-                    if (note.isNotBlank()) {
-                        android.widget.Toast.makeText(
-                            appContext,
-                            "$note (${loaded.size} dosya eklendi)",
-                            android.widget.Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                    uyapFilesPickerOpen = false
-                },
-                onDismiss = { uyapFilesPickerOpen = false },
-            )
-        }
-
-        if (commandSheet) {
-            CommandPalette(
-                onRun = chatViewModel::runSlash,
-                onDismiss = { commandSheet = false },
-            )
-        }
-
-        // ── JARVIS-2 (tur24): TAM EKRAN Jarvis modu ──────────────────
-        // En üst overlay (son çizilen + en son BackHandler = en yüksek öncelik).
-        if (jarvisMode) {
-            // Geri = modu kapat (görev 2): mikrofon + altyazı + ekran birlikte iner.
-            BackHandler(enabled = true) { chatViewModel.closeJarvisMode() }
-            JarvisScreen(
-                phase = jarvisLoopPhase.phase,
-                level = jarvisSpeakLevel,
-                captions = jarvisCaptions,
-                langT = { tr, _ -> tr },
-                onStop = chatViewModel::closeJarvisMode,
-            )
-        }
-
-        if (modelSheet) {
-            ModelPickerSheet(
-                providers = providers,
-                currentModel = chat.currentModel,
-                currentProvider = chat.currentProvider,
-                loading = modelsLoading,
-                error = modelsError,
-                selecting = modelSelecting,
-                onRefresh = { chatViewModel.loadModels(force = true) },
-                brokenModels = settings.brokenModels,
-                hiddenModels = settings.hiddenModels,
-                pinnedModels = settings.pinnedModels,
-                modelUsage = settings.modelUsage,
-                showBroken = settings.showBrokenModels,
-                onTogglePin = { key ->
-                    viewModel.settingsStore.update { st ->
-                        st.copy(
-                            pinnedModels = if (key in st.pinnedModels)
-                                st.pinnedModels - key else st.pinnedModels + key
-                        )
-                    }
-                },
-                onToggleHidden = { key ->
-                    viewModel.settingsStore.update { st ->
-                        // Elle geri getirmek otomatik "bozuk" damgasını da siler:
-                        // kullanıcı "bu çalışıyor" diyorsa ona güveniyoruz.
-                        if (key in st.hiddenModels || key in st.brokenModels)
-                            st.copy(
-                                hiddenModels = st.hiddenModels - key,
-                                brokenModels = st.brokenModels - key,
-                            )
-                        else st.copy(hiddenModels = st.hiddenModels + key)
-                    }
-                },
-                onToggleShowBroken = {
-                    viewModel.settingsStore.update {
-                        it.copy(showBrokenModels = !it.showBrokenModels)
-                    }
-                },
-                // V5-2: son kullanılanlar — sıralı liste (son seçim başta, en fazla 5).
-                recentModels = settings.recentModels,
-                currentThink = reasoningStatus.effort ?: settings.reasoningLevel,
-                onThinkChosen = { level ->
-                    chatViewModel.setReasoningEffort(level) { accepted ->
-                        if (accepted) viewModel.settingsStore.update { st -> st.copy(reasoningLevel = level) }
-                    }
-                },
-                onSelect = { provider, model, persist, think ->
-                    chatViewModel.selectModel(provider, model, persist, think) { accepted ->
-                        if (accepted) {
-                            viewModel.settingsStore.update { st ->
-                                val key = "$provider/$model"
-                                st.copy(
-                                    modelUsage = st.modelUsage + (key to (st.modelUsage[key] ?: 0) + 1),
-                                    recentModels = (listOf(key) + st.recentModels.filterNot { it == key }).take(5),
-                                    reasoningLevel = think ?: st.reasoningLevel,
-                                )
-                            }
-                            modelSheet = false
-                        }
-                    }
-                },
-                onDismiss = { modelSheet = false },
-            )
-        }
+        HermesModalOverlays(
+            profileSheet = profileSheet,
+            onDismissProfileSheet = { profileSheet = false },
+            jarvisOpen = jarvisOpen,
+            onDismissJarvisOpen = { jarvisOpen = false },
+            jarvis = jarvis,
+            voiceSheet = voiceSheet,
+            onDismissVoiceSheet = { voiceSheet = false },
+            uyapFilesPickerOpen = uyapFilesPickerOpen,
+            onDismissUyapFilesPicker = { uyapFilesPickerOpen = false },
+            commandSheet = commandSheet,
+            onDismissCommandSheet = { commandSheet = false },
+            modelSheet = modelSheet,
+            onDismissModelSheet = { modelSheet = false },
+            viewModel = viewModel,
+            chatViewModel = chatViewModel,
+            voiceViewModel = voiceViewModel,
+            chat = chat,
+            settings = settings,
+            jarvisSpeakLevel = jarvisSpeakLevel,
+            appContext = appContext,
+            onNeedCamera = onNeedCamera,
+            onNeedNotification = onNeedNotification,
+            onEnterAssistantMode = onEnterAssistantMode,
+            onOpenCamera = { cameraFullScreen = true },
+            onOpenChat = {
+                tab = Tab.Chat
+                showHome = false
+            },
+            onSelectChatTab = { tab = Tab.Chat },
+        )
     }
     } // Adaptive navigation row
+}
+
+@Composable
+private fun HermesSettingsTab(
+    viewModel: AppViewModel,
+    chatViewModel: ChatViewModel,
+    state: AppState,
+    settings: com.hermes.mobile.data.AppSettings,
+    customThemes: List<com.hermes.mobile.ui.theme.HermesPalette>,
+    assistantRoleState: com.hermes.mobile.data.AssistantModeLogic.RoleStatus,
+    onMakeDefaultAssistant: () -> Unit,
+    onOpenPanel: () -> Unit,
+    onOpenMola: () -> Unit,
+    onOpenServers: () -> Unit,
+    onOpenProfiles: () -> Unit,
+    onBotContinued: () -> Unit,
+) {
+    val shizukuState by chatViewModel.shizuku.state.collectAsStateWithLifecycle()
+    val hermesProfiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val activeHermesProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+    val providers by chatViewModel.modelProviders.collectAsStateWithLifecycle()
+    val voiceWarmState by chatViewModel.voiceWarmState.collectAsStateWithLifecycle()
+    val localTtsState by chatViewModel.localTts.collectAsStateWithLifecycle()
+    val localHealthState by chatViewModel.liveLocalHealth.collectAsStateWithLifecycle()
+    SettingsScreen(
+        onOpenPanel = onOpenPanel,
+        onOpenMola = onOpenMola,
+        shizukuState = shizukuState,
+        onRequestShizuku = chatViewModel.shizuku::requestPermission,
+        onApprovalAnswer = { sessionId, key, approve, reason ->
+            chatViewModel.answerApproval(key, approve, reason, sessionId)
+        },
+        botRosterProfiles = hermesProfiles,
+        botRosterProviders = providers,
+        onBotContinue = { bot ->
+            val target = com.hermes.mobile.data.BotRosterLogic.resumeTarget(bot)
+            chatViewModel.newSession()
+            chatViewModel.selectedProfileValue = target.profile
+            if (target.provider.isNotBlank() && target.model.isNotBlank()) {
+                chatViewModel.selectModel(target.provider, target.model)
+            }
+            onBotContinued()
+        },
+        onBotModelsLoad = chatViewModel::loadModels,
+        settings = settings,
+        customThemes = customThemes,
+        assistantRole = assistantRoleState,
+        onMakeDefaultAssistant = onMakeDefaultAssistant,
+        onYedekTopla = viewModel::yedekVerisi,
+        onYedekUygula = viewModel::yedekUygula,
+        onUpdate = viewModel.settingsStore::update,
+        onSaveTheme = viewModel.settingsStore::saveTheme,
+        onDeleteTheme = viewModel.settingsStore::deleteTheme,
+        onImportTheme = viewModel.settingsStore::importTheme,
+        onExportTheme = viewModel.settingsStore::exportTheme,
+        activeProfile = state.active,
+        onOpenServers = onOpenServers,
+        onOpenProfiles = onOpenProfiles,
+        activeHermesProfile = activeHermesProfile,
+        onVoiceProbe = { chatViewModel.voiceProbe() },
+        onVoiceWarm = { engine -> chatViewModel.voiceWarm(engine) },
+        onVoiceWarmReset = { engine -> chatViewModel.voiceWarmReset(engine) },
+        voiceWarmState = voiceWarmState,
+        localTtsState = localTtsState,
+        onLocalTtsDownload = { chatViewModel.downloadLocalTts() },
+        onLocalTtsRefresh = { chatViewModel.refreshLocalTtsState() },
+        onLocalTtsDelete = { chatViewModel.deleteLocalTts() },
+        onLocalHealthProbe = { chatViewModel.probeLocalHealth() },
+        localHealth = localHealthState,
+    )
+}
+
+@Composable
+private fun HermesProjectDialogs(
+    projectEditorState: Triple<String, ProjectEntity?, ProjectEntity?>?,
+    deleteProjectConfirm: ProjectEntity?,
+    assignSessionDialog: Pair<String, String>?,
+    projects: List<ProjectEntity>,
+    sessionProjectMap: Map<String, String>,
+    selectedProjectId: String?,
+    projectRepo: ProjectRepository,
+    projectScope: kotlinx.coroutines.CoroutineScope,
+    chatViewModel: ChatViewModel,
+    projectCtx: android.content.Context,
+    onDismissEditor: () -> Unit,
+    onRequestDelete: (ProjectEntity) -> Unit,
+    onDismissDelete: () -> Unit,
+    onDismissAssign: () -> Unit,
+    onSelectProject: (String, String) -> Unit,
+    onClearSelectedProject: () -> Unit,
+    onOpenEditor: (Triple<String, ProjectEntity?, ProjectEntity?>) -> Unit,
+) {
+    projectEditorState?.let { (initialDom, parentProj, editingProj) ->
+        var caseDraft: Triple<String, String, Long>? = null
+        suspend fun saveCase(projectId: String?) {
+            val c = caseDraft ?: return
+            if (projectId.isNullOrBlank()) return
+            projectRepo.updateCaseInfo(projectId, c.first, c.second, c.third)
+        }
+        ProjectEditorDialog(
+            initialDomain = initialDom,
+            parentProject = parentProj,
+            existing = editingProj,
+            onConfirmCase = { court, number, hearing -> caseDraft = Triple(court, number, hearing) },
+            onDismiss = onDismissEditor,
+            onRequestDelete = onRequestDelete,
+            onConfirm = { dom, parentId, name, desc, wsPath, model, prof, note ->
+                projectScope.launch {
+                    if (editingProj != null) {
+                        val res = projectRepo.updateProjectSynced(
+                            port = chatViewModel.projectsPort,
+                            projectId = editingProj.id,
+                            domain = dom,
+                            name = name,
+                            description = desc,
+                            defaultModel = model,
+                            defaultProfile = prof,
+                            systemNote = note,
+                            workspacePath = wsPath,
+                        )
+                        saveCase(editingProj.id)
+                        val msg = if (res.syncedToMac) "Proje güncellendi (Mac eşli ✓)"
+                        else if (res.error != null) "Yerel güncellendi (Mac: ${res.error})"
+                        else "Proje güncellendi"
+                        android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    } else if (parentId != null) {
+                        val created = projectRepo.createSubProject(
+                            parentProjectId = parentId,
+                            name = name,
+                            description = desc,
+                            defaultModel = model,
+                            defaultProfile = prof,
+                            systemNote = note,
+                            workspacePath = wsPath,
+                        )
+                        saveCase(created.id)
+                        onSelectProject(created.domain, created.id)
+                        android.widget.Toast.makeText(projectCtx, "Alt-proje oluşturuldu", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        val res = projectRepo.createProjectSynced(
+                            port = chatViewModel.projectsPort,
+                            domain = dom,
+                            name = name,
+                            description = desc,
+                            defaultModel = model,
+                            defaultProfile = prof,
+                            systemNote = note,
+                            workspacePath = wsPath,
+                        )
+                        saveCase(res.project?.id)
+                        res.project?.let { created -> onSelectProject(created.domain, created.id) }
+                        val msg = if (res.syncedToMac) "Proje oluşturuldu (Hermes Mac eşli ✓)"
+                        else "Proje yerelde oluşturuldu (Mac bağlanınca eşitlenecek)"
+                        android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+                onDismissEditor()
+            },
+        )
+    }
+
+    deleteProjectConfirm?.let { target ->
+        ProjectDeleteConfirmDialog(
+            project = target,
+            onDismiss = onDismissDelete,
+            onConfirmDelete = {
+                projectScope.launch {
+                    if (selectedProjectId == target.id) onClearSelectedProject()
+                    val res = projectRepo.deleteProjectSynced(chatViewModel.projectsPort, target.id)
+                    val msg = if (res.syncedToMac) "\"${target.name}\" telefon ve Mac'ten silindi"
+                    else "\"${target.name}\" silindi"
+                    android.widget.Toast.makeText(projectCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                onDismissDelete()
+            },
+        )
+    }
+
+    assignSessionDialog?.let { (sid, title) ->
+        com.hermes.mobile.ui.QuickAssignProjectDialog(
+            titleSummary = title,
+            sessionCount = 1,
+            projects = projects,
+            currentProjectId = sessionProjectMap[sid],
+            onAssign = { pid ->
+                projectScope.launch {
+                    if (pid == null) projectRepo.unassignSession(sid)
+                    else projectRepo.assignSession(sid, pid)
+                    com.hermes.mobile.data.PendingProjectMoves.init(projectCtx.applicationContext)
+                    if (!com.hermes.mobile.data.PendingProjectMoves.push(chatViewModel.gateway.value, sid, pid)) {
+                        android.widget.Toast.makeText(
+                            projectCtx,
+                            "Telefonda taşındı; Mac'e yazılamadı, bağlantı gelince yeniden denenecek",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+                onDismissAssign()
+            },
+            onCreateNewProject = { dom -> onOpenEditor(Triple(dom, null, null)) },
+            onCreateSubProject = { rootProj -> onOpenEditor(Triple(rootProj.domain, rootProj, null)) },
+            onDismiss = onDismissAssign,
+        )
+    }
+}
+
+@Composable
+private fun HermesModalOverlays(
+    profileSheet: Boolean,
+    onDismissProfileSheet: () -> Unit,
+    jarvisOpen: Boolean,
+    onDismissJarvisOpen: () -> Unit,
+    jarvis: com.hermes.mobile.assistant.JarvisEngine,
+    voiceSheet: Boolean,
+    onDismissVoiceSheet: () -> Unit,
+    uyapFilesPickerOpen: Boolean,
+    onDismissUyapFilesPicker: () -> Unit,
+    commandSheet: Boolean,
+    onDismissCommandSheet: () -> Unit,
+    modelSheet: Boolean,
+    onDismissModelSheet: () -> Unit,
+    viewModel: AppViewModel,
+    chatViewModel: ChatViewModel,
+    voiceViewModel: LiveVoiceViewModel,
+    chat: ChatState,
+    settings: com.hermes.mobile.data.AppSettings,
+    jarvisSpeakLevel: Float,
+    appContext: android.content.Context,
+    onNeedCamera: () -> Boolean,
+    onNeedNotification: () -> Unit,
+    onEnterAssistantMode: () -> Unit,
+    onOpenCamera: () -> Unit,
+    onOpenChat: () -> Unit,
+    onSelectChatTab: () -> Unit,
+) {
+    val hermesProfiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val activeHermesProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+    val profilesLoading by viewModel.profilesLoading.collectAsStateWithLifecycle()
+    val voice by voiceViewModel.state.collectAsStateWithLifecycle()
+    val camera by voiceViewModel.cameraState.collectAsStateWithLifecycle()
+    val jarvisMode by chatViewModel.jarvisMode.collectAsStateWithLifecycle()
+    val jarvisLoopPhase by chatViewModel.jarvisLoop.state.collectAsStateWithLifecycle()
+    val jarvisCaptions by chatViewModel.captions.collectAsStateWithLifecycle()
+    val providers by chatViewModel.modelProviders.collectAsStateWithLifecycle()
+    val modelsLoading by chatViewModel.modelsLoading.collectAsStateWithLifecycle()
+    val modelsError by chatViewModel.modelsError.collectAsStateWithLifecycle()
+    val modelSelecting by chatViewModel.modelSelecting.collectAsStateWithLifecycle()
+    val reasoningStatus by chatViewModel.reasoningStatus.collectAsStateWithLifecycle()
+    if (profileSheet) {
+        val profilesError by viewModel.profilesError.collectAsStateWithLifecycle()
+        ProfileSheet(
+            profiles = hermesProfiles,
+            activeName = activeHermesProfile,
+            loading = profilesLoading,
+            error = profilesError,
+            onRetry = viewModel::loadProfiles,
+            onSelect = { p ->
+                viewModel.selectHermesProfile(p.name) { name ->
+                    chatViewModel.activeProfile = name
+                    chatViewModel.newSession()
+                }
+                onDismissProfileSheet()
+            },
+            onDismiss = onDismissProfileSheet,
+        )
+    }
+
+    if (jarvisOpen) {
+        val jst by jarvis.state.collectAsStateWithLifecycle()
+        BackHandler { onDismissJarvisOpen() }
+        com.hermes.mobile.ui.JarvisOverlay(
+            state = jst,
+            onMic = jarvis::tapMic,
+            onClose = onDismissJarvisOpen,
+            onNewTopic = jarvis::newTopic,
+            onOpenChat = {
+                onDismissJarvisOpen()
+                jarvis.lastSessionId?.let { sid ->
+                    chatViewModel.openSessionWhenReady(sid, "Jarvis")
+                    onOpenChat()
+                }
+            },
+            onAsk = jarvis::ask,
+            onCardBounds = { _, _, _, _ -> },
+        )
+    }
+
+    if (voiceSheet) {
+        LiveVoiceSheet(
+            state = voice,
+            camera = camera,
+            onStart = voiceViewModel::start,
+            onStop = voiceViewModel::stop,
+            onDismiss = onDismissVoiceSheet,
+            onOpenCamera = { onDismissVoiceSheet(); onOpenCamera() },
+            onNeedCameraPermission = onNeedCamera,
+            onCycleRoute = voiceViewModel::cycleAudioRoute,
+            onStartDriving = {
+                onNeedNotification()
+                onDismissVoiceSheet()
+                voiceViewModel.startDriving()
+            },
+            onUseLocal = {
+                voiceViewModel.stop()
+                onDismissVoiceSheet()
+                onSelectChatTab()
+                onEnterAssistantMode()
+            },
+        )
+    }
+
+    if (uyapFilesPickerOpen) {
+        com.hermes.mobile.ui.UyapFilesPickerDialog(
+            onAttachStagedFiles = { loaded, note ->
+                chatViewModel.attachStagedItems(loaded)
+                if (note.isNotBlank()) {
+                    android.widget.Toast.makeText(
+                        appContext,
+                        "$note (${loaded.size} dosya eklendi)",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                onDismissUyapFilesPicker()
+            },
+            onDismiss = onDismissUyapFilesPicker,
+        )
+    }
+
+    if (commandSheet) {
+        CommandPalette(
+            onRun = chatViewModel::runSlash,
+            onDismiss = onDismissCommandSheet,
+        )
+    }
+
+    if (jarvisMode) {
+        BackHandler(enabled = true) { chatViewModel.closeJarvisMode() }
+        JarvisScreen(
+            phase = jarvisLoopPhase.phase,
+            level = jarvisSpeakLevel,
+            captions = jarvisCaptions,
+            langT = { tr, _ -> tr },
+            onStop = chatViewModel::closeJarvisMode,
+        )
+    }
+
+    if (modelSheet) {
+        ModelPickerSheet(
+            providers = providers,
+            currentModel = chat.currentModel,
+            currentProvider = chat.currentProvider,
+            loading = modelsLoading,
+            error = modelsError,
+            selecting = modelSelecting,
+            onRefresh = { chatViewModel.loadModels(force = true) },
+            brokenModels = settings.brokenModels,
+            hiddenModels = settings.hiddenModels,
+            pinnedModels = settings.pinnedModels,
+            modelUsage = settings.modelUsage,
+            showBroken = settings.showBrokenModels,
+            onTogglePin = { key ->
+                viewModel.settingsStore.update { st ->
+                    st.copy(
+                        pinnedModels = if (key in st.pinnedModels)
+                            st.pinnedModels - key else st.pinnedModels + key
+                    )
+                }
+            },
+            onToggleHidden = { key ->
+                viewModel.settingsStore.update { st ->
+                    if (key in st.hiddenModels || key in st.brokenModels)
+                        st.copy(
+                            hiddenModels = st.hiddenModels - key,
+                            brokenModels = st.brokenModels - key,
+                        )
+                    else st.copy(hiddenModels = st.hiddenModels + key)
+                }
+            },
+            onToggleShowBroken = {
+                viewModel.settingsStore.update {
+                    it.copy(showBrokenModels = !it.showBrokenModels)
+                }
+            },
+            recentModels = settings.recentModels,
+            currentThink = reasoningStatus.effort ?: settings.reasoningLevel,
+            onThinkChosen = { level ->
+                chatViewModel.setReasoningEffort(level) { accepted ->
+                    if (accepted) viewModel.settingsStore.update { st -> st.copy(reasoningLevel = level) }
+                }
+            },
+            onSelect = { provider, model, persist, think ->
+                chatViewModel.selectModel(provider, model, persist, think) { accepted ->
+                    if (accepted) {
+                        viewModel.settingsStore.update { st ->
+                            val key = "$provider/$model"
+                            st.copy(
+                                modelUsage = st.modelUsage + (key to (st.modelUsage[key] ?: 0) + 1),
+                                recentModels = (listOf(key) + st.recentModels.filterNot { it == key }).take(5),
+                                reasoningLevel = think ?: st.reasoningLevel,
+                            )
+                        }
+                        onDismissModelSheet()
+                    }
+                }
+            },
+            onDismiss = onDismissModelSheet,
+        )
+    }
 }
 
 /**
@@ -2892,71 +3330,8 @@ private fun CrashRecoveryBanner() {
     }
 }
 
-/**
- * Kontrol sekmesi üst şeridi (v9 4 sekmeli kabuk):
- * Alt bar 4 temiz sekmeye inerken Ayarlar, Görevler, Telefon, Pano, Bildirimler,
- * Takip ve Web arayüzünün tamamı tek dokunuşla erişilebilir kalır.
- */
-@Composable
-private fun ControlHubBar(
-    active: Tab,
-    unreadNotifications: Int,
-    onSelect: (Tab) -> Unit,
-    onOpenWeb: () -> Unit,
-) {
-    val entries = listOf(
-        Tab.Settings,
-        Tab.Tasks,
-        Tab.Phone,
-        Tab.Panel,
-        Tab.Notifications,
-        Tab.Following,
-    )
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(HermesColors.Surface)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        entries.forEach { entry ->
-            val selected = active == entry
-            val badge = if (entry == Tab.Notifications && unreadNotifications > 0) " ($unreadNotifications)" else ""
-            Surface(
-                onClick = { onSelect(entry) },
-                shape = RoundedCornerShape(18.dp),
-                color = if (selected) HermesColors.Midground else HermesColors.SurfaceCard,
-                modifier = Modifier.border(
-                    1.dp,
-                    if (selected) HermesColors.Midground else HermesColors.Border,
-                    RoundedCornerShape(18.dp),
-                ),
-            ) {
-                Text(
-                    text = entry.label() + badge,
-                    color = if (selected) HermesColors.OnAccent else HermesColors.TextSecondary,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-        }
-        Surface(
-            onClick = onOpenWeb,
-            shape = RoundedCornerShape(18.dp),
-            color = HermesColors.SurfaceDim,
-            modifier = Modifier.border(1.dp, HermesColors.Border, RoundedCornerShape(18.dp)),
-        ) {
-            Text(
-                text = "Web ↗",
-                color = HermesColors.Midground,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-        }
-    }
-}
+// 5. aşama temizliği: eski Kontrol çip şeridi (ControlHubBar) kaldırıldı; aynı
+// hedeflerin hepsi Ben listesinde (ui/MeScreen.kt). Eski metin yedek-faz5 kaydında.
 
 internal fun isCellularOnlyNetwork(context: android.content.Context): Boolean = runCatching {
     val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return false

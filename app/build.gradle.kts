@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -15,9 +17,21 @@ android {
         applicationId = "com.hermes.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 74
-        versionName = "9.4.0"
+        versionCode = 95
+        versionName = "10.3.1"
         vectorDrawables { useSupportLibrary = true }
+        // Ev ağı / uzak sunucu adresleri repoya yazılmaz. Yerel derlemede proje kökündeki
+        // hermes-local.properties (git'e girmez) ya da ~/.gradle/gradle.properties'ten gelir.
+        val hermesLocal = Properties().apply {
+            val f = rootProject.file("hermes-local.properties")
+            if (f.exists()) f.inputStream().use { load(it) }
+        }
+        fun hermesDefault(key: String): String =
+            (hermesLocal.getProperty(key) ?: providers.gradleProperty(key).getOrElse("")).trim().replace("\"", "")
+        buildConfigField("String", "DEFAULT_LAN_URL", "\"${hermesDefault("hermesDefaultLanUrl")}\"")
+        buildConfigField("String", "DEFAULT_REMOTE_URL", "\"${hermesDefault("hermesDefaultRemoteUrl")}\"")
+        buildConfigField("String", "DEFAULT_LOCAL_LLM_URL", "\"${hermesDefault("hermesDefaultLocalLlmUrl")}\"")
+        buildConfigField("String", "DEFAULT_SPARK_URL", "\"${hermesDefault("hermesDefaultSparkUrl")}\"")
         // Proof screens can only be launched externally in an explicit local test build.
         manifestPlaceholders["hermesProofExported"] = providers.gradleProperty("hermesProofScreens").getOrElse("false")
 
@@ -39,10 +53,13 @@ android {
 
     buildTypes {
         debug {
-            // Telefonda yüklü Hermes / Hermes V2 ile ÇAKIŞMASIN: ayrı paket
-            // kimliği (V3) ve ayrı ad — üzerine yazmaz, yanına ayrı uygulama
-            // olarak kurulur (ayarları ve verisi de ayrıdır).
-            applicationIdSuffix = providers.gradleProperty("hermesDebugSuffix").getOrElse(".v3")
+            // Tek uygulama kilidi (patron kuralı): her zaman yalnızca com.hermes.mobile.v3 kurulur;
+            // .denetim / .v4 gibi ikinci bir kopya paket üretilmesi kesinlikle yasaktır.
+            val requestedSuffix = providers.gradleProperty("hermesDebugSuffix").orNull?.trim()
+            if (!requestedSuffix.isNullOrEmpty() && requestedSuffix != ".v3") {
+                throw GradleException("Birden fazla Hermes Mobil paketi yasak: yalnızca '.v3' (com.hermes.mobile.v3) derlenebilir (istenen: $requestedSuffix)")
+            }
+            applicationIdSuffix = ".v3"
             signingConfig = signingConfigs.getByName("hermesDebug")
             versionNameSuffix = "-preview"
             isMinifyEnabled = false
@@ -175,4 +192,9 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.14.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+// Room şemaları sürüm sürüm saklanır; her yeni sürüm için geçiş adımı bu dosyalara göre yazılır.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }

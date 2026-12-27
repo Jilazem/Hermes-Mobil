@@ -74,7 +74,10 @@ class VoiceApiClient(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private val readHttp = client(synthTimeoutMs + 30_000L, synthTimeoutMs)
-    private val writeHttp = client(60_000L, 90_000L)
+    private val writeHttp = client(
+        callTimeoutMs = VoiceApiEndpoints.TRANSCRIBE_TIMEOUT_MS + 30_000L,
+        readTimeoutMs = VoiceApiEndpoints.TRANSCRIBE_TIMEOUT_MS,
+    )
 
     /** Bu istemcide çalıştığı DOĞRULANMIŞ taban adres. */
     @Volatile
@@ -169,11 +172,16 @@ class VoiceApiClient(
     ): Pair<String, ByteArray?> {
         val failures = mutableListOf<VoiceApiEndpoints.Attempt>()
         var lastError: Exception? = null
-        for (base in candidateOrder()) {
+        val ordered = candidateOrder()
+        val nowMs = System.currentTimeMillis()
+        // Tüm adaylar soğumadaysa yine de canlı dene; kullanıcı açıkça mikrofona
+        // bastığında önbellekli soğuma yüzünden sahte "ulaşılamadı" dönme.
+        val anyActive = ordered.any { !AddressHealth.status(profileId, it).coolingDown(nowMs) }
+        for (base in ordered) {
             val cooling = AddressHealth.status(profileId, base)
-            if (cooling.coolingDown(System.currentTimeMillis())) {
+            if (anyActive && cooling.coolingDown(nowMs)) {
                 val why = cooling.lastReason ?: "devre disi"
-                DiagLog.d("voice", "$path · $base devre disi ($why, ${cooling.remainingMs(System.currentTimeMillis())} ms)")
+                DiagLog.d("voice", "$path · $base devre disi ($why, ${cooling.remainingMs(nowMs)} ms)")
                 failures += VoiceApiEndpoints.Attempt(base, -1, why)
                 continue
             }
@@ -196,8 +204,11 @@ class VoiceApiClient(
                     return base to bytes
                 }
             } catch (e: IOException) {
-                DiagLog.w("voice", "$path · $base ulasilamadi: ${e.message}")
-                AddressHealth.noteFailure(profileId, base, e.message.orEmpty())
+                val isTimeout = e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException
+                DiagLog.w("voice", "$path · $base ${if (isTimeout) "zaman asimi" else "ulasilamadi"}: ${e.message}")
+                if (!isTimeout || path != "/transcribe") {
+                    AddressHealth.noteFailure(profileId, base, e.message.orEmpty())
+                }
                 failures += VoiceApiEndpoints.Attempt(base, -1, e.message.orEmpty())
                 lastError = e
             }

@@ -155,8 +155,8 @@ class UniversalIngestionAndModelSwitchTest {
 
     @Test
     fun `hücresel ağda genel https adresi özel lan adresinin önüne geçer eve dönünce sıfırlanır`() {
-        val lan = "http://192.168.1.101:9120"
-        val remote = "https://hermes.winterfell07.keenetic.pro"
+        val lan = "http://192.168.1.100:9120"
+        val remote = "https://hermes.example.com"
 
         // Ev Wi-Fi: tercih edilen LAN önde
         AddressHealth.onNetworkInterfaceChanged(isCellularOnly = false)
@@ -175,7 +175,7 @@ class UniversalIngestionAndModelSwitchTest {
         val json = Json { ignoreUnknownKeys = true }
 
         val client = GatewayWsClient(
-            profile = ServerProfile(name = "Mac", baseUrl = "http://192.168.1.101:9120", token = "tok"),
+            profile = ServerProfile(name = "Mac", baseUrl = "http://192.168.1.100:9120", token = "tok"),
             webSocketFactory = { req, listener ->
                 listenerRef = listener
                 val ws = object : WebSocket {

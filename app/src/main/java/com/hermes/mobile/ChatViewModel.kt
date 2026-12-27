@@ -63,6 +63,7 @@ import com.hermes.mobile.data.planShareUpload
 import com.hermes.mobile.data.settleShare
 import com.hermes.mobile.data.resolveShareTarget
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -231,6 +232,10 @@ data class TerminalLine(
  * notun sayacını güncelliyoruz, kuyruk boşalınca da onu siliyoruz.
  */
 private const val QUEUE_NOTICE_KEY = "queue-notice"
+
+
+/** Aynı mesaj soket açıkken kendiliğinden en çok bu kadar denenir; sonrası bağlantıya ya da kullanıcıya kalır. */
+private const val MAX_AUTO_SEND_ATTEMPTS = 2
 
 /** Devam ettirilen oturumda geri yüklenecek azami mesaj sayısı. */
 
@@ -1486,7 +1491,106 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val st = _state.value
-        _queuedOutbox.value = persistentOutbox.forSession(pid, st.sessionId, st.storedSessionId)
+        _queuedOutbox.value = waitingOutbox(pid, st)
+    }
+
+    /** Şu an gönderilmekte olanlar; "kuyrukta" gösterilmez ve ikinci kez gönderilmez. */
+    private val inFlightOutbox: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Balonu ekranda olan kuyruk mesajı → hangi sohbet açılışında gösterildi. */
+    private val shownOutbox = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun waitingOutbox(pid: String, st: ChatState): List<com.hermes.mobile.data.PersistedOutboxItem> =
+        persistentOutbox.forSession(pid, st.sessionId, st.storedSessionId).filterNot { it.id in inFlightOutbox }
+
+    /**
+     * Mesajı göndermeden ÖNCE diske yazar. Ağ koparsa ya da uygulama o anda
+     * kapanırsa mesaj ve dosyaları kaybolmaz; `id` sunucuya giden kimliktir.
+     */
+    private fun saveOutgoing(
+        id: String,
+        text: String,
+        target: String?,
+        files: List<PendingAttachment> = emptyList(),
+    ): com.hermes.mobile.data.PersistedOutboxItem? {
+        val pid = profile?.id?.takeIf { it.isNotBlank() } ?: return null
+        return runCatching {
+            persistentOutbox.enqueue(
+                profileId = pid,
+                targetSessionId = target,
+                requireFreshSession = target == null,
+                text = text,
+                id = id,
+                files = files.map { a ->
+                    com.hermes.mobile.data.OutboxFileSource(
+                        label = a.label,
+                        localPath = a.localPath,
+                        contentBase64 = a.contentBase64,
+                        isImage = a.kind == AttachmentKind.Image,
+                        mime = a.mime,
+                        contextHint = a.contextHint,
+                        batchFolder = a.batchFolder,
+                    )
+                },
+            )
+        }.onFailure { DiagLog.w("chat", "mesaj kuyruğa yazılamadı: ${it.javaClass.simpleName}") }.getOrNull()
+    }
+
+    private fun queueInMemory(item: com.hermes.mobile.data.PersistedOutboxItem, generation: Long) {
+        synchronized(outboxLock) {
+            if (outbox.none { it.persistedId == item.id }) {
+                outbox += com.hermes.mobile.data.OutboxEntry(
+                    text = item.text,
+                    targetSessionId = item.targetSessionId,
+                    requireFreshSession = item.requireFreshSession,
+                    generation = generation,
+                    persistedId = item.id,
+                )
+            }
+        }
+    }
+
+    private fun com.hermes.mobile.data.OutboxAttachment.toPending() = PendingAttachment(
+        label = label,
+        kind = if (isImage) AttachmentKind.Image else AttachmentKind.File,
+        uploading = false,
+        mime = mime,
+        localPath = path,
+        sizeBytes = sizeBytes,
+        contextHint = contextHint,
+        batchFolder = batchFolder,
+    )
+
+    /**
+     * Gönderim yarım kaldı: mesaj zaten diskte. Açık ret değilse bağlantı gelince
+     * aynı kimlikle yeniden denenir. Dönüş: ekrandaki açıklama.
+     */
+    private fun noteSendFailure(gw: GatewayWsClient, id: String, generation: Long, e: Throwable): String {
+        val refused = e is com.hermes.mobile.data.GatewayRefusal
+        val item = persistentOutbox.update(id) {
+            it.copy(refusal = if (refused) e.message.orEmpty().take(300).ifBlank { "ret" } else null)
+        }
+        inFlightOutbox -= id
+        if (item != null && sessionGeneration == generation) queueInMemory(item, generation)
+        syncVisibleOutbox()
+        val online = gw.connection.value is ConnectionState.Open
+        val retrying = item != null && !refused && online && item.attempts <= MAX_AUTO_SEND_ATTEMPTS
+        if (retrying && item != null) {
+            // Yanıt gelmedi ama soket açık. Görsel yarım yüklenmiş olabilir: soketi yenile;
+            // yeniden bağlanma kuyruğu kendisi gönderir. Aksi hâlde kısa süre sonra bir kez dene.
+            if (item.attachments.any { it.isImage }) gw.reopen(item.targetSessionId)
+            else viewModelScope.launch { delay(4_000); if (client === gw) flushOutbox() }
+        }
+        val why = com.hermes.mobile.data.RefusalText.of(e.message)
+        return when {
+            refused -> tr("Gönderilemedi: $why. Mesajın saklandı; alttaki şeritten yeniden gönderebilirsin.",
+                "Not sent: $why. Your message is saved; resend it from the strip below.")
+            retrying -> tr("Mesaj henüz ulaşmadı; saklandı ve yeniden deneniyor.", "Not delivered yet; saved and retrying.")
+            online -> tr("Mesaj ulaşmadı ($why). Saklandı; alttaki şeritten yeniden gönderebilirsin.",
+                "Not delivered ($why). It is saved; resend it from the strip below.")
+            else -> tr("Bağlantı koptu. Mesajın saklandı; bağlantı gelince gönderilecek.",
+                "Connection lost. Your message is saved and will be sent on reconnect.")
+        }
     }
 
     private fun hydrateSessionOutbox(generation: Long) {
@@ -1497,7 +1601,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val st = _state.value
-        val persisted = persistentOutbox.forSession(pid, st.sessionId, st.storedSessionId)
+        val persisted = waitingOutbox(pid, st)
         synchronized(outboxLock) {
             outbox.clear()
             for (item in persisted) {
@@ -1517,7 +1621,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun retryOutboxNow() {
         val gw = client ?: return
         if (gw.connection.value is ConnectionState.Open) {
-            viewModelScope.launch { flushOutbox() }
+            viewModelScope.launch { flushOutbox(manual = true) }
         } else {
             gw.connect()
         }
@@ -1557,6 +1661,24 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** Yeni oluşturulan oturumun kimliği kesinleştiğinde bir kez çalışan nesil-bağlı geri çağrı. */
     @Volatile
     private var pendingCreatedCallback: Pair<Long, (String) -> Unit>? = null
+
+    /**
+     * Bot/ajan sohbeti: ajan ve model yalnız bu sohbete aittir. Genel ajan seçimi
+     * ([selectedProfileValue]) ve kayıtlı model ([preferredModel]) değişmez.
+     */
+    data class BotLaunch(val profile: String = "", val provider: String = "", val model: String = "") {
+        val modelRef: String get() = if (provider.isBlank() || model.isBlank()) "" else "$provider|$model"
+    }
+
+    @Volatile
+    private var botLaunch: Pair<Long, BotLaunch>? = null
+    private fun currentBotLaunch(): BotLaunch? = botLaunch?.takeIf { it.first == sessionGeneration }?.second
+
+    /** Yeni oturumun ajanı: bot sohbetinde botunki, yoksa çipten seçilen, yoksa etkin profil. */
+    private fun newSessionProfileArg(): String? {
+        currentBotLaunch()?.let { return it.profile.ifBlank { activeProfile }.takeIf(String::isNotBlank) }
+        return createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP) ?: activeProfile.takeIf { it.isNotBlank() }
+    }
 
     private fun deliverSessionCreated(generation: Long, storedId: String) {
         if (storedId.isBlank()) return
@@ -1721,6 +1843,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         hydrateSessionOutbox(sessionGeneration)
+        viewModelScope.launch(Dispatchers.IO) { persistentOutbox.sweepOrphans() }
         eventJob = viewModelScope.launch {
             gw.events.collect { event ->
                 handleEvent(event.type, if (event.type.startsWith("tool.")) event.toolDetail else event.text, event.toolName, event.sessionId, event.payload)
@@ -1769,7 +1892,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * dönüyor; kullanıcı açısından "seçimim kayboldu" gibi görünüyordu.
      */
     private suspend fun applyPreferredModel(gw: GatewayWsClient, sid: String) {
-        val pref = preferredModel
+        val launch = currentBotLaunch()
+        // Bot sohbeti: telefonun kayıtlı model tercihi (bulut olabilir) uygulanmaz. Botun kendi
+        // modeli yoksa Hermes'in varsayılanı kalır.
+        val pref = if (launch == null) preferredModel else launch.modelRef
         if (pref.isBlank()) return
         val parts = pref.split("|", limit = 2)
         if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) return
@@ -1838,7 +1964,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun sendVoice(text: String) {
         if (liveProvider == LiveModelLogic.Provider.YEREL &&
             _state.value.sessionId == null && _state.value.storedSessionId == null) { send(text); return }
-        if (PhoneIntent.parse(text) != null) { send(text); return }
+        if (com.hermes.mobile.data.PhoneCommandGate.isWaiting(phoneScope()) || PhoneIntent.parse(text) != null) { send(text); return }
         if (voiceRouteJob?.isActive == true) return
         val server = profile
         val gw = client
@@ -1880,12 +2006,89 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun submitConversationPrompt(gw: GatewayWsClient, sid: String, prompt: String) {
+    /** @return `false`: bu kimlikli mesaj sunucuya daha önce ulaşmıştı, ikinci kez başlatılmadı. */
+    private suspend fun submitConversationPrompt(
+        gw: GatewayWsClient,
+        sid: String,
+        prompt: String,
+        submissionId: String = java.util.UUID.randomUUID().toString(),
+    ): Boolean {
         val server = profile ?: error("Sunucu profili yok")
         val stored = gw.storedSessionId(sid)
         val seed = specialistStore.pendingContext(server.id, stored)
-        gw.submitPrompt(sid, seed + prompt)
+        val admitted = gw.submitPrompt(sid, seed + prompt, submissionId)
         if (seed.isNotBlank()) specialistStore.submitted(server.id, stored)
+        return admitted
+    }
+
+    /**
+     * Ekleri iliştirir, metni kurar ve gönderir. İlk gönderim ile kuyruktan yeniden
+     * gönderim aynı yolu kullanır; yeniden denemede dosyalar tekrar yüklenmez.
+     */
+    private suspend fun deliverMessage(
+        gw: GatewayWsClient,
+        sid: String,
+        body: String,
+        ready: List<PendingAttachment>,
+        submissionId: String,
+        savedId: String?,
+        preparedPrompt: String? = null,
+    ) {
+        // V5-1B: görsel `image.attach_bytes` ile sunucunun kendi köküne, dosya `file.attach` ile
+        // gerçek `@file:` referansına bağlanır. Görsel sokete bağlı olduğundan her denemede yeniden eklenir.
+        if (savedId != null) persistentOutbox.update(savedId) { it.copy(attempts = it.attempts + 1, refusal = null) }
+        ready.filter { it.kind == AttachmentKind.Image }.forEach { attachImageAttachmentToGateway(gw, sid, it) }
+        val prompt = preparedPrompt ?: buildPromptWithFiles(gw, sid, body, ready)
+        if (savedId != null && preparedPrompt == null) persistentOutbox.update(savedId) { it.copy(preparedPrompt = prompt) }
+        val admitted = submitConversationPrompt(gw, sid, prompt, submissionId)
+        archiveSentPhotos(gw, sid, prompt, ready)
+        if (savedId != null) persistentOutbox.remove(savedId) else cleanupStagedAttachments(ready)
+        if (!admitted && ready.any { it.kind == AttachmentKind.Image }) {
+            // Önceki deneme ulaşmış; az önce eklenen görseller sonraki mesaja yapışmasın.
+            gw.reopen(gw.storedSessionId(sid))
+        }
+    }
+
+    private suspend fun buildPromptWithFiles(
+        gw: GatewayWsClient,
+        sid: String,
+        body: String,
+        ready: List<PendingAttachment>,
+    ): String {
+        val fileAttachments = ready.filter { it.kind == AttachmentKind.File }
+        val batchFolder = if (fileAttachments.isNotEmpty()) {
+            fileAttachments.firstNotNullOfOrNull { it.batchFolder?.takeIf(String::isNotBlank) }
+                ?: com.hermes.mobile.data.UyapBridgeContract.buildSafeFolderName(
+                    title = body.lineSequence().firstOrNull().orEmpty().take(48),
+                    fallbackHint = "sohbet_dosyalari",
+                )
+        } else ""
+        val usedBatchNames = HashSet<String>()
+        var resolvedServerDir: String? = null
+        val fileLines = fileAttachments.map { att ->
+            val uniqueLabel = deduplicateBatchFilename(att.label, usedBatchNames)
+            val ref = attachFileAttachmentToGateway(
+                gw = gw,
+                sid = sid,
+                att = att,
+                uploadFolderSlug = batchFolder,
+                overrideFilename = uniqueLabel,
+            )
+            if (resolvedServerDir == null && ref.path.contains('/')) {
+                resolvedServerDir = ref.path.substringBeforeLast('/')
+            }
+            val hintSuffix = att.contextHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            "Ek dosya: $uniqueLabel$hintSuffix → ${ref.refText}"
+        }
+        val folderHeader = resolvedServerDir?.let { dir ->
+            "📂 Gönderilen Dosya Klasörü: $dir (${fileLines.size} dosya)"
+        }
+        val fileNote = (listOfNotNull(folderHeader) + fileLines).joinToString("\n")
+        // Kullanıcının gerçek mesajı ÖNCE yazılır ki sunucu otomatik başlığı ve önizlemeler
+        // klasör tesisat satırını (`📂 Gönderilen Dosya Klasörü:...`) başlık sanmasın.
+        return listOf(body, fileNote).filter { it.isNotBlank() }.joinToString("\n\n").ifBlank {
+            tr("Ekli görseli/belgeyi incele ve özetle.", "Inspect and summarize the attached media/document.")
+        }
     }
 
     fun send(text: String) {
@@ -1897,7 +2100,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      *   yüzünden uzak uca düşerken true — bu çağrı tekrar yerel asistana
      *   yönlendirilmesin (sonsuz döngü), doğrudan gateway'e gitsin.
      */
-    private fun send(text: String, fromLocalBusy: Boolean) {
+    private fun send(text: String, fromLocalBusy: Boolean, skipPhone: Boolean = false) {
         if (_state.value.historyLoading) {
             _state.update { it.copy(notice = tr("Oturum yükleniyor; birkaç saniye bekleyin", "Session is loading; please wait")) }
             return
@@ -1926,10 +2129,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
         }
-        if (ready.isEmpty()) {
-            PhoneIntent.parse(body)?.let { intent ->
-                runPhoneAction(body, intent)
-                return
+        if (ready.isEmpty() && !skipPhone) {
+            when (val r = com.hermes.mobile.data.PhoneCommandGate.resolve(phoneScope(), body)) {
+                com.hermes.mobile.data.PhoneCommandGate.Result.None -> Unit
+                is com.hermes.mobile.data.PhoneCommandGate.Result.Run -> {
+                    closePhoneConfirms("Gönder")
+                    runPhoneAction(body, r.action)
+                    return
+                }
+                is com.hermes.mobile.data.PhoneCommandGate.Result.Ask -> {
+                    askBeforePhoneMessage(body, r)
+                    return
+                }
+                is com.hermes.mobile.data.PhoneCommandGate.Result.Dropped -> {
+                    closePhoneConfirms("Vazgeç")
+                    _state.update { it.copy(items = it.items + ChatItem.User(nextKey("u"), body) + ChatItem.Notice(nextKey("n"), r.message)) }
+                    return
+                }
             }
         }
 
@@ -1969,23 +2185,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // gönder. Yeniden bağlanma zaten kendiliğinden deneniyor.
         if (!online) {
             val targetSid = _state.value.storedSessionId ?: _state.value.sessionId
-            val persisted = profile?.id?.takeIf { it.isNotBlank() }?.let { pid ->
-                runCatching {
-                    persistentOutbox.enqueue(
-                        profileId = pid,
-                        targetSessionId = targetSid,
-                        requireFreshSession = targetSid == null,
-                        text = label,
-                    )
-                }.getOrNull()
+            val saved = saveOutgoing(java.util.UUID.randomUUID().toString(), body, targetSid, ready)
+            if (saved == null && ready.isNotEmpty()) {
+                // Dosyalar saklanamadı: mesajı dosyasız göndermek yerine olduğu gibi yazma alanında bırak.
+                shareText(body)
+                _state.update { it.copy(notice = tr(
+                    "Bağlantı yok ve ekler saklanamadı; mesaj yazma alanında duruyor.",
+                    "Offline and the attachments could not be saved; your message is still in the composer.")) }
+                gw?.connect()
+                return
             }
-            val queuedNow = appendOutboxMemory(
+            val queuedNow = if (saved != null) {
+                shownOutbox[saved.id] = sendGeneration
+                queueInMemory(saved, sendGeneration)
+                outboxCount()
+            } else appendOutboxMemory(
                 com.hermes.mobile.data.OutboxEntry(
-                    text = label,
+                    text = body,
                     targetSessionId = targetSid,
                     requireFreshSession = targetSid == null,
                     generation = sendGeneration,
-                    persistedId = persisted?.id,
                 ),
             )
             syncVisibleOutbox()
@@ -2017,102 +2236,81 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
 
+        val sendTarget = _state.value.storedSessionId ?: _state.value.sessionId
+        val sendId = java.util.UUID.randomUUID().toString()
+        inFlightOutbox += sendId
         viewModelScope.launch {
-            runCatching {
+            val saved = withContext(Dispatchers.IO) { saveOutgoing(sendId, body, sendTarget, ready) }
+            shownOutbox[sendId] = sendGeneration
+            val outgoing = saved?.attachments?.map { it.toPending() } ?: ready
+            try {
                 // `newSession()` sürüyorsa önce bitmesini bekle; çift session.create yarışını önle.
                 newSessionJob?.join()
-                check(sessionGeneration == sendGeneration) {
-                    "Gönderirken oturum değişti; mesajı seçtiğiniz konuşmada tekrar gönderin"
+                val sid = when {
+                    sessionGeneration == sendGeneration -> ensureConversation(gw)
+                    // Kullanıcı bu arada başka sohbete geçti: mesaj yazıldığı sohbete gider.
+                    sendTarget != null -> gw.resumeSession(sendTarget, profile?.let { sessionAgent(it.id, sendTarget) })
+                    else -> error("Gönderirken oturum değişti")
                 }
-                val sid = ensureConversation(gw)
-                check(sessionGeneration == sendGeneration) {
-                    "Gönderirken oturum değişti; mesajı seçtiğiniz konuşmada tekrar gönderin"
+                if (saved != null) {
+                    persistentOutbox.update(sendId) { it.copy(targetSessionId = gw.storedSessionId(sid), requireFreshSession = false) }
                 }
-                // V5-1B: ekler gateway sözleşmesiyle iliştirilir —
-                // `image.attach_bytes` görseli sunucunun kendi görsel köküne
-                // yazar, `file.attach` gerçek `@file:` referansı döndürür.
-                // Eski `/image uploads/…` + "Ek dosya: uploads/…" metni göreli
-                // yol yüzünden sunucuda bulunamıyordu.
-                ready.filter { it.kind == AttachmentKind.Image }.forEach { att ->
-                    attachImageAttachmentToGateway(gw, sid, att)
-                }
-                val fileAttachments = ready.filter { it.kind == AttachmentKind.File }
-                val batchFolder = if (fileAttachments.isNotEmpty()) {
-                    fileAttachments.firstNotNullOfOrNull { it.batchFolder?.takeIf(String::isNotBlank) }
-                        ?: com.hermes.mobile.data.UyapBridgeContract.buildSafeFolderName(
-                            title = body.lineSequence().firstOrNull().orEmpty().take(48),
-                            fallbackHint = "sohbet_dosyalari",
-                        )
-                } else ""
-                val usedBatchNames = HashSet<String>()
-                var resolvedServerDir: String? = null
-                val fileLines = fileAttachments.map { att ->
-                    val uniqueLabel = deduplicateBatchFilename(att.label, usedBatchNames)
-                    val ref = attachFileAttachmentToGateway(
-                        gw = gw,
-                        sid = sid,
-                        att = att,
-                        uploadFolderSlug = batchFolder,
-                        overrideFilename = uniqueLabel,
-                    )
-                    if (resolvedServerDir == null && ref.path.contains('/')) {
-                        resolvedServerDir = ref.path.substringBeforeLast('/')
-                    }
-                    val hintSuffix = att.contextHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                    "Ek dosya: $uniqueLabel$hintSuffix → ${ref.refText}"
-                }
-                val folderHeader = resolvedServerDir?.let { dir ->
-                    "📂 Gönderilen Dosya Klasörü: $dir (${fileLines.size} dosya)"
-                }
-                val fileNote = (listOfNotNull(folderHeader) + fileLines).joinToString("\n")
-                // Kullanıcının gerçek mesajı ÖNCE yazılır ki sunucu otomatik başlığı ve önizlemeler
-                // klasör tesisat satırını (`📂 Gönderilen Dosya Klasörü:...`) başlık sanmasın.
-                val combinedPrompt = listOf(body, fileNote).filter { it.isNotBlank() }.joinToString("\n\n")
-                val prompt = combinedPrompt.ifBlank {
-                    tr("Ekli görseli/belgeyi incele ve özetle.", "Inspect and summarize the attached media/document.")
-                }
-                if (ready.isNotEmpty() && com.hermes.mobile.ui.SmartSessionTitle.isGeneric(_state.value.topic)) {
-                    val syntheticItems = ready.map { att ->
-                        com.hermes.mobile.data.StagedIncomingItem(
-                            stagedPath = att.localPath.orEmpty(),
-                            displayName = att.label,
-                            mimeType = att.mime,
-                            sizeBytes = att.sizeBytes,
-                            isVisionImage = att.kind == AttachmentKind.Image,
-                            contextHint = att.contextHint,
-                        )
-                    }
-                    val autoTitle = com.hermes.mobile.ui.SmartSessionTitle.suggestTitleForIncomingShare(
-                        items = syntheticItems,
-                        sharedText = body.takeIf { it.isNotBlank() },
-                    )
-                    if (!com.hermes.mobile.ui.SmartSessionTitle.isGeneric(autoTitle)) {
-                        _state.update { st ->
-                            if (com.hermes.mobile.ui.SmartSessionTitle.isGeneric(st.topic)) st.copy(topic = autoTitle) else st
-                        }
-                        onAutoTitleSession?.invoke(gw.storedSessionId(sid), autoTitle)
-                    }
-                }
-                submitConversationPrompt(gw, sid, prompt)
-                archiveSentPhotos(gw, sid, prompt, ready)
-                cleanupStagedAttachments(ready)
-            }.onFailure { e ->
+                if (outgoing.isNotEmpty() && sessionGeneration == sendGeneration) suggestTitleFromAttachments(gw, sid, body, outgoing)
+                deliverMessage(gw, sid, body, outgoing, sendId, savedId = saved?.id)
+                inFlightOutbox -= sendId
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                inFlightOutbox -= sendId
+                throw e
+            } catch (e: Exception) {
                 if (jarvisLoop.state.value.phase == JarvisLoopLogic.Phase.WaitReply) {
                     jarvisLoop.onAgentReply(tr("Mesaj gönderilemedi; bağlantıyı denetle", "Message failed; check the connection"))
                 }
-                _state.update {
-                    it.copy(
-                        items = it.items + ChatItem.Notice(
-                            nextKey("n"),
-                            e.message ?: "Gönderilemedi",
-                            isError = true,
-                        ),
-                        agentBusy = false,
-                    )
+                DiagLog.w("chat", "mesaj gönderilemedi: ${e.message}")
+                val explanation = if (saved != null) noteSendFailure(gw, sendId, sendGeneration, e) else {
+                    inFlightOutbox -= sendId
+                    e.message ?: tr("Gönderilemedi", "Not sent")
+                }
+                if (sessionGeneration == sendGeneration) {
+                    _state.update {
+                        it.copy(
+                            items = it.items.filterNot { item -> item.key == QUEUE_NOTICE_KEY } + ChatItem.Notice(
+                                if (saved != null) QUEUE_NOTICE_KEY else nextKey("n"),
+                                explanation,
+                                isError = saved == null || e is com.hermes.mobile.data.GatewayRefusal,
+                            ),
+                            agentBusy = false,
+                            attachments = if (saved == null) it.attachments + ready else it.attachments,
+                        )
+                    }
+                } else {
+                    _state.update { it.copy(notice = tr("Önceki sohbetteki mesaj gönderilemedi. ", "The message in the previous chat was not sent. ") + explanation) }
                 }
             }
-            _state.update { it.copy(sending = false) }
+            if (sessionGeneration == sendGeneration) _state.update { it.copy(sending = false) }
         }
+    }
+
+    /** Başlığı olmayan sohbete gönderilen dosyadan başlık önerir. */
+    private fun suggestTitleFromAttachments(gw: GatewayWsClient, sid: String, body: String, ready: List<PendingAttachment>) {
+        if (!com.hermes.mobile.ui.SmartSessionTitle.isGeneric(_state.value.topic)) return
+        val autoTitle = com.hermes.mobile.ui.SmartSessionTitle.suggestTitleForIncomingShare(
+            items = ready.map { att ->
+                com.hermes.mobile.data.StagedIncomingItem(
+                    stagedPath = att.localPath.orEmpty(),
+                    displayName = att.label,
+                    mimeType = att.mime,
+                    sizeBytes = att.sizeBytes,
+                    isVisionImage = att.kind == AttachmentKind.Image,
+                    contextHint = att.contextHint,
+                )
+            },
+            sharedText = body.takeIf { it.isNotBlank() },
+        )
+        if (com.hermes.mobile.ui.SmartSessionTitle.isGeneric(autoTitle)) return
+        _state.update { st ->
+            if (com.hermes.mobile.ui.SmartSessionTitle.isGeneric(st.topic)) st.copy(topic = autoTitle) else st
+        }
+        onAutoTitleSession?.invoke(gw.storedSessionId(sid), autoTitle)
     }
 
     /**
@@ -2341,6 +2539,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * cevaplanabilir hâle döner ve hata satırı eklenir; çift dokunuş ikinci kez göndermez.
      */
     fun answerClarify(key: String, answer: String) {
+        if (phoneConfirms.containsKey(key)) { answerPhoneConfirm(key, answer); return }
         val gw = client ?: return
         val sid = _state.value.sessionId ?: return
         val card = _state.value.items.firstOrNull { it is ChatItem.Clarify && it.key == key } as? ChatItem.Clarify ?: return
@@ -2370,10 +2569,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun answerApproval(key: String, approve: Boolean, reason: String = "", sessionId: String? = null) {
         val gw = client ?: return
-        val sid = sessionId ?: _state.value.sessionId ?: return
+        val entry = ApprovalCenter.entries.value.firstOrNull { it.id == key }
+        // Kart başka bir sohbete aitse cevap O sohbete gider, ekranda açık olana değil.
+        val sid = entry?.sessionId?.takeIf { it.isNotBlank() } ?: sessionId ?: _state.value.sessionId ?: return
         if (!ApprovalCenter.decide(key, approve, reason)) return
         Notifier.cancelApproval(getApplication(), key)
-        val command = ApprovalCenter.slashCommand(approve, reason)
 
         _state.update { st ->
             st.copy(
@@ -2386,7 +2586,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         viewModelScope.launch {
-            runCatching { gw.slashExec(sid, command) }.onFailure { e ->
+            runCatching { gw.respondApproval(sid, entry?.promptId, approve, reason) }.onSuccess { outcome ->
+                if (outcome == com.hermes.mobile.data.ApprovalOutcome.AlreadyClosed) {
+                    ApprovalCenter.markSettledElsewhere(key)
+                    _state.update {
+                        it.copy(notice = tr("Bu onay zaten kapanmıştı; başka bir komut onaylanmadı.",
+                            "This approval was already closed; no other command was approved."))
+                    }
+                }
+            }.onFailure { e ->
                 // K18B-G3 (güçlü öneri): gönderim BAŞARISIZ — kararı geri al,
                 // kartı yeniden cevaplanabilir yap. Aksi hâlde kayıt kilitli
                 // kalır, ikinci dokunuş sessizce yutulur ve karar ASLA
@@ -2679,6 +2887,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        // Yedek yol aynı mesajı ikinci kez denerse sunucu bu kimlikle ayırt eder.
+        val submissionId = java.util.UUID.randomUUID().toString()
         viewModelScope.launch {
             val outcome = runCatching {
                 if (isCurrentlyRunning && targetLive.isNotBlank()) {
@@ -2689,7 +2899,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 } else {
                     val agentProf = profile?.let { sessionAgent(it.id, targetDb) }
-                    gw.continueStoredSession(targetDb, cleanCmd, agentProf)
+                    gw.continueStoredSession(targetDb, cleanCmd, agentProf, submissionId)
                     "started"
                 }
             }
@@ -2707,7 +2917,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // `session.steer` oturum az önce bittiyse reddedilebilir -> otomatik continueStoredSession yedeği
                 val fallback = runCatching {
                     val agentProf = profile?.let { sessionAgent(it.id, targetDb) }
-                    gw.continueStoredSession(targetDb, cleanCmd, agentProf)
+                    gw.continueStoredSession(targetDb, cleanCmd, agentProf, submissionId)
                 }
                 if (fallback.isSuccess) {
                     if (openInChat) continueSession(liveId = targetLive, dbId = targetDb, title = title)
@@ -2856,8 +3066,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     send(promptToSubmit)
                 }
             } else if (promptToSubmit.isNotBlank()) {
-                runCatching { gw.submitPrompt(childRuntimeId, promptToSubmit) }
-                    .recoverCatching { gw.continueStoredSession(childStoredId, promptToSubmit) }
+                val submissionId = java.util.UUID.randomUUID().toString()
+                runCatching { gw.submitPrompt(childRuntimeId, promptToSubmit, submissionId); Unit }
+                    .recoverCatching { gw.continueStoredSession(childStoredId, promptToSubmit, submissionId = submissionId); Unit }
             }
 
             onBranchCreated(childStoredId, modeNote)
@@ -2885,12 +3096,65 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      *
      * Sunucuya hiç gitmiyor — bu yüzden çevrimdışı da çalışıyor ve anında.
      */
-    private fun runPhoneAction(userText: String, intent: PhoneIntent.Action) {
+    /** Soru ve cevabı aynı sohbette olmalı; başka sohbette yazılan "evet" mesaj göndermez. */
+    private fun phoneScope(): String = "chat:" + (_state.value.storedSessionId ?: _state.value.sessionId ?: "yeni")
+
+    /** Onay bekleyen telefon mesajları: kart anahtarı → (kullanıcının cümlesi, komut). */
+    private val phoneConfirms = java.util.concurrent.ConcurrentHashMap<String, Pair<String, PhoneIntent.Action>>()
+
+    private fun askBeforePhoneMessage(userText: String, ask: com.hermes.mobile.data.PhoneCommandGate.Result.Ask) {
+        closePhoneConfirms("Vazgeç")
+        val key = nextKey("pc")
+        phoneConfirms[key] = userText to ask.action
+        _state.update {
+            it.copy(items = it.items + ChatItem.User(nextKey("u"), userText) + ChatItem.Clarify(
+                key = key,
+                prompt = com.hermes.mobile.data.ClarifyPrompt(
+                    promptId = key,
+                    generation = com.hermes.mobile.data.GatewayPrompts.UNKNOWN_GENERATION,
+                    question = ask.question,
+                    choices = listOf("Gönder", "Hermes'e ilet", "Vazgeç"),
+                    multiSelect = false,
+                ),
+            ))
+        }
+        if (jarvisLoop.state.value.phase == JarvisLoopLogic.Phase.WaitReply) {
+            jarvisLoop.onAgentReply(ask.question + " " + tr("Göndermek için \"evet gönder\" de.", "Say \"yes\" to send."))
+        }
+    }
+
+    private fun closePhoneConfirms(answer: String) {
+        val keys = phoneConfirms.keys.toSet()
+        if (keys.isEmpty()) return
+        phoneConfirms.clear()
+        _state.update { st ->
+            st.copy(items = st.items.map { if (it is ChatItem.Clarify && it.key in keys && it.answered == null) it.copy(answered = answer) else it })
+        }
+    }
+
+    /** Onay kartının düğmesi. Kart bu sohbete ait değilse (oturum değişti) kayıt da yoktur. */
+    private fun answerPhoneConfirm(key: String, answer: String) {
+        val (userText, action) = phoneConfirms.remove(key) ?: return
+        com.hermes.mobile.data.PhoneCommandGate.clear(phoneScope())
+        _state.update { st ->
+            st.copy(items = st.items.map { if (it is ChatItem.Clarify && it.key == key) it.copy(answered = answer) else it })
+        }
+        when (answer) {
+            "Gönder" -> runPhoneAction(null, action)
+            "Hermes'e ilet" -> {
+                _state.update { st -> st.copy(items = st.items.filterNot { it.key == key }.dropLastWhile { it is ChatItem.User && it.text == userText }) }
+                send(userText, fromLocalBusy = false, skipPhone = true)
+            }
+            else -> _state.update { it.copy(items = it.items + ChatItem.Notice(nextKey("n"), tr("Mesaj gönderilmedi.", "Message not sent."))) }
+        }
+    }
+
+    private fun runPhoneAction(userText: String?, intent: PhoneIntent.Action) {
         val result = phoneTools.execute(intent.tool, intent.toJson())
         _state.update {
             it.copy(
                 items = it.items +
-                    ChatItem.User(nextKey("u"), userText) +
+                    listOfNotNull(userText?.let { said -> ChatItem.User(nextKey("u"), said) }) +
                     ChatItem.Tool(nextKey("t"), intent.tool, ToolState.Done, result) +
                     // Okuma araçlarında cevabın **kendisi** istenen şey. Araç
                     // kartı içeriği katlayıp yalnız uzunluğunu gösteriyor
@@ -3179,9 +3443,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * - Profil adı seçilirse → o profilin SOUL.md'si + beceri seti açılır.
      */
     private suspend fun createSessionWithProfile(gw: GatewayWsClient): String {
-        val profileArg = createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP)
-            ?: activeProfile.takeIf { it.isNotBlank() }
-            ?: null
+        val profileArg = newSessionProfileArg()
         return gw.createSession(profileArg).also { id ->
             profileArg?.let { agent -> profile?.let { agentBindings.remember(it.id, gw.storedSessionId(id), agent) } }
             _sessionProfile.value = profileArg
@@ -3569,13 +3831,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Bağlantı kopukken birikenleri sırayla gönderir — yalnız hedef oturumu eşleşenleri. */
-    private suspend fun flushOutbox() {
+    private suspend fun flushOutbox(manual: Boolean = false) {
         val gw = client ?: return
+        // Sohbet yüklenirken gönderme: oturum bağı henüz kurulmadı. Yükleme bitince yeniden çağrılır.
+        if (_state.value.historyLoading) return
         val queued = synchronized(outboxLock) {
             if (outbox.isEmpty()) return
             outbox.toList().also { outbox.clear() }
         }
-        var flushedAny = false
         for (i in queued.indices) {
             val entry = queued[i]
             val st = _state.value
@@ -3593,10 +3856,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 continue
             }
-            runCatching {
+            val id = entry.persistedId
+            val item = id?.let { persistentOutbox.get(it) ?: return@let null }
+            if (id != null && item == null) continue // bu arada silindi ya da gönderildi
+            if (id != null && !inFlightOutbox.add(id)) continue
+            fun putBack(from: Int) = synchronized(outboxLock) {
+                val known = outbox.mapNotNullTo(HashSet()) { it.persistedId }
+                outbox.addAll(0, queued.subList(from, queued.size).filter { it.persistedId == null || it.persistedId !in known })
+            }
+            try {
                 val sid = if (entry.requireFreshSession) {
-                    val profileArg = createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP)
-                        ?: activeProfile.takeIf { it.isNotBlank() }
+                    val profileArg = newSessionProfileArg()
                     val cwdArg = pendingProjectCwd?.trim()?.takeIf { it.isNotBlank() }
                     pendingProjectCwd = null
                     val binding = gw.createSessionBinding(profile = profileArg, cwd = cwdArg)
@@ -3612,26 +3882,50 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     ensureConversation(gw)
                 }
                 check(sessionGeneration == entry.generation) { "Oturum değişti" }
-                submitConversationPrompt(gw, sid, entry.text)
-                entry.persistedId?.let(persistentOutbox::remove)
-                flushedAny = true
-            }.onFailure { e ->
-                // Gönderemediysek kalan TÜM mesajları sırasıyla geri koy; veri kaybı yok.
-                DiagLog.w("chat", "queued message failed to send, re-queued ${queued.size - i} item(s): ${e.message}")
-                synchronized(outboxLock) { outbox.addAll(0, queued.subList(i, queued.size)) }
-                syncVisibleOutbox()
-                return
+                if (item != null && !manual && !item.autoSendable(gw.dedupesSubmissions)) {
+                    // Daha önce denenmiş ve sunucu tekrarı ayırt edemiyor ya da reddetmiş: karar kullanıcının.
+                    inFlightOutbox -= item.id
+                    synchronized(outboxLock) { outbox += entry }
+                    syncVisibleOutbox()
+                    continue
+                }
+                if (item != null) {
+                    persistentOutbox.update(item.id) { it.copy(targetSessionId = gw.storedSessionId(sid), requireFreshSession = false) }
+                    val files = item.attachments.map { it.toPending() }
+                    if (shownOutbox[item.id] != entry.generation) {
+                        // Uygulama yeniden açıldı: gönderilen mesaj ekranda da görünsün.
+                        val bubble = withContext(Dispatchers.IO) { userBubbleText(files, item.text) }
+                        _state.update { it.copy(items = it.items + ChatItem.User(nextKey("u"), bubble)) }
+                        shownOutbox[item.id] = entry.generation
+                    }
+                    deliverMessage(gw, sid, item.text, files, item.id, savedId = item.id, preparedPrompt = item.preparedPrompt)
+                } else {
+                    deliverMessage(gw, sid, entry.text, emptyList(), java.util.UUID.randomUUID().toString(), savedId = null)
+                }
+                id?.let { inFlightOutbox -= it }
+                _state.update { s ->
+                    s.copy(items = s.items.filterNot { it.key == QUEUE_NOTICE_KEY }, agentBusy = true)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                id?.let { inFlightOutbox -= it }
+                throw e
+            } catch (e: Exception) {
+                DiagLog.w("chat", "kuyruktaki mesaj gönderilemedi (${queued.size - i} bekliyor): ${e.message}")
+                val refused = e is com.hermes.mobile.data.GatewayRefusal
+                // Ret yalnız bu mesajı durdurur; bağlantı hatası hepsini bekletir.
+                if (refused) synchronized(outboxLock) { outbox += entry } else putBack(i)
+                val explanation = if (item != null) noteSendFailure(gw, item.id, entry.generation, e) else e.message.orEmpty()
+                if (sessionGeneration == entry.generation) _state.update {
+                    it.copy(items = it.items.filterNot { n -> n.key == QUEUE_NOTICE_KEY } +
+                        ChatItem.Notice(QUEUE_NOTICE_KEY, explanation, isError = refused))
+                }
+                if (!refused) {
+                    syncVisibleOutbox()
+                    return
+                }
             }
         }
         syncVisibleOutbox()
-        if (flushedAny) {
-            _state.update { st ->
-                st.copy(
-                    items = st.items.filterNot { it.key == QUEUE_NOTICE_KEY },
-                    agentBusy = true,
-                )
-            }
-        }
     }
 
     /**
@@ -3696,30 +3990,59 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val sid = _state.value.sessionId ?: return
         val gw = client ?: return
         val p = profile ?: return
-
-        viewModelScope.launch {
-            val msgs = runCatching { gw.sessionHistory(sid) }.getOrDefault(emptyList())
-                .ifEmpty {
-                    runCatching { HermesClient(p).sessionMessages(sid) }.getOrDefault(emptyList())
+        turnCheckJob?.cancel()
+        turnCheckJob = viewModelScope.launch {
+            var idleReads = 0
+            while (true) {
+                val st = _state.value
+                if (client !== gw || st.sessionId != sid || !st.agentBusy) return@launch
+                if (gw.connection.value !is ConnectionState.Open) return@launch // yeniden bağlanınca tekrar çağrılır
+                if (st.sending) { delay(3_000); continue }
+                val stored = st.storedSessionId ?: gw.storedSessionId(sid)
+                val rows = runCatching { gw.activeSessions(sid) }.getOrNull()
+                val server = com.hermes.mobile.data.TurnRecovery.server(rows, setOf(sid, stored))
+                val history = if (server != com.hermes.mobile.data.TurnRecovery.Server.Idle) null else
+                    runCatching { gw.sessionHistory(sid) }.getOrNull()?.takeIf { it.isNotEmpty() }
+                        ?: runCatching { HermesClient(p).sessionMessages(stored) }.getOrNull()
+                if (client !== gw || _state.value.sessionId != sid || !_state.value.agentBusy) return@launch
+                when (val d = com.hermes.mobile.data.TurnRecovery.decide(server, history)) {
+                    com.hermes.mobile.data.TurnRecovery.Decision.KeepWaiting -> { idleReads = 0; delay(30_000) }
+                    com.hermes.mobile.data.TurnRecovery.Decision.Stopped -> {
+                        // Yeni gönderilmiş mesaj listeye saniyeler sonra düşebilir: iki kez bak.
+                        if (++idleReads < 2) { delay(4_000); continue }
+                        finishRecoveredTurn(null)
+                        return@launch
+                    }
+                    is com.hermes.mobile.data.TurnRecovery.Decision.Finished -> {
+                        finishRecoveredTurn(d.answer)
+                        return@launch
+                    }
                 }
-            val last = msgs.lastOrNull { it.isAssistant && !it.content.isNullOrBlank() }
-                ?: return@launch
-            val text = last.content.orEmpty().trim()
+            }
+        }
+    }
 
-            val shown = _state.value.items.any {
-                it is ChatItem.Assistant && !it.streaming && it.text.trim() == text
-            }
-            streamingKey = null
-            thinkingKey = null
-            _state.update { st ->
-                st.copy(
-                    items = if (shown) st.items else
-                        st.items.filterNot { it is ChatItem.Assistant && it.streaming } +
-                            ChatItem.Assistant(nextKey("a"), text),
-                    agentBusy = false,
-                    statusLine = null,
-                )
-            }
+    private var turnCheckJob: Job? = null
+
+    private fun finishRecoveredTurn(answer: String?) {
+        val before = _state.value
+        val shown = answer == null || before.items.any {
+            it is ChatItem.Assistant && !it.streaming && it.text.trim() == answer
+        }
+        streamingKey = null
+        thinkingKey = null
+        _state.update { st ->
+            st.copy(
+                items = when {
+                    answer == null || shown -> st.items.map { if (it is ChatItem.Assistant && it.streaming) it.copy(streaming = false) else it }
+                    else -> st.items.filterNot { it is ChatItem.Assistant && it.streaming } + ChatItem.Assistant(nextKey("a"), answer)
+                },
+                agentBusy = false,
+                statusLine = null,
+            )
+        }
+        if (answer != null && !shown) {
+            Notifier.agentReply(getApplication(), answer, sessionId = before.sessionId, profileId = profile?.id, title = before.topic.orEmpty())
         }
     }
 
@@ -3990,7 +4313,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
      * tamamen engeller. Önce taze `session.create` tamamlanır, yeni kimliğin eski oturumla
      * çakışmadığı doğrulanır, mesaj YALNIZCA yeni oturuma gönderilir.
      */
-    fun startNewChatAndSend(text: String, onSessionCreated: ((String) -> Unit)? = null) {
+    fun startNewChatAndSend(
+        text: String,
+        onSessionCreated: ((String) -> Unit)? = null,
+        /** Bot sohbeti: bu oturuma özel ajan ve model. */
+        launch: BotLaunch? = null,
+        /** Balonda görünecek metin; boşsa gönderilen metnin kendisi. */
+        bubble: String? = null,
+    ) {
         val body = text.trim()
         if (body.isEmpty()) {
             newSession(onSessionCreated)
@@ -3999,6 +4329,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val forbiddenIds = setOfNotNull(_state.value.sessionId, _state.value.storedSessionId)
         sessionGeneration++
         val myGen = sessionGeneration
+        botLaunch = launch?.let { myGen to it }
+        val modelSeed = if (launch == null) preferredModel else launch.modelRef
         pendingCreatedCallback = onSessionCreated?.let { myGen to it }
         clearOutboxMemory()
         modelSelectionJob?.cancel()
@@ -4017,36 +4349,33 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             ChatState(
                 connection = it.connection,
-                currentModel = preferredModel.substringAfter("|", "").takeIf { m -> m.isNotBlank() },
-                currentProvider = preferredModel.substringBefore("|", "").takeIf { p -> p.isNotBlank() },
-                items = listOf(ChatItem.User(nextKey("u"), body)),
+                currentModel = modelSeed.substringAfter("|", "").takeIf { m -> m.isNotBlank() },
+                currentProvider = modelSeed.substringBefore("|", "").takeIf { p -> p.isNotBlank() },
+                items = listOf(ChatItem.User(nextKey("u"), bubble?.trim()?.ifBlank { null } ?: body)),
                 sending = true,
                 agentBusy = true,
             )
         }
 
         val gw = client
-        if (gw == null || profile == null) {
-            val persisted = profile?.id?.takeIf { it.isNotBlank() }?.let { pid ->
-                runCatching {
-                    persistentOutbox.enqueue(
-                        profileId = pid,
-                        targetSessionId = null,
-                        requireFreshSession = true,
-                        text = body,
-                    )
-                }.getOrNull()
-            }
-            appendOutboxMemory(
+        val sendId = java.util.UUID.randomUUID().toString()
+        val saved = saveOutgoing(sendId, body, target = null)
+        shownOutbox[sendId] = myGen
+        fun queueForReconnect() {
+            if (saved != null) queueInMemory(saved, myGen)
+            else appendOutboxMemory(
                 com.hermes.mobile.data.OutboxEntry(
                     text = body,
                     targetSessionId = null,
                     requireFreshSession = true,
                     generation = myGen,
-                    persistedId = persisted?.id,
                 ),
             )
+            inFlightOutbox -= sendId
             syncVisibleOutbox()
+        }
+        if (gw == null || profile == null) {
+            queueForReconnect()
             _state.update {
                 it.copy(
                     sending = false,
@@ -4060,6 +4389,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        inFlightOutbox += sendId
         gw.clearResumeTarget()
         newSessionJob = viewModelScope.launch {
             try {
@@ -4068,26 +4398,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     gw.connect(fresh = true)
                     if (!gw.awaitOpen()) {
                         if (sessionGeneration != myGen) return@launch
-                        val persisted = profile?.id?.takeIf { it.isNotBlank() }?.let { pid ->
-                            runCatching {
-                                persistentOutbox.enqueue(
-                                    profileId = pid,
-                                    targetSessionId = null,
-                                    requireFreshSession = true,
-                                    text = body,
-                                )
-                            }.getOrNull()
-                        }
-                        appendOutboxMemory(
-                            com.hermes.mobile.data.OutboxEntry(
-                                text = body,
-                                targetSessionId = null,
-                                requireFreshSession = true,
-                                generation = myGen,
-                                persistedId = persisted?.id,
-                            ),
-                        )
-                        syncVisibleOutbox()
+                        queueForReconnect()
                         _state.update {
                             it.copy(
                                 sending = false,
@@ -4103,9 +4414,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (sessionGeneration != myGen) return@launch
 
-                val profileArg = createSessionProfileArg(selectedProfileValue ?: ROUTER_CHIP)
-                    ?: activeProfile.takeIf { it.isNotBlank() }
-                val cwdArg = pendingProjectCwd?.trim()?.takeIf { it.isNotBlank() }
+                // Bot sohbeti açık projenin klasörünü devralmaz.
+                val profileArg = newSessionProfileArg()
+                val cwdArg = pendingProjectCwd?.trim()?.takeIf { it.isNotBlank() }?.takeIf { launch == null }
                 pendingProjectCwd = null
                 val binding = gw.createSessionBinding(profile = profileArg, cwd = cwdArg)
 
@@ -4135,18 +4446,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 onSessionChanged?.invoke(binding.storedId)
                 deliverSessionCreated(myGen, binding.storedId)
                 applyPreferredModel(gw, binding.runtimeId)
-                submitConversationPrompt(gw, binding.runtimeId, body)
+                if (saved != null) persistentOutbox.update(sendId) { it.copy(targetSessionId = binding.storedId, requireFreshSession = false) }
+                deliverMessage(gw, binding.runtimeId, body, emptyList(), sendId, savedId = saved?.id)
                 DiagLog.i("ws", "izole yeni sohbet gönderildi: runtime=${binding.runtimeId} stored=${binding.storedId}")
+                inFlightOutbox -= sendId
             } catch (e: kotlinx.coroutines.CancellationException) {
+                inFlightOutbox -= sendId
                 throw e
             } catch (e: Exception) {
+                val explanation = if (saved != null) noteSendFailure(gw, sendId, myGen, e) else {
+                    inFlightOutbox -= sendId
+                    e.message ?: tr("Yeni sohbet başlatılamadı", "Could not start new chat")
+                }
                 if (sessionGeneration != myGen) return@launch
                 _state.update {
                     it.copy(
                         items = it.items + ChatItem.Notice(
-                            nextKey("n"),
-                            e.message ?: tr("Yeni sohbet başlatılamadı", "Could not start new chat"),
-                            isError = true,
+                            if (saved != null) QUEUE_NOTICE_KEY else nextKey("n"),
+                            explanation,
+                            isError = saved == null || e is com.hermes.mobile.data.GatewayRefusal,
                         ),
                         agentBusy = false,
                     )
@@ -4591,6 +4909,26 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
         }
+        sessionLoadJob?.invokeOnCompletion { cause ->
+            if (cause == null) viewModelScope.launch {
+                if (client !== gw) return@launch
+                showRunningTurnIfAny(gw)
+                flushOutbox() // bu sohbette bekleyen mesaj varsa şimdi gitsin
+            }
+        }
+    }
+
+    /** Açılan sohbette sunucuda süren iş varsa "çalışıyor" göster; bitince [syncPending] kapatır. */
+    private suspend fun showRunningTurnIfAny(gw: GatewayWsClient) {
+        val st = _state.value
+        val sid = st.sessionId ?: return
+        if (st.agentBusy || gw.connection.value !is ConnectionState.Open) return
+        val rows = runCatching { gw.activeSessions(sid) }.getOrNull()
+        val ids = setOf(sid, st.storedSessionId ?: gw.storedSessionId(sid))
+        if (com.hermes.mobile.data.TurnRecovery.server(rows, ids) != com.hermes.mobile.data.TurnRecovery.Server.Running) return
+        if (client !== gw || _state.value.sessionId != sid) return
+        _state.update { it.copy(agentBusy = true) }
+        syncPending()
     }
 
     /**
@@ -4695,6 +5033,37 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Ekranda açık olmayan sohbetin onayı: Bugün listesi, rozet ve bildirim için merkeze düşer. */
+    private fun handleForeignApproval(
+        type: String,
+        text: String?,
+        toolName: String?,
+        sessionId: String?,
+        payload: kotlinx.serialization.json.JsonObject?,
+    ) {
+        when (type) {
+            "approval.request", "sudo.request" -> {
+                val entry = ApprovalCenter.submitFromEvent(
+                    type = type,
+                    sessionId = sessionId,
+                    sessionTitle = ApprovalCenter.titleFor(sessionId),
+                    text = text,
+                    toolName = toolName,
+                    payload = payload,
+                    createdAt = System.currentTimeMillis(),
+                )
+                if (entry.decision == com.hermes.mobile.data.ApprovalDecision.Pending) {
+                    Notifier.approvalRequest(getApplication(), entry, profile?.id)
+                }
+            }
+            "approval.settled" -> {
+                val promptId = (payload?.get("prompt_id") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return
+                val ids = ApprovalCenter.entries.value.filter { it.promptId == promptId }.map { it.id }
+                if (ApprovalCenter.settleByPrompt(promptId)) ids.forEach { Notifier.cancelApproval(getApplication(), it) }
+            }
+        }
+    }
+
     private fun handleEvent(
         type: String,
         text: String?,
@@ -4744,7 +5113,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // olayını `session_id` etiketiyle basar (activate aboneleri yerinden
         // etmez). Etiketi yok saymak bir sohbetin yanıtını DİĞER sohbete
         // döküyordu; etiketli olay yalnız aktif sohbetin oturumundan geçer.
-        if (isForeignSession(sessionId, _state.value.sessionId, _state.value.storedSessionId)) return
+        if (isForeignSession(sessionId, _state.value.sessionId, _state.value.storedSessionId)) {
+            // Onaylar istisna: ajan seni bekliyorsa hangi sohbet açık olursa olsun görünür.
+            handleForeignApproval(type, text, toolName, sessionId, payload)
+            return
+        }
         if (type.startsWith("subagent.")) {
             subagentRevision++
             _state.update { it.copy(subagents = com.hermes.mobile.data.mergeSubagentActivity(it.subagents, type, payload)) }

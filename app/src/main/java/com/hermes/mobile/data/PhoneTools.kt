@@ -17,6 +17,7 @@ import android.provider.Settings
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -172,6 +173,11 @@ class PhoneTools(
 
         return try {
             when (name) {
+                // Yalnız kullanıcının kendi cümlesinden gelir (PhoneCommandGate); modele tanıtılmaz.
+                "rule_open" -> {
+                    launch(Intent(context, com.hermes.mobile.MainActivity::class.java).putExtra("hermes_action", "rules:yeni:" + arg("text").take(400)).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                    tr("Kural kartını hazırlıyorum. Sen açmadan çalışmaz.", "Preparing the rule card. It won't run until you turn it on.")
+                }
                 "phone_open_app" -> openApp(arg("app"))
                 "phone_dial" -> dial(arg("number"))
                 "phone_sms_draft" -> smsDraft(arg("number"), arg("text"))
@@ -421,9 +427,11 @@ class PhoneTools(
 
     /** MacroDroid webhook — uygulamalar arası izin gerekmez, düz HTTP. */
     private fun macroDroid(url: String): String {
-        if (!url.startsWith("http")) return "Geçerli bir webhook adresi verilmedi."
+        // Adres modelden gelebilir: yalnız MacroDroid'in kendi sunucusuna istek atılır.
+        val target = url.trim().toHttpUrlOrNull()
+        if (target == null || !target.isHttps || target.host != "trigger.macrodroid.com" || target.port != 443) return "Yalnız https://trigger.macrodroid.com adresleri tetiklenir."
         return runCatching {
-            http.newCall(Request.Builder().url(url).get().build()).execute().use { res ->
+            http.newBuilder().followRedirects(false).build().newCall(Request.Builder().url(target).get().build()).execute().use { res ->
                 "MacroDroid tetiklendi (HTTP ${res.code})"
             }
         }.getOrElse { "MacroDroid tetiklenemedi: ${it.message}" }

@@ -61,7 +61,11 @@ fun clarifyAnswer(prompt: ClarifyPrompt, picked: Set<String>, other: String): St
 
 fun clarifyRespondParams(sessionId: String, prompt: ClarifyPrompt, answer: String): JsonObject = buildJsonObject {
     put("session_id", sessionId)
-    put("execution_generation", prompt.generation)
-    put("prompt_id", prompt.promptId)
+    if (prompt.generation == GatewayPrompts.UNKNOWN_GENERATION) {
+        put("request_id", prompt.promptId)
+    } else {
+        put("execution_generation", prompt.generation)
+        put("prompt_id", prompt.promptId)
+    }
     put("answer", answer)
 }

@@ -45,6 +45,10 @@ object PhoneIntent {
         // Uzun metin bir istek değil, anlatıdır; ajana gitsin.
         if (text.isEmpty() || text.length > 100) return null
 
+        // Birden çok cümlecik ("bildirim gelmiyor, düzelt") bir iş tarifidir, telefon
+        // komutu değil. Yalnız tırnak içindeki mesaj metni virgül taşıyabilir.
+        if (CLAUSES.containsMatchIn(text) && !text.contains('"') && !text.contains('“')) return null
+
         val folded = fold(text)
 
         // Okuma niyetleri QUESTION korumasindan ONCE deneniyor: "bugun ne
@@ -75,6 +79,36 @@ object PhoneIntent {
         // olarak yakalanmasın.
         return openApp(text, folded)
     }
+
+    private val CLAUSES = Regex("""[,;\n]\s*\S""")
+
+    /**
+     * Kalıp cümlenin TAMAMI olmalı; yalnız selam ve nezaket sözcükleri eklenebilir.
+     * "Bildirim ekranını düzelt" gibi içinde telefon sözcüğü geçen işler ajana gider.
+     */
+    private fun whole(body: String) = Regex(
+        """^(?:(?:hey|hermes|jarvis|lutfen|bana|simdi|su an|telefonda|telefonumda|telefondaki|telefonun|please)\s+)*""" +
+            "(?:$body)" + """(?:\s+(?:lutfen|goster|soyle|oku|listele|please))?$"""
+    )
+
+    /**
+     * Cihazdaki uygulama adlarını bilen kanca ([PhoneTools] tarafı doldurur). "X aç"
+     * ancak X gerçekten bir uygulamaysa telefon komutudur; değilse ajana gider.
+     */
+    @Volatile
+    var installedApp: (String) -> Boolean = { false }
+
+    /** Uygulama adını karşılaştırma biçimine indirger. */
+    fun appKey(name: String): String = fold(name.trim())
+
+    private val COMMON_APPS = setOf(
+        "whatsapp", "whatsapp business", "telegram", "spotify", "youtube", "youtube music", "chrome", "gmail",
+        "instagram", "facebook", "messenger", "twitter", "x", "tiktok", "signal", "netflix", "google", "drive",
+        "maps", "google maps", "haritalar", "kamera", "camera", "galeri", "gallery", "fotograflar", "photos",
+        "ayarlar", "settings", "takvim", "calendar", "saat", "clock", "hesap makinesi", "calculator", "rehber",
+        "kisiler", "contacts", "telefon", "phone", "mesajlar", "messages", "dosyalarim", "files", "notlar", "notes",
+        "play store", "outlook", "teams", "zoom", "tasker", "macrodroid", "uyap", "e-devlet",
+    )
 
     /** Türkçe harfleri ASCII karşılığına indirger; uzunluk korunur. */
     private fun fold(s: String): String = buildString(s.length) {
@@ -113,7 +147,7 @@ object PhoneIntent {
             """|^$APP$FROM\s+(?:ne var|neler var|kim yazmis|ne gelmis|mesaj var mi)$""" +
             """|^read\s+(?:my\s+)?(?:(whatsapp|telegram|sms)\s+)?messages$"""
     )
-    private val MSG_WHO = Regex("""^(?:$APP$FROM\s+)?(.{2,40}?)\s+ne\s+(?:yazmis|yazmislar|demis|gondermis)$""")
+    private val MSG_WHO = Regex("""^(?:$APP$FROM\s+(.{2,40}?)|(\S{2,30}))\s+ne\s+(?:yazmis|yazmislar|demis|gondermis)$""")
     private val REPLY_APP_FIRST = Regex("""^$APP$FROM\s+(.{2,40}?)['’]?(?:y?e|y?a)\s+(.+?)\s+$VERB$""")
     private val REPLY_NAME_FIRST = Regex("""^(.{2,40}?)['’]?(?:y?e|y?a)\s+$APP$FROM\s+(.+?)\s+$VERB$""")
     private val REPLY_BARE = Regex("""^(.{2,40}?)['’](?:y?e|y?a)\s+(.+?)\s+$VERB$""")
@@ -139,7 +173,7 @@ object PhoneIntent {
             return action("phone_messages", "app" to app)
         }
         MSG_WHO.find(folded)?.let { m ->
-            return action("phone_messages", "app" to m.groupValues[1], "chat" to slice(text, m, 2))
+            return action("phone_messages", "app" to m.groupValues[1], "chat" to slice(text, m, 2).ifBlank { slice(text, m, 3) })
         }
         return null
     }
@@ -163,16 +197,17 @@ object PhoneIntent {
     )
 
     // ── Cihaz durumu ─────────────────────────────────────────────────
-    private val STATUS = Regex(
-        """\b(pil|batarya|sarj|depolama|bos alan)\b.*\b(ne kadar|yuzde|durum|kac|kaldi)\b""" +
-            """|^(pil|batarya|sarj)\b|\btelefon(un)? durumu\b""" +
+    private val STATUS = whole(
+        """(?:pil|batarya|sarj)(?:im|i|in)?(?:\s+(?:durumu|seviyesi|yuzdesi))?(?:\s+(?:ne kadar|kac|yuzde kac|nedir|ne))?(?:\s+(?:kaldi|var))?""" +
+            """|(?:depolama|bos alan)(?:\s+(?:durumu|alani))?(?:\s+(?:ne kadar|kac|nedir))?(?:\s+(?:kaldi|var))?""" +
+            """|(?:telefon(?:um)?(?:un)?\s+)?durumu(?:\s+(?:ne|nedir|nasil))?""" +
             // İngilizce
-            """|^(battery|storage)\b|\b(battery|storage) (level|left|status)\b""" +
-            """|\bphone status\b|\bhow much (battery|storage)\b"""
+            """|(?:battery|storage)(?:\s+(?:level|left|status))?""" +
+            """|(?:phone\s+)status|how much (?:battery|storage)(?: is left| left)?"""
     )
-    private val STATUS_NET = Regex(
-        """\b(hangi (ag|wifi)|internet var mi|wifi (var mi|bagli mi))\b""" +
-            """|\b(which (network|wifi)|am i online|network status)\b"""
+    private val STATUS_NET = whole(
+        """hangi (?:ag|wifi)\S*(?:\s+\S+)?|internet var mi|wifi (?:var mi|bagli mi)""" +
+            """|which (?:network|wifi)(?: am i on)?|am i online|network status"""
     )
 
     // ── Okuma niyetleri ──────────────────────────────────────────────
@@ -181,30 +216,30 @@ object PhoneIntent {
     // bildirimlerini/rehberini/konumunu goremiyor. Once "kacirdim/neredeyim"
     // gibi kaliplar, sonra genel sozcukler.
 
-    private val NOTIFS = Regex(
-        """\b(ne kacirdim|neler kacirdim|bildirim(ler|lerim|leri)?( var mi| neler)?)\b""" +
-            """|\byeni (mesaj|bildirim)( var mi)?\b""" +
-            """|\bwhat did i miss\b|\bany (new )?(notifications?|messages?)\b""" +
-            """|^notifications?$"""
+    private val NOTIFS = whole(
+        """(?:bugun\s+)?(?:ne|neler) kacirdim""" +
+            """|(?:yeni\s+|son\s+)?bildirim(?:ler|lerim|leri|lerimi)?(?:\s+(?:var mi|neler|ne|ozetle))?""" +
+            """|yeni mesaj(?:im|lar)?(?:\s+var mi)?""" +
+            """|what did i miss|(?:any |my )?(?:new )?(?:notifications?|messages?)"""
     )
 
-    private val CALENDAR_READ = Regex(
-        """\b(bugun|yarin|bu hafta)\s+(ne var|programim|ajandam|neler var)\b""" +
-            """|\b(takvim(im|de|imde)?|ajandam|programim)\b\s*(ne|nasil|var mi|neler)?\b""" +
-            """|\b(randevu(m|lar|larim)?)\b""" +
-            """|\bwhat(?:'s| is) (on )?(my )?(schedule|calendar|agenda)\b""" +
-            """|\b(my )?(schedule|agenda) (for )?(today|tomorrow)\b""" +
-            """|^calendar$|^agenda$"""
+    private val CALENDAR_READ = whole(
+        """(?:bugun|yarin|bu hafta)\s+(?:(?:takvimde|ajandada|programda)\s+)?(?:ne|neler) var""" +
+            """|(?:bugun|yarin|bu hafta|bugunku|yarinki)\s+(?:programim|ajandam|takvimim|randevularim|randevum)(?:\s+(?:ne|nasil|neler|var mi))?""" +
+            """|(?:takvimim|takvimimde|ajandam|programim)(?:\s+(?:ne|nasil|neler|ne var|neler var|bugun|yarin))?""" +
+            """|randevu(?:m|lar|larim)(?:\s+(?:ne|neler|var mi|ne zaman|bugun|yarin))?""" +
+            """|what(?:'s| is) (?:on )?(?:my )?(?:schedule|calendar|agenda)(?: (?:for )?(?:today|tomorrow))?""" +
+            """|(?:my )?(?:schedule|agenda)(?: (?:for )?(?:today|tomorrow))?|calendar"""
     )
 
-    private val LOCATION = Regex(
-        """\b(neredeyim|konumum( ne| nedir| neresi)?|hangi (semtte|ilcede|sehirde)yim)\b""" +
-            """|\bwhere am i\b|\b(my|current) location\b"""
+    private val LOCATION = whole(
+        """neredeyim|konumum(?:\s+(?:ne|nedir|neresi))?|hangi (?:semtte|ilcede|sehirde)yim""" +
+            """|where am i|(?:my|current) location"""
     )
 
-    private val CLIP_READ = Regex(
-        """\b(pano(da|mda)? ne var|panoyu oku|kopyaladigim ne)\b""" +
-            """|\bwhat(?:'s| is) (in|on) (the |my )?clipboard\b|^clipboard$"""
+    private val CLIP_READ = whole(
+        """pano(?:da|mda)? ne var|panoyu oku|panoyu|kopyaladigim ne""" +
+            """|what(?:'s| is) (?:in|on) (?:the |my )?clipboard|clipboard"""
     )
 
     // "Ahmet'in numarasi" / "number for Ahmet" -- ismi yakalayip rehbere sor.
@@ -213,10 +248,10 @@ object PhoneIntent {
     // tek harf yutunca isim "ahmet'i" olarak cikiyordu ve rehberde
     // bulunamiyordu. Kesme isareti istege bagli ("ahmetin numarasi" da olur).
     private val CONTACT_TR = Regex(
-        """^(.{2,40}?)(?:['’]?n?[iu]n)?\s+(?:numarasi|telefonu|numarasini)\b"""
+        """^(.{2,40}?)(?:['’]?n?[iu]n)?\s+(?:telefon\s+)?(?:numarasi|telefonu|numarasini)(?:\s+(?:ne|nedir|kac|kacti|ver|bul|goster|soyle))?$"""
     )
     private val CONTACT_EN = Regex(
-        """\b(?:number|phone) (?:for|of)\s+(.{2,40})$|^find contact\s+(.{2,40})$"""
+        """^(?:what(?:'s| is) the )?(?:phone )?(?:number|phone) (?:for|of)\s+(.{2,40})$|^find contact\s+(.{2,40})$"""
     )
 
     private fun read(folded: String): Action? {
@@ -251,8 +286,8 @@ object PhoneIntent {
             """|^(.+?)\s+(?:icin)?\s*randevu (?:ekle|olustur|kaydet)$"""
     )
     private val EVENT_EN = Regex(
-        """^(?:add|create|schedule)\s+(?:an?\s+)?(?:event|meeting|appointment)\s*""" +
-            """(?:called|named|for|:)?\s*(.*)$"""
+        """^(?:add|create|schedule)\s+(?:an?\s+)?(?:event|meeting|appointment)""" +
+            """(?:\s*(?:called\s|named\s|for\s|:)\s*(.+))?$"""
     )
 
     private fun addEvent(original: String, folded: String): Action? {
@@ -280,13 +315,13 @@ object PhoneIntent {
     // ── El feneri ────────────────────────────────────────────────────
     // Sözcük sonuna `\b` konamaz: "feneri" derken ek geliyor, sınır oluşmuyor.
     // Eki `\S*` yutuyor.
-    private val TORCH_TR = Regex(
-        """\b(fener|el feneri|flas|isik|lamba)\S*\s*(ac|yak|kapat|sondur)\b"""
+    private val TORCH_TR = whole(
+        """(fener|el feneri|flas|isik|isig)\S*\s*(ac|yak|kapat|sondur)"""
     )
-    private val TORCH_TR_ALT = Regex("""^(ac|yak|kapat|sondur)\s+(fener|el feneri|isik|lamba)""")
-    private val TORCH_EN = Regex(
-        """\b(?:turn |switch )?(on|off)\b[^.]{0,14}\b(?:flashlight|torch)\b""" +
-            """|\b(?:flashlight|torch)\b[^.]{0,10}\b(on|off)\b"""
+    private val TORCH_TR_ALT = Regex("""^(ac|yak|kapat|sondur)\s+(?:fener|el feneri|isik|isig)\S*$""")
+    private val TORCH_EN = whole(
+        """(?:turn |switch )?(on|off) (?:the |my )?(?:flashlight|torch)""" +
+            """|(?:turn |switch )?(?:the |my )?(?:flashlight|torch) (on|off)"""
     )
     private val TR_ON = setOf("ac", "yak")
 
@@ -308,14 +343,13 @@ object PhoneIntent {
         action("phone_flashlight", "state" to if (on) "on" else "off")
 
     // ── Ses ──────────────────────────────────────────────────────────
-    private val VOLUME_TR = Regex(
-        """\bses(i|ini)?\b\s*(ac|yukselt|arttir|artir|kis|azalt|dusur|sustur|kapat)"""
+    private val VOLUME_TR = whole(
+        """(?:telefonun\s+|muzigin\s+)?ses(i|ini)?\s*(?:biraz\s+)?(ac|yukselt|arttir|artir|kis|azalt|dusur|sustur|kapat)"""
     )
     private val VOLUME_TR_MUTE = Regex("""^(sustur|sesi kes|sessize al)$""")
-    private val VOLUME_EN = Regex(
-        """\bvolume\b[^.]{0,8}\b(up|down|max|mute)\b""" +
-            """|\b(turn up|turn down|mute|unmute|max)\b[^.]{0,12}\bvolume\b""" +
-            """|^(mute|unmute)$"""
+    private val VOLUME_EN = whole(
+        """(?:turn )?(?:the )?volume (?:to )?(?:up|down|max|mute)""" +
+            """|(?:turn up|turn down|mute|unmute|max) (?:the )?volume|mute|unmute"""
     )
 
     private fun volume(folded: String): Action? {
@@ -347,15 +381,14 @@ object PhoneIntent {
     }
 
     // ── Medya ────────────────────────────────────────────────────────
-    private val MEDIA_TR = Regex(
-        """\b(muzigi|muzik|sarkiyi|sarki|calani|medyayi)\b\s*""" +
+    private val MEDIA_TR = whole(
+        """(muzigi|muzik|sarkiyi|sarki|calani|medyayi)\s*""" +
             """(duraklat|durdur|oynat|baslat|devam et|gec|atla)""" +
-            """|^(sonraki|onceki) (sarki|parca)"""
+            """|(sonraki|onceki) (?:sarki|parca)(?:ya gec|yi cal)?"""
     )
-    private val MEDIA_EN = Regex(
-        """\b(pause|resume|play|skip|next|previous|prev)\b[^.]{0,14}\b(music|song|track|playback|media)\b""" +
-            """|\b(music|song|track|playback)\b[^.]{0,10}\b(pause|resume|play|skip|next|previous)\b""" +
-            """|^(next|previous|prev) (song|track)$"""
+    private val MEDIA_EN = whole(
+        """(?:pause|resume|play|skip|next|previous|prev) (?:the |this |my )?(?:music|song|track|playback|media)""" +
+            """|(?:music|song|track|playback) (?:pause|resume|play|skip|next|previous)"""
     )
 
     private fun media(folded: String): Action? {
@@ -386,11 +419,11 @@ object PhoneIntent {
 
     // ── Sayaç ────────────────────────────────────────────────────────
     private val UNIT = """(?:dakika|dakikalik|dk|minutes|minute|min)"""
-    private val TIMER = Regex(
-        """(\d{1,3})\s*$UNIT\s*(?:sayac|zamanlayici|timer|kronometre)"""
+    private val TIMER = whole(
+        """(?:set |start )?(?:a )?(\d{1,3})\s*$UNIT\s*(?:sayac|zamanlayici|timer|kronometre)(?:\s*(?:kur|ayarla|baslat))?"""
     )
-    private val TIMER_ALT = Regex(
-        """(?:sayac|zamanlayici|timer)\s*(?:kur|ayarla|baslat|set|start|for)?\s*(\d{1,3})\s*$UNIT"""
+    private val TIMER_ALT = whole(
+        """(?:set |start )?(?:a |the )?(?:sayac|zamanlayici|timer)\s*(?:kur|ayarla|baslat|set|start|for)?\s*(\d{1,3})\s*$UNIT"""
     )
 
     private fun timer(folded: String): Action? {
@@ -401,9 +434,9 @@ object PhoneIntent {
     }
 
     // ── Alarm ────────────────────────────────────────────────────────
-    private val ALARM = Regex("""(?:^|\s)(\d{1,2}[:.]\d{2})\s*(?:['’]?[ae])?\s*(?:icin\s+)?alarm""")
-    private val ALARM_ALT = Regex(
-        """^(?:alarm|set an alarm|set alarm|wake me)\s*(?:kur|ayarla|for|at|up at)?\s*""" +
+    private val ALARM = whole("""(?:sabah\s+|yarin\s+|saat\s+)*(\d{1,2}[:.]\d{2})\s*(?:['’]?(?:y?[ae]|d[ae]|t[ae]))?\s*(?:icin\s+)?alarm(?:\s*(?:kur|ayarla))?""")
+    private val ALARM_ALT = whole(
+        """(?:alarm|set an alarm|set alarm|wake me)\s*(?:kur|ayarla|for|at|up at)?\s*""" +
             """(?:at\s*)?(\d{1,2}[:.]\d{2})"""
     )
 
@@ -428,8 +461,8 @@ object PhoneIntent {
 
     // ── Ayarlar ──────────────────────────────────────────────────────
     private val SECTION = """(wifi|wi-fi|kablosuz|bluetooth|ses|sound|ekran|display|pil|battery|konum|location|uygulama|app)"""
-    private val SETTINGS_TR = Regex("""\b$SECTION\s*ayar(?:lar)?i?(?:ni)?\s*(?:ac|goster|getir)""")
-    private val SETTINGS_EN = Regex("""\b$SECTION\s*settings\b""")
+    private val SETTINGS_TR = whole("""$SECTION\s*ayar(?:lar)?i?(?:ni)?\s*(?:ac|goster|getir)""")
+    private val SETTINGS_EN = whole("""(?:open |show )?(?:the |my )?$SECTION\s*settings""")
 
     private fun settings(folded: String): Action? {
         val m = SETTINGS_TR.find(folded) ?: SETTINGS_EN.find(folded) ?: return null
@@ -438,9 +471,9 @@ object PhoneIntent {
 
     // ── Web araması ──────────────────────────────────────────────────
     private val WEB_TR = Regex(
-        """^(?:google(?:['’]?d[ae])?|internette|webde|nette)\s+(.+?)\s*(?:ara|arat|aratir|arastir)$"""
+        """^google(?:['’]?d[ae])\s+(.+?)\s*(?:ara|arat|aratir)$"""
     )
-    private val WEB_EN = Regex("""^(?:google|search (?:for|the web for)|look up)\s+(.+)$""")
+    private val WEB_EN = Regex("""^google\s+(?!d[ae]\b|docs\b|drive\b|sheets\b|takvim|calendar\b)(.+)$""")
 
     private fun webSearch(text: String, folded: String): Action? {
         val m = WEB_TR.find(folded) ?: WEB_EN.find(folded) ?: return null
@@ -450,8 +483,9 @@ object PhoneIntent {
 
     // ── SMS ──────────────────────────────────────────────────────────
     private val SMS = Regex(
+        // Numara ya da çıplak "sms yaz" şart; "mesaj kutusunu düzelt" bir iş tarifidir.
         """^(?:sms|mesaj|text|message)\s*(?:gonder|yaz|at|to)?\s*""" +
-            """(\+?[0-9\s()-]{7,})?\s*[:,-]?\s*(.*)$"""
+            """(\+?[0-9][0-9\s()-]{6,})\s*[:,-]?\s*(.*)$|^(?:sms|mesaj)\s+(?:gonder|yaz|at)$"""
     )
 
     private fun sms(text: String, folded: String): Action? {
@@ -481,12 +515,13 @@ object PhoneIntent {
 
     // ── Tasker / MacroDroid ──────────────────────────────────────────
     private val TASKER = Regex(
-        """^(?:tasker|makro|macro)\s*(?:gorevi|task)?\s*(?:calistir|tetikle|run|trigger)?\s*(.+)$"""
+        """^(?:tasker|macrodroid|makro|macro)\s+(?:(?:gorevi|task)\s+)?(?:calistir|tetikle|run|trigger)\s+(.{1,40})$""" +
+            """|^(?:tasker|macrodroid|makro)\s+(.{1,40}?)\s+(?:calistir|tetikle)$"""
     )
 
     private fun tasker(text: String, folded: String): Action? {
         val m = TASKER.find(folded) ?: return null
-        val task = slice(text, m, 1)
+        val task = slice(text, m, 1).ifBlank { slice(text, m, 2) }
         return if (task.isBlank()) null
         else action("phone_tasker_task", "task" to task, "parameter" to "")
     }
@@ -509,8 +544,11 @@ object PhoneIntent {
         val m = OPEN_SUFFIX.find(folded) ?: OPEN_PREFIX.find(folded) ?: return null
         val name = stripSuffix(slice(text, m, 1))
         // Uygulama adı kısa olur; uzunsa büyük ihtimalle bir cümledir.
-        return if (name.isBlank() || name.length > 30) null
-        else action("phone_open_app", "app" to name)
+        if (name.isBlank() || name.length > 30) return null
+        // "Testleri çalıştır", "yeni bir proje aç" uygulama değil: ad açıkça uygulama
+        // olmalı (sözcüğü geçmeli, bilinen bir ad olmalı ya da telefonda kurulu olmalı).
+        val isApp = "uygulamasini" in folded || fold(name) in COMMON_APPS || installedApp(name)
+        return if (isApp) action("phone_open_app", "app" to name) else null
     }
 
     /**

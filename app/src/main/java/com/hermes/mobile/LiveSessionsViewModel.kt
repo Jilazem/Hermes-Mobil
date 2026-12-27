@@ -100,6 +100,7 @@ class LiveSessionsViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update {
                         it.copy(sessions = distinct, loading = false, error = null, fetched = true)
                     }
+                    syncApprovals(gw, distinct)
                 }
                 .onFailure { e ->
                     if (gw !== client) return@onFailure
@@ -108,6 +109,50 @@ class LiveSessionsViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
         }
+    }
+
+    /**
+     * Sunucuda "bekliyor" görünen her oturumun onaylarını merkeze alır. Uygulama
+     * kapalıyken gelen ya da hiç açılmamış bir sohbette bekleyen onay da böyle görünür.
+     */
+    private suspend fun syncApprovals(gw: GatewayWsClient, sessions: List<LiveSession>) {
+        com.hermes.mobile.data.ApprovalCenter.sessionTitles =
+            com.hermes.mobile.data.ApprovalCenter.sessionTitles +
+                sessions.filter { it.title.isNotBlank() }.flatMap { listOf(it.id to it.title, it.dbId to it.title) }
+        val center = com.hermes.mobile.data.ApprovalCenter
+        val now = System.currentTimeMillis()
+        sessions.filter { it.isWaiting }.forEach { session ->
+            val waiting = runCatching { gw.pendingApprovals(session.id) }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    DiagLog.d("approval", "bekleyen onaylar okunamadı: ${it.message}")
+                }
+                .getOrNull() ?: return@forEach
+            if (gw !== client) return
+            waiting.forEach { item ->
+                val known = center.entries.value.any { it.promptId == item.promptId }
+                if (known) return@forEach
+                val entry = center.submit(
+                    sessionId = session.id,
+                    sessionTitle = center.titleFor(session.id),
+                    request = item.description.ifBlank { "Ajan bir komut için onay istiyor" },
+                    tool = item.command.substringBefore(' ').takeIf { it.isNotBlank() },
+                    argsSummary = item.command.substringAfter(' ', "").trim().take(140).takeIf { it.isNotBlank() },
+                    promptId = item.promptId,
+                    createdAt = now,
+                )
+                com.hermes.mobile.data.Notifier.approvalRequest(getApplication(), entry, _state.value.profileId)
+            }
+            closeStale(session.id, waiting.mapTo(HashSet()) { it.promptId }, now)
+        }
+        val waitingIds = sessions.filter { it.isWaiting }.flatMap { listOf(it.id, it.dbId) }.toSet()
+        center.pending().mapNotNull { it.sessionId }.distinct().filter { it !in waitingIds }
+            .forEach { closeStale(it, emptySet(), now) }
+    }
+
+    private fun closeStale(sessionId: String, live: Set<String>, now: Long) {
+        com.hermes.mobile.data.ApprovalCenter.reconcile(sessionId, live, now)
+            .forEach { com.hermes.mobile.data.Notifier.cancelApproval(getApplication(), it) }
     }
 
     fun openIntervention(session: LiveSession) {

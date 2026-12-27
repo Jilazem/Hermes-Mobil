@@ -104,12 +104,117 @@ data class ProjectWorkCardModel(
     val activeJobCount: Int,
     val waitingJobCount: Int,
     val lastActivityEpoch: Double,
+    /** Projede (ve alt dallarında) çalışmış modellerin (biçimli ad → oturum/çalışma sayısı) özeti. */
+    val modelCounts: List<Pair<String, Int>> = emptyList(),
+    /** Projedeki toplam araç/işlem çağrısı sayısı. */
+    val totalToolCalls: Int = 0,
+    /** Projedeki toplam token tüketimi. */
+    val totalTokens: Long = 0L,
+    /** En son değişiklik yapılan oturumun başlığı. */
+    val latestChangeTitle: String? = null,
+    /** En son yapılan işlemin kısa özeti (aktif işlem / sunucu açıklaması / önizleme). */
+    val latestChangeDetail: String? = null,
+    /** En son değişiklikte çalışan biçimli model adı. */
+    val latestChangeModel: String? = null,
 )
 
 data class ProjectMissionBoardModel(
     val projectCards: List<ProjectWorkCardModel>,
     val unassignedSessions: List<DrawerRow>,
-)
+) {
+    /** Sabitlenen / takibe alınan projeler — en son değişiklik yapılanlar en üstte. */
+    val trackedProjects: List<ProjectWorkCardModel>
+        get() = projectCards
+            .filter { it.project.pinned }
+            .sortedWith(
+                compareByDescending<ProjectWorkCardModel> { it.activeJobCount > 0 }
+                    .thenByDescending { it.lastActivityEpoch }
+                    .thenBy { it.project.name.lowercase(Locale.ROOT) },
+            )
+
+    /** Sabitlenmemiş diğer projeler — en son değişiklik yapılanlar en üstte. */
+    val otherProjects: List<ProjectWorkCardModel>
+        get() = projectCards
+            .filter { !it.project.pinned }
+            .sortedWith(
+                compareByDescending<ProjectWorkCardModel> { it.activeJobCount > 0 }
+                    .thenByDescending { it.lastActivityEpoch }
+                    .thenBy { it.project.name.lowercase(Locale.ROOT) },
+            )
+}
+
+/**
+ * Bir projenin oturumlarında (ve alt dallarında) hangi modellerin kaç kez çalıştığını
+ * AGY biçimli temiz model adlarıyla hesaplar (en çok çalışandan aza).
+ */
+fun computeProjectModelCounts(sessions: List<DrawerRow>): List<Pair<String, Int>> {
+    if (sessions.isEmpty()) return emptyList()
+    val counts = LinkedHashMap<String, Int>()
+    fun record(rawModel: String?) {
+        val formatted = AgyModelDisplay.formatModelName(rawModel)
+        if (formatted.isNotBlank()) {
+            counts[formatted] = (counts[formatted] ?: 0) + 1
+        }
+    }
+    for (row in sessions) {
+        record(row.model.ifBlank { row.liveSession?.model })
+        for (child in row.childRows) {
+            record(child.model.ifBlank { child.liveSession?.model })
+        }
+    }
+    return counts.entries
+        .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase(Locale.ROOT) })
+        .map { it.key to it.value }
+}
+
+/**
+ * `Takipte` sekmesi için sabitlenen (`pinned`) veya takip edilen (`followed`) tüm oturumları
+ * (alt dallar dahil, arşivlenmemiş) en son değişiklik yapılan üstte olacak şekilde toplar.
+ */
+fun buildTrackedSessions(
+    rows: List<DrawerRow>,
+    projects: List<ProjectEntity>,
+    sessionProjectMap: Map<String, String>,
+    selectedDomain: String = PROJECT_DOMAIN_ALL,
+    selectedProjectId: String? = null,
+    query: String = "",
+    cwdOf: (DrawerRow) -> String? = { null },
+    busyOf: (DrawerRow) -> Boolean = { it.working },
+): List<DrawerRow> {
+    if (rows.isEmpty()) return emptyList()
+    val q = query.trim().lowercase(Locale.ROOT)
+    val candidates = buildList {
+        for (row in rows) {
+            if (!row.archived && (row.pinned || row.followed)) add(row)
+            for (child in row.childRows) {
+                if (!child.archived && (child.pinned || child.followed)) add(child)
+            }
+        }
+    }.distinctBy { canonicalRowSessionId(it) }
+
+    val projFiltered = ProjectRepository.filterByProject(
+        items = candidates,
+        sessionKeysOf = { r -> listOf(r.dbId, r.liveId, r.key).filter { it.isNotBlank() } },
+        sessionMap = sessionProjectMap,
+        projects = projects,
+        selectedDomain = selectedDomain,
+        selectedProjectId = selectedProjectId,
+        sessionCwdOf = cwdOf,
+    )
+
+    return projFiltered
+        .filter { r ->
+            q.isEmpty() ||
+                r.title.lowercase(Locale.ROOT).contains(q) ||
+                r.preview.lowercase(Locale.ROOT).contains(q)
+        }
+        .sortedWith(
+            compareByDescending<DrawerRow> { busyOf(it) || it.working }
+                .thenByDescending { it.dot == "yellow" }
+                .thenByDescending { it.epochSeconds }
+                .thenBy { it.title.lowercase(Locale.ROOT) },
+        )
+}
 
 /** Bir satırın (veya alt dalının) şu an aktif işlemde olup olmadığını döner. */
 fun isWorkRowBusyOrLive(
@@ -266,6 +371,7 @@ fun buildProjectMissionBoard(
     query: String = "",
     cwdOf: (DrawerRow) -> String? = { null },
     busyOf: (DrawerRow) -> Boolean = { it.working },
+    telemetryOf: (DrawerRow) -> com.hermes.mobile.data.SessionTelemetrySnapshot? = { null },
 ): ProjectMissionBoardModel {
     val q = query.trim().lowercase(Locale.ROOT)
     val userRows = rows.filter { row ->
@@ -375,6 +481,31 @@ fun buildProjectMissionBoard(
             sortedSessions.maxOfOrNull { it.epochSeconds } ?: 0.0,
             rootProj.updatedAtMs / 1000.0,
         )
+        val modelCounts = computeProjectModelCounts(sortedSessions)
+        var toolSum = 0
+        var tokenSum = 0L
+        for (s in sortedSessions) {
+            val t = telemetryOf(s)
+            if (t != null) {
+                toolSum += t.toolCallCount
+                tokenSum += t.totalTokens
+            }
+            for (c in s.childRows) {
+                val ct = telemetryOf(c)
+                if (ct != null) {
+                    toolSum += ct.toolCallCount
+                    tokenSum += ct.totalTokens
+                }
+            }
+        }
+        val latestSession = sortedSessions.maxByOrNull { it.epochSeconds }
+        val latestTelemetry = latestSession?.let(telemetryOf)
+        val latestDetail = latestTelemetry?.activeOperation?.takeIf { it.isNotBlank() }
+            ?: latestTelemetry?.serverActivityDescription?.takeIf { it.isNotBlank() }
+            ?: latestSession?.preview?.takeIf { it.isNotBlank() }
+        val latestModel = latestSession
+            ?.let { AgyModelDisplay.formatModelName(it.model.ifBlank { it.liveSession?.model }) }
+            ?.takeIf { it.isNotBlank() }
         ProjectWorkCardModel(
             project = rootProj,
             subProjects = subs,
@@ -382,6 +513,12 @@ fun buildProjectMissionBoard(
             activeJobCount = activeJobs,
             waitingJobCount = waitingJobs,
             lastActivityEpoch = lastEpoch,
+            modelCounts = modelCounts,
+            totalToolCalls = toolSum,
+            totalTokens = tokenSum,
+            latestChangeTitle = latestSession?.let { displayLabel(it.title) },
+            latestChangeDetail = latestDetail,
+            latestChangeModel = latestModel,
         )
     }.sortedWith(
         compareByDescending<ProjectWorkCardModel> { it.activeJobCount > 0 }
@@ -540,10 +677,9 @@ fun MissionControlModeBar(
             onClick = onToggleBulkMode,
             shape = RoundedCornerShape(18.dp),
             color = if (bulkMode) HermesColors.Midground else HermesColors.SurfaceDim,
-            modifier = Modifier.border(
+            border = androidx.compose.foundation.BorderStroke(
                 1.dp,
                 if (bulkMode) HermesColors.Midground else HermesColors.Border,
-                RoundedCornerShape(18.dp),
             ),
         ) {
             Row(
@@ -608,9 +744,8 @@ private fun ModeTabChip(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color = bg,
-        modifier = Modifier
-            .heightIn(min = 36.dp)
-            .border(1.dp, borderCol, RoundedCornerShape(18.dp)),
+        border = androidx.compose.foundation.BorderStroke(1.dp, borderCol),
+        modifier = Modifier.heightIn(min = 36.dp),
     ) {
         Row(
             Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
@@ -665,10 +800,9 @@ fun WorkCardQuickActionBar(
             onClick = onAssignProject,
             shape = RoundedCornerShape(10.dp),
             color = if (hasProj) HermesColors.Midground.copy(alpha = 0.14f) else HermesColors.Busy.copy(alpha = 0.13f),
-            modifier = Modifier.border(
+            border = androidx.compose.foundation.BorderStroke(
                 1.dp,
                 if (hasProj) HermesColors.Midground.copy(alpha = 0.4f) else HermesColors.Busy.copy(alpha = 0.45f),
-                RoundedCornerShape(10.dp),
             ),
         ) {
             Row(

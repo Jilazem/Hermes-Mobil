@@ -41,7 +41,7 @@ class HermesClient(
      * sağlık süzgecinden geçerek**.
      *
      * Tur-10 (F3): eskiden her istek tüm adayları deniyordu; ölü LAN adresi
-     * (`192.168.140.20`, `192.168.140.20`) yüzünden saha logunda 140 kez
+     * (`192.168.1.20`, `192.168.1.20`) yüzünden saha logunda 140 kez
      * "unreachable" + her seferinde 8 sn bekleme vardı. Artık art arda
      * başarısız olan adres [AddressHealth] tarafından kısa süre devre dışı
      * bırakılıyor ve deneme **tek sağlıklı adres** üzerinden yapılıyor.
@@ -333,9 +333,9 @@ class HermesClient(
         profileSessionPage(name, offset)
     }
 
-    suspend fun profileSessionPage(name: String, offset: Int): SessionsResponse {
+    suspend fun profileSessionPage(name: String, offset: Int, limit: Int = 100): SessionsResponse {
         val encoded = java.net.URLEncoder.encode(name, "UTF-8")
-        return json.decodeFromString(getRaw("/api/profiles/sessions?profile=$encoded&archived=include&limit=100&offset=$offset"))
+        return json.decodeFromString(getRaw("/api/profiles/sessions?profile=$encoded&archived=include&limit=$limit&offset=$offset"))
     }
 
     suspend fun activeProfile(): ActiveProfile =

@@ -150,7 +150,7 @@ class NetworkSecurityPrivateLanTest {
     fun isPrivateHostBoundaries() {
         assertTrue(isPrivateHost("10.0.0.1"))
         assertTrue(isPrivateHost("127.0.0.1"))
-        assertTrue(isPrivateHost("192.168.140.20"))
+        assertTrue(isPrivateHost("192.168.1.20"))
         assertTrue(isPrivateHost("172.16.0.1"))
         assertTrue(isPrivateHost("172.31.255.255"))
         assertTrue(isPrivateHost("localhost"))
