@@ -74,6 +74,7 @@ class UyapTaskBridgeActivity : Activity() {
         }
 
         val task = UyapIncomingTask(
+            sessionTitle = incoming.getStringExtra(UyapBridgeContract.EXTRA_SESSION_TITLE)?.trim().orEmpty(),
             taskId = taskId,
             title = title.ifBlank { esasNo.ifBlank { "UYAP Görevi" } },
             prompt = prompt,

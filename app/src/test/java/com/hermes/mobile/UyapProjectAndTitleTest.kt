@@ -99,6 +99,14 @@ class UyapProjectAndTitleTest {
     }
 
     @Test
+    fun repeatedDispatchGetsNumberedTitleInsteadOfReusingOldSession() {
+        val name = "7ah-2026-601-kamulaştırma-ek"
+        assertEquals(name, SmartSessionTitle.uniqueTitle(name, listOf(null, "başka")))
+        assertEquals("$name #2", SmartSessionTitle.uniqueTitle(name, listOf(name)))
+        assertEquals("$name #3", SmartSessionTitle.uniqueTitle(name, listOf(name, "$name #2")))
+    }
+
+    @Test
     fun humanizesCrypticDrivePathTitleIntoUyapCaseTitle() {
         val rawTitle = """📁 Drive Yolu: G:\Drive'ım\0-ADLIYE\02-YAZ\2026_375_Antalya_7_AHM"""
         assertTrue(SmartSessionTitle.isCrypticTitle(rawTitle))

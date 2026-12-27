@@ -37,6 +37,7 @@ object UyapBridgeContract {
     const val EXTRA_TASK_ID = "uyap_task_id"
     const val EXTRA_TASK_TITLE = "uyap_task_title"
     const val EXTRA_TASK_PROMPT = "uyap_task_prompt"
+    const val EXTRA_SESSION_TITLE = "uyap_session_title"
     const val EXTRA_CASE_ESAS = "uyap_case_esas"
     const val EXTRA_CASE_COURT = "uyap_case_court"
     const val EXTRA_TASK_TYPE = "uyap_task_type"
@@ -139,6 +140,8 @@ data class UyapStagedFile(
 )
 
 data class UyapIncomingTask(
+    /** UYAP+'ın gönderilen dosyadan ürettiği oturum adı (`7ah-2026-601-kamulaştırma`); eski sürümde boş. */
+    val sessionTitle: String = "",
     val taskId: String,
     val title: String,
     val prompt: String,
